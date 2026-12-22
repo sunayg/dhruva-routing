@@ -6,3 +6,14 @@ members = ["crates/polar", "crates/isochrone", "crates/trip", "crates/golden"]
 edition = "2024"
 license = "GPL-3.0-or-later"
 version = "0.1.0"
+
+# The merge code is heavy: a whole-run test takes minutes unoptimised. Keep
+# debug assertions and overflow checks, but optimise the engine crates.
+[profile.dev.package.isochrone]
+opt-level = 2
+
+[profile.dev.package.polar]
+opt-level = 2
+
+[profile.dev.package.libm]
+opt-level = 2

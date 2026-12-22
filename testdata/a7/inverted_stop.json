@@ -1,0 +1,23 @@
+{
+ "name": "the inverted run, stopped at isochrone 9 (which has the hole)",
+ "start": {
+  "lat": 50.0,
+  "lon": -5.0
+ },
+ "end": {
+  "lat": 49.98586606548769,
+  "lon": -3.186567383960441
+ },
+ "departure_ms": 1798761600000,
+ "polar": "../polars/cruiser-35ft.pol",
+ "wind": "chaos.wgrid",
+ "settings": {
+  "delta_time_s": 3600,
+  "integrator": "newton",
+  "inverted_regions": true,
+  "max_search_angle_deg": 120,
+  "by_deg": 5
+ },
+ "max_steps": 10,
+ "max_isochrones": 10
+}

@@ -60,6 +60,17 @@ impl IsoPoint for LatLon {
     }
 }
 
+/// Lengths and capacities of a pool's arrays ([`Pool::slots`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolSlots {
+    pub pos_len: usize,
+    pub pos_cap: usize,
+    pub skip_len: usize,
+    pub skip_cap: usize,
+    pub route_len: usize,
+    pub route_cap: usize,
+}
+
 /// What [`Pool::extract`] gives back.
 pub struct Extracted<P: IsoPoint> {
     /// The fresh pool.
@@ -298,6 +309,13 @@ impl<P: IsoPoint> Pool<P> {
         }
     }
 
+    /// Take `child` out of `parent`'s holes and free it (the classic does
+    /// not copy a hole that did not move).
+    pub(crate) fn detach_child(&mut self, parent: RouteId, child: RouteId) {
+        self.routes[parent].children.retain(|&c| c != child);
+        self.free_route(child);
+    }
+
     // -------------------------------------------------------- skip lists --
 
     /// `ComputeQuadrantFast`: which way the segment `p → q` heads.
@@ -395,6 +413,20 @@ impl<P: IsoPoint> Pool<P> {
         }
         let skip = self.build_skip_list(first);
         Ok(self.new_route(skip, direction))
+    }
+
+    /// A ring of ONE point, linked to itself (the classic start of a run:
+    /// `np->prev = np->next = np; new IsoRoute(np->BuildSkipList())`).
+    /// [`Pool::add_ring`] refuses such a ring; the first isochrone of a run
+    /// is one, and merging deletes it (or keeps it, if the bounds do not
+    /// overlap) exactly as the classic code does.
+    pub(crate) fn add_single_point_ring(&mut self, data: P) -> RouteId {
+        let (lat, lon) = (data.lat_deg(), data.lon_deg());
+        let id = self.alloc_pos(lat, lon, data);
+        self.pos[id].prev = id;
+        self.pos[id].next = id;
+        let skip = self.build_skip_list(id);
+        self.new_route(skip, 1)
     }
 
     /// `IsoRoute::IsoRoute(SkipPosition*, dir)`: takes over a skip list and
@@ -500,6 +532,20 @@ impl<P: IsoPoint> Pool<P> {
     /// Points in use over the whole pool.
     pub fn live_points(&self) -> usize {
         self.live_points
+    }
+
+    /// How many slots the pool's three arrays hold and have room for: the
+    /// memory the pool takes is the capacity, not the length (a `Vec`
+    /// grows by doubling).
+    pub fn slots(&self) -> PoolSlots {
+        PoolSlots {
+            pos_len: self.pos.len(),
+            pos_cap: self.pos.capacity(),
+            skip_len: self.skips.len(),
+            skip_cap: self.skips.capacity(),
+            route_len: self.routes.len(),
+            route_cap: self.routes.capacity(),
+        }
     }
 
     /// Point slots in the pool, deleted ones included (compare with
@@ -987,6 +1033,15 @@ impl<P: IsoPoint> Pool<P> {
             dead_skipped: 0,
             rings_dropped: 0,
         };
+        // Room for what is kept, asked for once and exactly: no doubling
+        // slack, and the caller can count the bytes (`budget.rs`). The skip
+        // lists are at most the live entries of this pool.
+        let points: usize = roots.iter().map(|&r| self.tree_points(r)).sum();
+        let rings: usize = roots.iter().map(|&r| self.tree_rings(r)).sum();
+        let skips = self.skips.iter().filter(|s| s.live).count();
+        ex.pool.pos.reserve_exact(points);
+        ex.pool.skips.reserve_exact(skips.min(points));
+        ex.pool.routes.reserve_exact(rings);
         for &r in roots {
             if let Some(n) = self.extract_one(&mut ex, r, None) {
                 ex.routes.push(n);
@@ -1108,6 +1163,68 @@ mod tests {
             .collect();
         let r = pool.add_ring(v, 1).unwrap();
         (pool, r)
+    }
+
+    fn ll(lat_deg: f64, lon_deg: f64) -> LatLon {
+        LatLon { lat_deg, lon_deg }
+    }
+
+    fn square(pool: &mut Pool<LatLon>, lat: f64, lon: f64, half: f64) -> RouteId {
+        // clockwise with longitude to the right: a normal ring
+        let v = vec![
+            ll(lat - half, lon - half),
+            ll(lat + half, lon - half),
+            ll(lat + half, lon + half),
+            ll(lat - half, lon + half),
+        ];
+        pool.add_ring(v, 1).unwrap()
+    }
+
+    #[test]
+    fn a_one_point_ring_is_a_self_linked_ring_with_one_skip_entry() {
+        let mut pool: Pool<LatLon> = Pool::new();
+        let r = pool.add_single_point_ring(ll(50.0, -5.0));
+        assert_eq!(pool.count(r), 1);
+        assert_eq!(pool.ring_points(r).len(), 1);
+        assert_eq!(pool.skip_count(r), 1);
+        assert_eq!(pool.live_points(), 1);
+    }
+
+    #[test]
+    fn merge_deletes_a_one_point_ring_inside_a_ring() {
+        // what the classic does with the copy of the start point at step 1
+        let mut pool: Pool<LatLon> = Pool::new();
+        let x = pool.add_single_point_ring(ll(0.0, 0.0));
+        let f = square(&mut pool, 0.0, 0.0, 2.0);
+        match pool.merge(x, f, false) {
+            crate::merge::MergeResult::Merged(rl) => {
+                assert_eq!(rl.len(), 1);
+                assert_eq!(pool.count(rl[0]), 4);
+                assert!(!pool.is_live(x));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn merge_keeps_a_one_point_ring_whose_bounds_miss_the_other() {
+        // outside the bounding box: `Merge` says false before `Normalize`
+        let mut pool: Pool<LatLon> = Pool::new();
+        let x = pool.add_single_point_ring(ll(0.0, -9.0));
+        let f = square(&mut pool, 0.0, 0.0, 2.0);
+        assert_eq!(pool.merge(x, f, false), crate::merge::MergeResult::Unmerged);
+        assert!(pool.is_live(x) && pool.is_live(f));
+        assert_eq!(pool.count(x), 1);
+    }
+
+    #[test]
+    fn a_one_point_ring_survives_extract_and_close_point_reduction() {
+        let mut pool: Pool<LatLon> = Pool::new();
+        let x = pool.add_single_point_ring(ll(0.0, 0.0));
+        pool.reduce_close_points(x);
+        let ex = pool.extract(&[x]);
+        assert_eq!(ex.routes.len(), 1);
+        assert_eq!(ex.pool.count(ex.routes[0]), 1);
     }
 
     #[test]

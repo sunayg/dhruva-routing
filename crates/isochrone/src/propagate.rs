@@ -31,7 +31,8 @@ use crate::boat_speed::{
     course_angle_ok, diverted_course_ok, heading_resolve, power_boat_speed, read_weather,
 };
 use crate::config::{BoatModel, Config, Integrator};
-use crate::geo::{LatLon, gc_destination};
+use crate::geo::{LatLon, gc_destination, gc_inverse};
+use crate::hazards::{CheckOptions, Hazards, NoHazards, Segment, SegmentCheck, SegmentClass};
 use crate::position::{DataMask, Position, PropagationError};
 use crate::weather::Weather;
 
@@ -71,6 +72,15 @@ pub struct Counts {
     pub max_diverted_course: u32,
     /// Apparent wind is over the limit (sail).
     pub max_apparent_wind: u32,
+    /// The leg touches land (the safety check). New; see `hazards`.
+    pub land: u32,
+    /// The leg is shallower than asked or crosses a danger.
+    pub shallow: u32,
+    /// The depth of the leg could not be checked and the setting says to
+    /// avoid such legs.
+    pub unknown_depth: u32,
+    /// The safety check gave no answer for the leg, so it was refused.
+    pub hazard_no_answer: u32,
     /// Fewer than three children: the point was dropped.
     pub fewer_than_three: u32,
 }
@@ -92,7 +102,39 @@ impl Counts {
             + self.max_course_angle
             + self.max_diverted_course
             + self.max_apparent_wind
+            + self.land
+            + self.shallow
+            + self.unknown_depth
+            + self.hazard_no_answer
             + self.fewer_than_three
+    }
+
+    /// Add another set of counts to this one (saturating).
+    pub fn add(&mut self, o: &Counts) {
+        macro_rules! sum {
+            ($($f:ident),*) => { $( self.$f = self.$f.saturating_add(o.$f); )* };
+        }
+        sum!(
+            already_propagated,
+            max_swell,
+            max_latitude,
+            wind_data_missing,
+            max_true_wind,
+            wind_vs_current,
+            outside_search_angle,
+            polar_constraints,
+            boat_speed,
+            power_limit,
+            rk_step,
+            max_course_angle,
+            max_diverted_course,
+            max_apparent_wind,
+            land,
+            shallow,
+            unknown_depth,
+            hazard_no_answer,
+            fewer_than_three
+        );
     }
 }
 
@@ -110,6 +152,13 @@ pub struct PropagateOutcome {
     /// for waves and wave limits were not checked. The result says "No wave
     /// forecast: speed not reduced for waves, wave limits not checked".
     pub waves_missing: bool,
+    /// The safety check answered with a different number of results than
+    /// segments; the whole batch was refused (counted as `hazard_no_answer`).
+    pub hazard_answer_wrong_length: bool,
+    /// How many headings were tried (the length of the fan, or 0 for a
+    /// point that was refused as a whole). The run counts these as its
+    /// work.
+    pub headings_tried: u32,
     /// What the classic leaves in `propagation_error`: `NoError` on
     /// success, else the reason the point gave up (for a dropped point,
     /// `NoValidAngles`).
@@ -131,6 +180,8 @@ fn refused(error: PropagationError) -> PropagateOutcome {
         candidates: Vec::new(),
         rejections: c,
         waves_missing: false,
+        hazard_answer_wrong_length: false,
+        headings_tried: 0,
         error,
     }
 }
@@ -194,6 +245,49 @@ pub fn propagate(
     cfg: &Config,
     weather: &dyn Weather,
 ) -> PropagateOutcome {
+    propagate_with_hazards(point, index, dt_s, t_ms, cfg, weather, &NoHazards)
+}
+
+/// A leg from `from` to `to` for the safety check, longitudes −180…180.
+pub(crate) fn wrapped_segment(from: LatLon, to: LatLon) -> Segment {
+    let wrap = |p: LatLon| LatLon {
+        lat_deg: p.lat_deg,
+        lon_deg: heading_resolve(p.lon_deg),
+    };
+    Segment {
+        from: wrap(from),
+        to: wrap(to),
+    }
+}
+
+/// What the safety check says about a leg, for the setting in `cfg`:
+/// `Ok(true)` keep it but note the depth was not checked, `Ok(false)` keep
+/// it, `Err(class)` refuse it.
+pub(crate) fn verdict(cfg: &Config, check: &SegmentCheck) -> Result<bool, SegmentClass> {
+    match check.class {
+        SegmentClass::Clear => Ok(false),
+        SegmentClass::Unknown if cfg.hazard.avoid_unknown => Err(SegmentClass::Unknown),
+        SegmentClass::Unknown => Ok(true),
+        other => Err(other),
+    }
+}
+
+/// [`propagate`] with the land and depth check: every candidate leg goes
+/// to `hazards` (one batch for the point), and a leg that is refused is not
+/// a child. The classic does the land test at the same place: after the
+/// course and apparent wind tests, before a child is made, so a refused leg
+/// counts against "fewer than three children". A leg that would pass the
+/// end point is checked only as far as the end (the classic does the same).
+/// The point behind the parent (search angle rule) is not checked.
+pub fn propagate_with_hazards(
+    point: &Position,
+    index: usize,
+    dt_s: f64,
+    t_ms: i64,
+    cfg: &Config,
+    weather: &dyn Weather,
+    hazards: &dyn Hazards,
+) -> PropagateOutcome {
     // already propagated from this position, don't need to again
     if point.propagated {
         return refused(PropagationError::AlreadyPropagated);
@@ -207,6 +301,8 @@ pub fn propagate(
 
     let mut counts = Counts::default();
     let mut points: Vec<Position> = Vec::new();
+    // (index in `points`, leg) for the safety check
+    let mut pending: Vec<(usize, Segment)> = Vec::new();
     let mut first_avoid = true;
 
     let (mut bearing1, mut bearing2) = (f64::NAN, f64::NAN);
@@ -352,6 +448,20 @@ pub fn propagate(
             continue;
         }
 
+        if hazards.active() {
+            // it is not an error if there is land after we reach the end
+            let (_, dist2end) = gc_inverse(point.at, cfg.end);
+            let to = if dist2end < boat.dist {
+                gc_destination(point.at, heading_resolve(boat.cog), dist2end)
+            } else {
+                LatLon {
+                    lat_deg: dlat,
+                    lon_deg: dlon,
+                }
+            };
+            pending.push((points.len(), wrapped_segment(point.at, to)));
+        }
+
         let mut rp = Position::new(
             LatLon {
                 lat_deg: dlat,
@@ -373,6 +483,51 @@ pub fn propagate(
         points.push(rp);
     }
 
+    let headings_tried = u32::try_from(angles.len()).unwrap_or(u32::MAX);
+
+    // the land and depth check, one batch for the point
+    let mut hazard_answer_wrong_length = false;
+    if !pending.is_empty() {
+        let segments: Vec<Segment> = pending.iter().map(|&(_, s)| s).collect();
+        let options = CheckOptions {
+            min_depth_m: cfg.hazard.min_depth_m,
+            clearance_m: cfg.hazard.clearance_m,
+        };
+        let answers = hazards.check_segments(&segments, &options);
+        // an answer of the wrong length cannot be matched to the segments:
+        // none of it is trusted (fail safe)
+        hazard_answer_wrong_length = answers.len() != segments.len();
+        let mut drop = vec![false; points.len()];
+        for (k, &(at, _)) in pending.iter().enumerate() {
+            let v = if hazard_answer_wrong_length {
+                None
+            } else {
+                answers.get(k).map(|a| verdict(cfg, a))
+            };
+            match v {
+                None => {
+                    // no answer: not clear (fail safe)
+                    counts.hazard_no_answer += 1;
+                    drop[at] = true;
+                }
+                Some(Ok(unchecked)) => points[at].depth_unchecked = unchecked,
+                Some(Err(class)) => {
+                    match class {
+                        SegmentClass::Land => counts.land += 1,
+                        SegmentClass::Shallow => counts.shallow += 1,
+                        _ => counts.unknown_depth += 1,
+                    }
+                    drop[at] = true;
+                }
+            }
+        }
+        let mut k = 0;
+        points.retain(|_| {
+            k += 1;
+            !drop[k - 1]
+        });
+    }
+
     if points.len() < 3 {
         // would get eliminated anyway, but save the extra steps
         counts.fewer_than_three = 1;
@@ -380,6 +535,8 @@ pub fn propagate(
             candidates: Vec::new(),
             rejections: counts,
             waves_missing,
+            hazard_answer_wrong_length,
+            headings_tried,
             error: PropagationError::NoValidAngles,
         };
     }
@@ -387,6 +544,199 @@ pub fn propagate(
         candidates: points,
         rejections: counts,
         waves_missing,
+        hazard_answer_wrong_length,
+        headings_tried,
         error: PropagationError::NoError,
     }
+}
+
+/// `exact_arrival`: passes of the heading solver, and how close the course
+/// over the ground must get to the bearing, degrees.
+const EXACT_ARRIVAL_PASSES: usize = 20;
+const EXACT_ARRIVAL_TOL_DEG: f64 = 1e-3;
+
+/// How a point gets to the end point (`RoutePoint::PropagateToPoint` with
+/// `end = true`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ToEnd {
+    /// Distance from the point to the end point, nm. The caller checks the
+    /// leg against the hazards when this is under 60 nm (the classic
+    /// `RoutePoint::PropagateToPoint` does the land test only then).
+    pub dist_nm: f64,
+    /// Seconds from the point to the end point.
+    pub dt_s: f64,
+    /// The angle to the wind sailed (sail) or the true heading (power): the
+    /// classic `heading`.
+    pub heading: f64,
+    pub mask: DataMask,
+    /// The polar in use at the end of the leg (the classic stores it in the
+    /// point).
+    pub polar: Option<usize>,
+}
+
+/// `RoutePoint::PropagateToPoint(EndLat, EndLon, ..., end = true)`: the
+/// time `point` needs to sail to `dest`, or `None` (the classic's NaN).
+///
+/// `cfg` must be the run's settings with `optimize_tacking` on (the classic
+/// forces it for the end). `t_ms` and `used_delta_s` are the time and the
+/// step of the isochrone the point is on: a leg that takes longer than the
+/// step is refused.
+///
+/// **Classic quirk, kept unless `cfg.exact_arrival`:** the loop that works
+/// out the heading never changes `cog`, so it can only end when
+/// `bearing − cog ≤ 0.001` after `bearing` is brought within ±180 of `cog`.
+/// For an end point clockwise of the direction the wind comes from, the
+/// loop goes round ten times and the answer is `None`; only an end point on
+/// the other side (or straight into the wind) can be sailed to. The arrival
+/// time of such a run falls back to the end of the step. With
+/// `exact_arrival` the course over the ground is updated on every pass
+/// (the current included) and the answer is `None` only when no heading
+/// makes good the bearing.
+pub(crate) fn propagate_to_end(
+    point: &Position,
+    dest: LatLon,
+    cfg: &Config,
+    weather: &dyn Weather,
+    t_ms: i64,
+    used_delta_s: f64,
+) -> Option<ToEnd> {
+    let ctx = Ctx { cfg, weather, t_ms };
+    let mut mask = DataMask::NONE;
+    let wd = read_weather(&ctx, point.at, point.at, &mut mask).ok()?;
+    let (mut bearing, dist) = gc_inverse(point.at, dest);
+
+    let (boat, heading, newpolar) = match &cfg.boat {
+        BoatModel::Sail(_) if cfg.exact_arrival => {
+            // Solve the heading properly: steer so that the course over the
+            // ground (the current included) is the bearing. The first guess
+            // is the bearing with no current; each pass corrects by what
+            // the boat actually made.
+            let mut heading = 0.0;
+            let mut diff = heading_resolve(bearing - wd.twd_over_water_deg);
+            let mut found = None;
+            for _ in 0..EXACT_ARRIVAL_PASSES {
+                if !diff.is_finite() {
+                    return None;
+                }
+                heading = heading_resolve(heading + diff);
+                let ctw = wd.twd_over_water_deg + heading;
+                let mut timeseconds = 0.0;
+                let Ok((b, np)) = best_polar_and_boat_speed(
+                    &ctx,
+                    &wd,
+                    heading,
+                    ctw,
+                    f64::NAN, // parent_heading
+                    &mut mask,
+                    point.polar,
+                    &mut timeseconds,
+                ) else {
+                    return None;
+                };
+                diff = heading_resolve(bearing - b.cog);
+                if diff.abs() <= EXACT_ARRIVAL_TOL_DEG {
+                    found = Some((b, np));
+                    break;
+                }
+            }
+            let (b, np) = found?;
+            if b.sog.is_nan() || b.sog <= 0.0 {
+                return None;
+            }
+            (b, heading, np)
+        }
+        BoatModel::Sail(_) => {
+            let cog = wd.twd_over_water_deg;
+            let mut heading = 0.0;
+            let mut iters = 0;
+            let mut newpolar;
+            let boat;
+            loop {
+                // (bounded: a bearing and a cog that are numbers are a
+                // few laps apart at most)
+                let mut laps = 0;
+                while bearing - cog > 180.0 {
+                    bearing -= 360.0;
+                    laps += 1;
+                    if laps > 1000 {
+                        return None;
+                    }
+                }
+                while cog - bearing > 180.0 {
+                    bearing += 360.0;
+                    laps += 1;
+                    if laps > 1000 {
+                        return None;
+                    }
+                }
+                heading += bearing - cog;
+                let ctw = wd.twd_over_water_deg + heading; // rotated relative to true wind
+                let mut timeseconds = 0.0;
+                match best_polar_and_boat_speed(
+                    &ctx,
+                    &wd,
+                    heading,
+                    ctw,
+                    f64::NAN, // parent_heading
+                    &mut mask,
+                    point.polar,
+                    &mut timeseconds,
+                ) {
+                    Ok((b, np)) => {
+                        // the classic's `newpolar` is only the last answer
+                        newpolar = np;
+                        iters += 1;
+                        if iters == 10 {
+                            return None; // give up
+                        }
+                        if (bearing - cog).partial_cmp(&1e-3) != Some(core::cmp::Ordering::Greater)
+                        {
+                            boat = b;
+                            break;
+                        }
+                    }
+                    Err(_) => return None,
+                }
+            }
+            (boat, heading, newpolar)
+        }
+        BoatModel::Power(p) => {
+            // no polar and no wind angle: steer so that the course over the
+            // ground is the bearing (ten tries; none without a current)
+            let mut ctw = bearing;
+            let mut found = None;
+            for _ in 0..10 {
+                let b = power_boat_speed(p, &wd, heading_resolve(ctw), 0.0).ok()?;
+                let err = heading_resolve(bearing - b.cog);
+                if err.is_nan() {
+                    return None;
+                }
+                if err.abs() < 1e-3 {
+                    found = Some((b, heading_resolve(ctw)));
+                    break;
+                }
+                ctw += err;
+            }
+            let (b, h) = found?;
+            (b, h, None)
+        }
+    };
+
+    // only allow if we fit in the isochrone time
+    if dist / boat.sog > used_delta_s / 3600.0 {
+        return None;
+    }
+    // quick test first to avoid slower calculation
+    if matches!(cfg.boat, BoatModel::Sail(_))
+        && !apparent_wind_ok(cfg, boat.stw, heading, wd.tws_over_water_kn)
+    {
+        return None;
+    }
+    Some(ToEnd {
+        dist_nm: dist,
+        dt_s: 3600.0 * dist / boat.sog,
+        heading,
+        mask,
+        polar: newpolar.or(point.polar),
+    })
 }

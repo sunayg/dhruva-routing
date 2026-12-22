@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Written for Dhruva (design routing-plugin §8, §7.4); the leg figures
+// follow `RoutePoint::GetPlotData` of weather_routing_pi v1.15.45.7.
+
+//! What a run gives back, and how a caller controls it.
+
+use crate::geo::LatLon;
+use crate::propagate::Counts;
+
+/// One closed loop of an isochrone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ring {
+    /// An inverted region (a hole: land or a gap the front has not
+    /// filled).
+    pub inverted: bool,
+    /// For a hole, the index (in the same isochrone's `rings`) of the ring
+    /// it lies in; `None` for a ring of the front. The classic keeps holes
+    /// as children of their ring.
+    pub parent: Option<usize>,
+    /// The points in the classic order (from the ring's skip head).
+    pub points: Vec<LatLon>,
+    /// For each point, the number of its node in the run's route tree:
+    /// the id that [`RoutePoint::node`] names. Same length as `points`.
+    pub nodes: Vec<u32>,
+}
+
+/// The front at one time. Rings come in the classic order: a ring, then
+/// its holes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Isochrone {
+    pub time_ms: i64,
+    /// The step length this isochrone is stepped from, seconds (the
+    /// classic `IsoChron::delta`).
+    pub delta_s: f64,
+    pub rings: Vec<Ring>,
+}
+
+/// What the boat does on the leg that leaves a route point (the classic
+/// `PlotData`), in the weather at the point's time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Leg {
+    /// Course over ground, degrees true.
+    pub cog_deg: f64,
+    /// Speed over ground, knots.
+    pub sog_kn: f64,
+    /// Course through the water, degrees true.
+    pub ctw_deg: f64,
+    /// Speed through the water, knots.
+    pub stw_kn: f64,
+    /// True wind over the water: speed kn and the direction it comes from.
+    pub tws_kn: f64,
+    pub twd_deg: f64,
+    /// Angle between the wind and the course through the water, degrees,
+    /// relative to the wind (`ctw − twd`, −180…180; positive when the
+    /// course is clockwise of the wind direction).
+    pub twa_deg: f64,
+    /// Current over ground: speed kn and the direction it flows to.
+    pub current_kn: f64,
+    pub current_dir_deg: f64,
+    /// Significant wave height at the point, metres, if the weather has it.
+    pub hs_m: Option<f64>,
+    /// Seconds from this point to the next.
+    pub dt_s: f64,
+}
+
+/// A point of the best route.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoutePoint {
+    /// The number in the run's route tree (see [`Ring::nodes`]); `None` for
+    /// the end point itself, which is not in any isochrone.
+    pub node: Option<u32>,
+    /// How many isochrones lie between the start and this point (the start
+    /// is 0, the end point is one more than the point before it). The point
+    /// is on the isochrone of this number (or a copy of it in a later one).
+    pub depth: u32,
+    pub time_ms: i64,
+    pub at: LatLon,
+    /// The leg to the next point; `None` at the last point.
+    pub leg: Option<Leg>,
+    /// Fuel used from the start to here, litres: power boats only.
+    pub fuel_used_l: Option<f64>,
+    /// The leg *into* this point tacked, jibed or changed the sail plan.
+    pub tacked: bool,
+    pub jibed: bool,
+    pub sail_plan_changed: bool,
+    /// The leg into this point was kept although its depth could not be
+    /// checked (design §6.2: shown dashed, listed).
+    pub depth_unchecked: bool,
+    /// The classic `DataMask` bits of this point.
+    pub data_mask: u32,
+}
+
+/// How the run ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Finish {
+    /// The front contains the end point. The route ends at it, at
+    /// `arrival_ms`.
+    Reached,
+    /// The forecast stopped before the front got to the end. `short_by_nm`
+    /// is the distance from the nearest point of the last front, `at_ms`
+    /// the time with no forecast. The route is to that nearest point.
+    ForecastEnded { short_by_nm: f64, at_ms: i64 },
+    /// No point could move on at isochrone number `step` (the first one is
+    /// the start, number 0). `reasons` counts why, over that step, and
+    /// `reason` says what kind of block it was. The route is to the nearest
+    /// point of the last front.
+    Blocked {
+        step: u32,
+        reasons: Counts,
+        reason: BlockReason,
+    },
+    /// The run made `max_steps` isochrones and the front still did not hold
+    /// the end. The route is to the nearest point of the last front.
+    StepLimit { max_steps: u32 },
+}
+
+/// What kind of block ended a run with [`Finish::Blocked`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockReason {
+    /// Every point was refused (see the counts).
+    NoPointCouldMove,
+    /// The departure time is before the first step of the forecast, so
+    /// there is no weather to start from.
+    DepartureBeforeForecast,
+}
+
+/// Something the person should be told, that is not a failure.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Warning {
+    /// Merging an isochrone ran out of its work budget and left some
+    /// rings overlapping (`Reduced::truncated`). The front may be a little
+    /// wrong at this step.
+    MergeTruncated { step: u32 },
+    /// An isochrone was thinned to the per-isochrone point cap.
+    Thinned {
+        step: u32,
+        before: usize,
+        after: usize,
+    },
+    /// Legs kept although their depth could not be checked.
+    DepthNotChecked { legs: u32 },
+    /// Candidates with a position that is not a number were dropped.
+    NonFinitePositions { step: u32, dropped: u32 },
+    /// A power boat's profile uses waves and the forecast has none.
+    WavesMissing,
+    /// The last leg to the end point could not be worked out (the classic
+    /// says so with no number): the arrival time is the end of the step it
+    /// was in, and the route stops at the nearest point of the last front.
+    ArrivalEstimated,
+    /// The safety check answered with a different number of results than
+    /// segments asked about (at this step, or `step` = the last isochrone
+    /// for the last leg to the end). The whole batch was refused.
+    HazardAnswerWrongLength { step: u32 },
+}
+
+/// How much work a run did (design §7.4). Deterministic: the same request
+/// gives the same numbers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Isochrones made, the start included.
+    pub isochrones: u32,
+    /// Headings tried: one for every direction of the fan of every point
+    /// stepped from.
+    pub candidates: u64,
+    /// Points handed to the merge (the copies of the old front and the new
+    /// ones), all steps together.
+    pub points_merged: u64,
+    /// The most the run counted itself holding at any of its checks, bytes
+    /// (design §7.3): what the heap may reach, by the fixed figures of
+    /// `budget.rs`. Deterministic, like the other counts.
+    pub peak_bytes: u64,
+}
+
+/// A finished run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    pub finish: Finish,
+    /// Every isochrone, the start first.
+    pub isochrones: Vec<Isochrone>,
+    /// The best route, start first. For `Reached` it ends at the end point.
+    pub route: Vec<RoutePoint>,
+    /// When the boat is at the end point (`Reached` only).
+    pub arrival_ms: Option<i64>,
+    pub warnings: Vec<Warning>,
+    /// Why headings and points were refused, all steps together.
+    pub counts: Counts,
+    pub work: Work,
+}
+
+/// What a cancelled run had so far.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Partial {
+    pub isochrones: Vec<Isochrone>,
+    pub work: Work,
+}
+
+/// Why a run gave no outcome.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Error {
+    /// The caller said stop. The isochrones made so far are kept.
+    Cancelled(Box<Partial>),
+    /// The run would hold more than its share of the budget. Nothing was
+    /// allocated past it.
+    TooBig {
+        /// The isochrone that could not be made.
+        step: u32,
+        /// What the run would have held, bytes.
+        needed_bytes: u64,
+        /// What it may hold (80% of the budget), bytes.
+        limit_bytes: u64,
+        /// The isochrones made before it stopped (the caller may show
+        /// them, as for a cancelled run).
+        partial: Box<Partial>,
+    },
+    /// The request cannot be run: a number is not finite, or a setting is
+    /// not there yet.
+    Unsupported(String),
+}
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Error::Cancelled(p) => write!(f, "cancelled after {} isochrones", p.isochrones.len()),
+            Error::TooBig {
+                step,
+                needed_bytes,
+                limit_bytes,
+                ..
+            } => write!(
+                f,
+                "route too big at isochrone {step}: {needed_bytes} bytes needed, \
+                 {limit_bytes} allowed: use a larger time step or a smaller area"
+            ),
+            Error::Unsupported(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// What the run tells the caller after a step and every 2,000 candidates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Progress {
+    /// The isochrone being made (the first step is 1).
+    pub step: u32,
+    /// The time of the newest finished isochrone.
+    pub time_ms: i64,
+    /// Share of the start–end distance covered by the nearest point, 0…1.
+    pub fraction: f64,
+    /// Distance from the nearest point to the end, nm.
+    pub nm_to_go: f64,
+    /// Headings tried so far, all steps together.
+    pub candidates: u64,
+}
+
+/// The caller's side: progress out, cancel in. Called between steps and
+/// every 2,000 candidates, and before each merge.
+pub trait Control {
+    /// Should the run stop?
+    fn cancelled(&mut self) -> bool;
+    /// The run's state; at least once a step.
+    fn progress(&mut self, progress: &Progress);
+}
+
+/// Never cancels, ignores progress.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoControl;
+
+impl Control for NoControl {
+    fn cancelled(&mut self) -> bool {
+        false
+    }
+    fn progress(&mut self, _progress: &Progress) {}
+}

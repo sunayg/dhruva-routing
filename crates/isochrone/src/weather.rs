@@ -45,6 +45,16 @@ pub struct Waves {
     pub dir_from_deg: f64,
 }
 
+/// Whether a forecast reaches a time (see [`Weather::covers`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coverage {
+    Covered,
+    /// The time is before the first step.
+    Before,
+    /// The time is after the last step.
+    After,
+}
+
 /// Where the engine gets its weather. Time is UTC milliseconds. `None`
 /// means no data there and then.
 pub trait Weather {
@@ -61,6 +71,14 @@ pub trait Weather {
     fn wind_polar(&self, at: LatLon, t_ms: i64) -> Option<(f64, f64)> {
         self.wind(at, t_ms).map(|(u, v)| polar_from_uv(u, v))
     }
+
+    /// Does the forecast reach this time? [`Coverage::After`] ends a run
+    /// with "the forecast ended" (the classic code stops when its GRIB has
+    /// no record for the time); [`Coverage::Before`] is a departure before
+    /// the forecast starts. `with_current` says the run uses the current:
+    /// then its grid must cover the time too. There is no default: a source
+    /// with no known end says [`Coverage::Covered`] itself.
+    fn covers(&self, t_ms: i64, with_current: bool) -> Coverage;
 
     /// Current as (speed m/s, direction it flows *from*, degrees true).
     /// The classic code adds 180° to get the direction it flows towards.
@@ -163,6 +181,24 @@ impl Weather for GridWeather {
 
     fn wind_polar(&self, at: LatLon, t_ms: i64) -> Option<(f64, f64)> {
         vector_sample(&self.wind, at, t_ms)
+    }
+
+    /// The wind grid's first and last step, both included (the classic
+    /// runner builds no record outside them); and, when the run uses the
+    /// current, the current grid's too. A time before the first step of
+    /// either is `Before`.
+    fn covers(&self, t_ms: i64, with_current: bool) -> Coverage {
+        let check = |g: &Grid| match (g.step_times_ms.first(), g.step_times_ms.last()) {
+            (Some(&a), _) if t_ms < a => Coverage::Before,
+            (_, Some(&b)) if t_ms > b => Coverage::After,
+            (Some(_), Some(_)) => Coverage::Covered,
+            _ => Coverage::After,
+        };
+        let wind = check(&self.wind);
+        match (&self.current, with_current) {
+            (Some(c), true) if wind == Coverage::Covered => check(c),
+            _ => wind,
+        }
     }
 
     fn current_polar(&self, at: LatLon, t_ms: i64) -> Option<(f64, f64)> {

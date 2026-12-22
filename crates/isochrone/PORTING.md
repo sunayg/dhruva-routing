@@ -432,3 +432,104 @@ list is rebuilt, the ring starts at its lowest point again.
   bit for bit. `reference/make-isoroute-cases.py DIR --fuzz N SEED` writes
   N random scripts with hole children (300 with seed 777 were all equal);
   run the harness over them (with a timeout) to make the `.out` files.
+
+## A7: the run (`run.rs`, `result.rs`, `budget.rs`, `hazards.rs`)
+
+Ported from `RouteMap::Propagate`, `IsoChron::PropagateIntoList`,
+`RouteMap::DetermineDeltaTime`, `RouteMapOverlay::UpdateDestination` and
+`RoutePoint::GetPlotData` (weather_routing_pi v1.15.45.7). Copyright lines
+are in the files; licence GPL-3.0-or-later.
+
+- Iso 0 is the start as a one-point ring (the merge code handles it: a
+  one-point ring is deleted by a ring that contains it and kept as a ghost
+  when the bounds miss, as the classic). Iso k+1 has time `T_k +
+  trunc(delta_k)`; propagating iso k uses `delta_k` and the weather at
+  `T_k`.
+- Each step: propagate every point not stepped from before (a copy of an
+  older point is skipped), push the child rings, push the old ring (and
+  the holes that moved) in front, `reduce_list`, `reduce_close_points`,
+  then the 5,000-point cap (not classic), then `extract`. Holes that did
+  not move are dropped.
+- Reached when the new front contains the end (snapped, 2e-11°). The run
+  stops with `ForecastEnded` when the newest front's time is after the last
+  step of the wind grid (and of the current grid when the run uses
+  currents; classic "Isochrone exceeds GRIB range", the iso at that time is
+  kept), with `Blocked { reason: DepartureBeforeForecast }` when the
+  departure is before the first step (no weather to start from), with
+  `Blocked { reason: NoPointCouldMove }` when nothing propagates, and with
+  `StepLimit` after `max_steps` isochrones. `Weather::covers` has no
+  default: a source says whether it covers a time (`Coverage`).
+- Arrival: `propagate_to_end` over the second-last front's points (rings
+  in order, holes after their ring, points from the skip head), strict `<`
+  on the time, tack and jibe penalties as classic. Truncated to ms. If no
+  point can sail to the end the arrival is the step's end and
+  `Warning::ArrivalEstimated` is raised. The landfall test of those legs
+  is **one batch** to `check_segments` (the classic asks per point; same
+  answers), and `Control::cancelled` is asked before the search, every
+  2,000 points and before the batch. A batch answered with a different
+  number of results than asked is refused whole (`hazard_no_answer`,
+  `Warning::HazardAnswerWrongLength`), as in a step.
+- **`PropagateToPoint` quirk** (`RoutePoint.cpp:512`): the local `cog` is the
+  wind-from direction and never changes in the loop, so it converges only
+  when the bearing to the end is within 180° counterclockwise of it (and
+  within 10 tries); for other bearings (about half) it gives NaN and the
+  arrival falls back to the end of the step, up to a step too late. It also
+  ignores the current in the heading. Kept when `Config::exact_arrival` is
+  `false` (`Config::new`, the golden runs). With `exact_arrival: true`
+  (`Config::new_route_defaults`) the course over the ground is updated on
+  every pass (current included), up to 20 passes, until it is within 0.001°
+  of the bearing; `ArrivalEstimated` is raised only if that fails.
+  Hand-worked tests: a northbound end in a west wind (flat 6 kn polar) is
+  `3600·d/6` s, and with a 1 kn current setting east, `3600·d/√35` s.
+- **Nearest point** (`RouteMap::ClosestPosition`, no time asked for): the
+  run keeps, for every isochrone, the answer of `IsoChron::ClosestPosition`
+  (skip-list order, so ties match; computed while the isochrone's ring pool
+  is alive) and whether it contains the end. The search goes from the newest
+  isochrone back, and on to an older one only while the one just looked at
+  contains the end, taking an older point on a tie (`dist <= mindist`).
+  **Holes are searched too:** `IsoRoute::ClosestPosition` goes through its
+  children (`IsoRoute.cpp:105-118`). A review note said it was restricted
+  to outer rings; the source says otherwise, and the `inverted_stop`
+  golden run stops on an isochrone that has a hole.
+- Memory (`budget.rs`): the run counts **capacities**, not lengths (a `Vec`
+  doubles), the new allocation next to the old one while a `Vec` grows, the
+  second pool and the id tables while `extract` runs, the skip entries the
+  merges and the cap's rebuilds take (the pool never reuses a slot), and the
+  last leg's candidates. It checks before each point's fan, before
+  `reduce_list`, before `extract` and after it, and before the last leg;
+  `Work::peak_bytes` is the highest figure counted. `extract` reserves its
+  arrays exactly. The figures are fixed constants (not `size_of`) so host
+  and wasm stop at the same step; a test checks each is at least the host
+  size. `tests/a7_memory.rs` has a counting allocator: over many budgets
+  the heap stayed at 0.45–0.70 of the limit when `TooBig` came and at 0.70
+  of the count when the run finished; the test allows 1.25. That test cannot tell the growth and second-pool
+  terms from nothing (the constants leave 1.4 to 2x of room), so
+  `budget::tests` and `run::tests::a_pool_that_must_grow…` pin those terms.
+  `TooBig` keeps
+  the isochrones made (`Error::TooBig { partial, .. }`), as `Cancelled`.
+- Hazards in a step: `land`, `shallow` … count **headings**; a point left
+  with fewer than three children adds one to `fewer_than_three` (a count of
+  points). The classic has no count for land: `CheckLandConstraint` has no
+  error code, the heading is skipped, and the point ends with
+  `PROPAGATION_ANGLE_ERROR` ("no valid angles"), which is what
+  `fewer_than_three` is. So a leg refused for land is counted once as land
+  and the point once as dropped, as the classic's point error.
+- Minimum step is 10 s in the classic code, not 60 s as the plan says.
+
+Not classic: hazards (`NoHazards` for parity runs), the memory budget
+(`TooBig`), cancel and progress, the point cap, `max_steps`, longitude
+unwrapping of candidates, dropping of non-finite candidates,
+`exact_arrival`.
+
+Whole-run checks (`tests/a7_golden.rs`, data in `testdata/a7/`): nine
+scenarios against `reference/runner.cpp`: `spike`, `veering`, `current`
+(Runge-Kutta), `upwind45` (tacking, 90 s per tack and 60 s per jibe),
+`maneuvers` (jibes with penalties), `inverted` (inverted regions on, a
+hole in isochrone 9), `inverted_stop` (stopped on that isochrone: the
+nearest point of a front with a hole), `forecast_ended` and `blocked`.
+Achieved: same isochrone count, times, ring and point counts and the
+classic's own statistics; points within 1.0e-10° (a few steps of the
+2e-11° snap, from libm vs glibc in the last bit); step lengths within
+1.1e-7 s; arrival identical to the millisecond; route points within
+4e-11°; leg figures within 8.6e-7 (a time in seconds; angles and speeds
+1e-7 or better); route depths and tack and jibe flags identical.

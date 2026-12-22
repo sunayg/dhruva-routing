@@ -86,8 +86,9 @@ pub enum BoatModel {
 /// Defaults ([`Config::new`]) are the ones the classic plugin starts with
 /// (`WeatherRouting::DefaultConfiguration` and the XML loader). Design
 /// §3.2 asks for a few different ones (max diverted course 120°, true wind
-/// angles 40…160 by 10): [`Config::new_route_defaults`] has those; they are
-/// not the classic's, and the golden tests use the classic's.
+/// angles 40…160 by 10, and the exact last leg): [`Config::new_route_defaults`]
+/// has those; they are not the classic's, and the golden tests use the
+/// classic's.
 #[derive(Clone, Debug)]
 pub struct Config {
     /// Start of the passage (`StartLat`, `StartLon`). Set with
@@ -116,6 +117,15 @@ pub struct Config {
     /// VMG angles the polar sails the VMG angle and gives the speed made
     /// good on the asked course (the "optimal angles" of the panel).
     pub optimize_tacking: bool,
+    /// How the last leg to the end point is solved. `false` (the classic,
+    /// [`Config::new`]): `RoutePoint::PropagateToPoint` never updates its
+    /// course over ground, so it only finds the heading when the end is
+    /// within 180° counter-clockwise of the wind-from direction; for any
+    /// other end the arrival falls back to the end of the step (up to a
+    /// step too late, `Warning::ArrivalEstimated`). `true`
+    /// ([`Config::new_route_defaults`]): the heading is solved properly,
+    /// course over ground and current included.
+    pub exact_arrival: bool,
     /// Power boats try true headings all round (0°, step, 2·step …) instead
     /// of angles to the wind (design §5.2: every 10°; 5° near hazards).
     pub power_heading_step_deg: f64,
@@ -148,6 +158,31 @@ pub struct Config {
     pub use_motor: bool,
     pub motor_speed_threshold_kn: f64,
     pub motor_speed_kn: f64,
+    /// What the safety check is asked for (design §6.2). Only used when a
+    /// [`Hazards`](crate::hazards::Hazards) other than `NoHazards` is given.
+    pub hazard: HazardSettings,
+}
+
+/// How the land and depth check is asked (design §6.2, G17).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HazardSettings {
+    /// Chart depth the boat needs, metres (`min-depth-m`).
+    pub min_depth_m: f64,
+    /// Clearance from point dangers, metres (`clearance-m`).
+    pub clearance_m: f64,
+    /// "Avoid areas with unknown depth": reject a leg whose depth could
+    /// not be checked instead of keeping it and listing it.
+    pub avoid_unknown: bool,
+}
+
+impl Default for HazardSettings {
+    fn default() -> Self {
+        HazardSettings {
+            min_depth_m: 0.0,
+            clearance_m: 0.0,
+            avoid_unknown: false,
+        }
+    }
 }
 
 impl Config {
@@ -170,6 +205,7 @@ impl Config {
             to_deg: 180.0,
             by_deg: 5.0,
             optimize_tacking: false,
+            exact_arrival: false,
             power_heading_step_deg: 10.0,
             max_diverted_course_deg: 90.0,
             max_course_angle_deg: 180.0,
@@ -191,6 +227,7 @@ impl Config {
             use_motor: false,
             motor_speed_threshold_kn: 2.0,
             motor_speed_kn: 5.0,
+            hazard: HazardSettings::default(),
         }
     }
 
@@ -205,6 +242,7 @@ impl Config {
             to_deg: 160.0,
             by_deg: 10.0,
             max_diverted_course_deg: 120.0,
+            exact_arrival: true,
             ..Config::new(boat)
         }
     }

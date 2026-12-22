@@ -199,6 +199,7 @@ dependencies = [
 name = "isochrone"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "libm",
  "polar",
  "proptest",
