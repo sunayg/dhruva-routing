@@ -1,0 +1,7 @@
+Flat test polar: 6 kn at every angle and wind speed. Written for this repo (GPL-3.0-or-later).
+TWA/TWS;1;10;50
+0;6.0;6.0;6.0
+45;6.0;6.0;6.0
+90;6.0;6.0;6.0
+135;6.0;6.0;6.0
+180;6.0;6.0;6.0
