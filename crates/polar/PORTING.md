@@ -43,6 +43,8 @@ match each other and the classic.
 - `GenerateStandaloneRegion` and `GenerateCrossOverChart` (marching
   squares), the editor `Tesselate`/`Simplify`/`Union` calls.
 
+- **Cell and wind speeds are `f32`**, as the classic `std::vector<float>`; estimates are stored as `f32` too. Arithmetic is done in `f64` on the widened values, as the C++ does.
+
 ## Reader changes (and why)
 
 - The classic reader loses the last token of a file with no final newline.

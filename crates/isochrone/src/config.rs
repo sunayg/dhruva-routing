@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Ported from weather_routing_pi v1.15.45.7 (commit
+// ed07e567c22e5c65d1711f7a4ded654101912043):
+//   include/RouteMap.h (RouteMapConfiguration), src/RouteMap.cpp
+//   (RouteMapConfiguration::Update: DegreeSteps, longitudes, bearing),
+//   src/WeatherRouting.cpp (DefaultConfiguration), src/Utilities.cpp
+//   (average_longitude):
+//     Copyright (C) 2015 by OpenCPN development team;
+//     Copyright (C) 2016 by Sean D'Epagnier (GPL-3.0-or-later).
+//
+//! The settings of one routing run, as the classic plugin has them.
+
+use crate::geo::{LatLon, gc_inverse};
+use libm::{atan2, cos, sin};
+use polar::{Boat, PowerProfile};
+
+use core::f64::consts::PI;
+
+fn deg2rad(d: f64) -> f64 {
+    PI * d / 180.0
+}
+fn rad2deg(r: f64) -> f64 {
+    180.0 * r / PI
+}
+
+/// `positive_degrees`: 0…360 (bounded for any finite input).
+pub(crate) fn positive_degrees(degrees: f64) -> f64 {
+    if !degrees.is_finite() {
+        return f64::NAN;
+    }
+    let mut d = degrees;
+    if d.abs() >= 1.0e6 {
+        d = libm::fmod(d, 360.0);
+    }
+    while d < 0.0 {
+        d += 360.0;
+    }
+    while d >= 360.0 {
+        d -= 360.0;
+    }
+    d
+}
+
+/// `average_longitude`.
+fn average_longitude(lon1: f64, lon2: f64) -> f64 {
+    let (r1, r2) = (deg2rad(lon1), deg2rad(lon2));
+    let (x1, x2) = (cos(r1), cos(r2));
+    let (y1, y2) = (sin(r1), sin(r2));
+    rad2deg(atan2((y1 + y2) / 2.0, (x1 + x2) / 2.0))
+}
+
+/// How a step moves the boat: `RouteMapConfiguration::Integrator`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Integrator {
+    /// One great-circle leg on the course and speed at the start point.
+    Newton,
+    /// Four-point Runge-Kutta (`Position::rk_step`).
+    RungeKutta,
+}
+
+/// How long one isochrone step is (design §3.3).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    /// The classic: one length for the whole run (`DeltaTime`); the caller
+    /// shortens it near the start and end as `RouteMap::DetermineDeltaTime`.
+    Fixed(f64),
+    /// New in Dhruva: the length follows the distance to the nearest
+    /// hazard, held between `min_s` and `max_s`. `propagate` takes the
+    /// step length it is given; the caller picks it by this rule.
+    FollowWater { min_s: f64, max_s: f64 },
+}
+
+/// The boat's speed model.
+#[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)] // one per run; boxing would change the interface
+pub enum BoatModel {
+    /// Sail: polars and cross-over contours, tacks and jibes.
+    Sail(Boat),
+    /// Power: cruise speed with optional wave and wind tables and limits.
+    Power(PowerProfile),
+}
+
+/// Classic `RouteMapConfiguration`, the part that bears on one step.
+///
+/// Defaults ([`Config::new`]) are the ones the classic plugin starts with
+/// (`WeatherRouting::DefaultConfiguration` and the XML loader). Design
+/// §3.2 asks for a few different ones (max diverted course 120°, true wind
+/// angles 40…160 by 10): [`Config::new_route_defaults`] has those; they are
+/// not the classic's, and the golden tests use the classic's.
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// Start of the passage (`StartLat`, `StartLon`). Set with
+    /// [`Config::set_route`].
+    pub start: LatLon,
+    /// End of the passage (`EndLat`, `EndLon`).
+    pub end: LatLon,
+    /// Initial great-circle bearing start → end, degrees true
+    /// (`StartEndBearing`). Set with [`Config::set_route`].
+    pub start_end_bearing_deg: f64,
+    /// Longitudes are 0…360 (`positive_longitudes`): set when the passage
+    /// is near 180°. Set with [`Config::set_route`].
+    pub positive_longitudes: bool,
+
+    pub step: Step,
+    pub boat: BoatModel,
+    pub integrator: Integrator,
+
+    /// True wind angles tried, relative to the wind (not true, not
+    /// magnetic): `from_deg` … `to_deg` by `by_deg`, on both tacks
+    /// (`FromDegree`, `ToDegree`, `ByDegrees`). Sail only.
+    pub from_deg: f64,
+    pub to_deg: f64,
+    pub by_deg: f64,
+    /// Classic `OptimizeTacking`: between the best upwind and downwind
+    /// VMG angles the polar sails the VMG angle and gives the speed made
+    /// good on the asked course (the "optimal angles" of the panel).
+    pub optimize_tacking: bool,
+    /// Power boats try true headings all round (0°, step, 2·step …) instead
+    /// of angles to the wind (design §5.2: every 10°; 5° near hazards).
+    pub power_heading_step_deg: f64,
+
+    pub max_diverted_course_deg: f64,
+    pub max_course_angle_deg: f64,
+    pub max_search_angle_deg: f64,
+    pub max_true_wind_kn: f64,
+    pub max_apparent_wind_kn: f64,
+    pub max_swell_m: f64,
+    pub max_latitude_deg: f64,
+    /// Seconds lost in a tack, a jibe and a change of sail plan.
+    pub tacking_time_s: f64,
+    pub jibing_time_s: f64,
+    pub sail_plan_change_time_s: f64,
+    /// `WindVSCurrent`: 0 = off. Otherwise a step is refused where
+    /// `wind · current + wind_vs_current < 0` (wind against current).
+    pub wind_vs_current: f64,
+    /// `WindStrength`: factor on the wind speed.
+    pub wind_strength: f64,
+    pub upwind_efficiency: f64,
+    pub downwind_efficiency: f64,
+    pub night_efficiency: f64,
+    /// Use the current in the weather (`Currents`).
+    pub currents: bool,
+    /// `InvertedRegions`; used by the merge, kept here with the rest.
+    pub inverted_regions: bool,
+    /// Sail with an engine: below `motor_speed_threshold_kn` the boat
+    /// motors at `motor_speed_kn`.
+    pub use_motor: bool,
+    pub motor_speed_threshold_kn: f64,
+    pub motor_speed_kn: f64,
+}
+
+impl Config {
+    /// The classic's defaults for this boat. Start and end are the same
+    /// point (0°, 0°) until [`Config::set_route`].
+    pub fn new(boat: BoatModel) -> Config {
+        let origin = LatLon {
+            lat_deg: 0.0,
+            lon_deg: 0.0,
+        };
+        Config {
+            start: origin,
+            end: origin,
+            start_end_bearing_deg: 0.0,
+            positive_longitudes: false,
+            step: Step::Fixed(3600.0),
+            boat,
+            integrator: Integrator::Newton,
+            from_deg: 0.0,
+            to_deg: 180.0,
+            by_deg: 5.0,
+            optimize_tacking: false,
+            power_heading_step_deg: 10.0,
+            max_diverted_course_deg: 90.0,
+            max_course_angle_deg: 180.0,
+            max_search_angle_deg: 120.0,
+            max_true_wind_kn: 50.0,
+            max_apparent_wind_kn: 50.0,
+            max_swell_m: 20.0,
+            max_latitude_deg: 90.0,
+            tacking_time_s: 0.0,
+            jibing_time_s: 0.0,
+            sail_plan_change_time_s: 0.0,
+            wind_vs_current: 0.0,
+            wind_strength: 1.0,
+            upwind_efficiency: 1.0,
+            downwind_efficiency: 1.0,
+            night_efficiency: 1.0,
+            currents: false,
+            inverted_regions: false,
+            use_motor: false,
+            motor_speed_threshold_kn: 2.0,
+            motor_speed_kn: 5.0,
+        }
+    }
+
+    /// What a new route starts with in Dhruva (design §3.2): the classic
+    /// values of [`Config::new`] except true wind angles 40…160 by 10 and
+    /// a maximum diverted course of 120°. **These two are not the classic's**
+    /// (`WeatherRouting::DefaultConfiguration` has 0…180 by 5 and 90°); the
+    /// design chose them. Everything else is the same as [`Config::new`].
+    pub fn new_route_defaults(boat: BoatModel) -> Config {
+        Config {
+            from_deg: 40.0,
+            to_deg: 160.0,
+            by_deg: 10.0,
+            max_diverted_course_deg: 120.0,
+            ..Config::new(boat)
+        }
+    }
+
+    /// The part of `RouteMapConfiguration::Update` that does not read
+    /// OpenCPN: longitudes become 0…360 when the passage is within 90° of
+    /// the antimeridian, and the start → end bearing is worked out.
+    pub fn set_route(&mut self, start: LatLon, end: LatLon) {
+        self.start = start;
+        self.end = end;
+        self.positive_longitudes = average_longitude(start.lon_deg, end.lon_deg).abs() > 90.0;
+        if self.positive_longitudes {
+            self.start.lon_deg = positive_degrees(start.lon_deg);
+            self.end.lon_deg = positive_degrees(end.lon_deg);
+        }
+        self.start_end_bearing_deg = gc_inverse(self.start, self.end).0;
+    }
+
+    /// `DegreeSteps`: the angles to the wind tried, sorted, both tacks.
+    /// `from` and `to` are held to 0…180 and `by` to 0.1…60, as the
+    /// classic does, so the list is at most 3,602 long.
+    pub fn degree_steps(&self) -> Vec<f64> {
+        fn clamp(x: f64, lo: f64, hi: f64, if_nan: f64) -> f64 {
+            if x.is_nan() {
+                if_nan
+            } else if x > hi {
+                hi
+            } else if x < lo {
+                lo
+            } else {
+                x
+            }
+        }
+        let mut from = clamp(self.from_deg, 0.0, 180.0, 0.0);
+        let to = clamp(self.to_deg, 0.0, 180.0, 180.0);
+        if from > to {
+            from = to;
+        }
+        let by = clamp(self.by_deg, 0.1, 60.0, 5.0);
+        let mut steps = Vec::new();
+        let mut step = from;
+        while step <= to + 1e-3 && steps.len() < 4000 {
+            steps.push(step);
+            if step > 0.0 && step < 180.0 {
+                steps.push(-step);
+            }
+            step += by;
+        }
+        steps.sort_by(|a, b| a.total_cmp(b));
+        steps
+    }
+
+    /// The headings a power boat tries: `0, s, 2s, …` under 360, true.
+    /// `s` is held to 1°…90° (a NaN step becomes 10°).
+    pub fn power_headings(&self) -> Vec<f64> {
+        let s = if self.power_heading_step_deg.is_nan() {
+            10.0
+        } else {
+            self.power_heading_step_deg.clamp(1.0, 90.0)
+        };
+        let mut out = Vec::new();
+        let mut k = 0u32;
+        loop {
+            let h = f64::from(k) * s;
+            if h >= 360.0 {
+                break;
+            }
+            out.push(h);
+            k += 1;
+        }
+        out
+    }
+}

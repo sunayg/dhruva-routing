@@ -82,3 +82,7 @@ target_compile_options(ocpn_stubs PRIVATE -w)
 
 add_executable(runner runner.cpp)
 target_link_libraries(runner PRIVATE classic_core ocpn_stubs -Wl,--gc-sections)
+
+# Task A5: the classic Position::Propagate on fixed cases (see the file).
+add_executable(propagate-harness propagate-harness.cpp)
+target_link_libraries(propagate-harness PRIVATE classic_core ocpn_stubs -Wl,--gc-sections)

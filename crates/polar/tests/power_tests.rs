@@ -121,3 +121,52 @@ fn power_bad_input_is_none_not_a_panic() {
     // headings and directions beyond 0..360 are folded
     near(p.speed_kn(720.0, None, Some((1.0, -360.0))), 9.0);
 }
+
+#[test]
+fn power_wave_height_without_direction_applies_the_worst_case() {
+    // height known, direction missing (NaN): the limits are never dropped,
+    // and the waves count as head seas for the head limit and the table
+    let mut p = profile();
+    p.max_hs_m = Some(2.0);
+    assert!(p.speed_kn(0.0, None, Some((3.0, f64::NAN))).is_none());
+    assert!(p.speed_kn(90.0, None, Some((3.0, f64::NAN))).is_none());
+    assert!(p.speed_kn(180.0, None, Some((3.0, f64::NAN))).is_none());
+    // under the limit, and the table at head seas (Hs 1.0, 0 deg: 0.90)
+    near(p.speed_kn(90.0, None, Some((1.0, f64::NAN))), 9.0);
+    near(p.speed_kn(180.0, None, Some((1.0, f64::NAN))), 9.0);
+    // the head limit applies on every heading
+    let mut p = profile();
+    p.max_hs_head_m = Some(1.0);
+    for heading in [0.0, 90.0, 180.0, 270.0] {
+        assert!(p.speed_kn(heading, None, Some((1.5, f64::NAN))).is_none());
+        assert!(p.speed_kn(heading, None, Some((1.0, f64::NAN))).is_some());
+    }
+    // only the beam limit is set: head seas are not beam seas
+    let mut p = profile();
+    p.max_hs_beam_m = Some(1.0);
+    assert!(p.speed_kn(0.0, None, Some((1.5, f64::NAN))).is_some());
+    // a height that is not a number is bad input, not "missing"
+    assert!(p.speed_kn(0.0, None, Some((f64::NAN, f64::NAN))).is_none());
+}
+
+#[test]
+fn power_profile_says_whether_it_uses_waves_and_wind() {
+    let mut p = profile();
+    p.wave_table = None;
+    assert!(!p.uses_waves() && !p.uses_wind());
+    p.max_hs_m = Some(2.0);
+    assert!(p.uses_waves());
+    p.max_hs_m = None;
+    p.max_hs_head_m = Some(2.0);
+    assert!(p.uses_waves());
+    p.max_hs_head_m = None;
+    p.max_hs_beam_m = Some(2.0);
+    assert!(p.uses_waves());
+    assert!(profile().uses_waves());
+    let mut p = profile();
+    p.max_tws_kn = Some(30.0);
+    assert!(p.uses_wind());
+    let mut p = profile();
+    p.wind_table = Some(Table::parse("w.txt", "Tws\\ANGLE;0;180\n0;1;1\n30;0.8;1.0\n").unwrap());
+    assert!(p.uses_wind());
+}
