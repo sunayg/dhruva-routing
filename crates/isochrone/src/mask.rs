@@ -508,6 +508,25 @@ impl DistanceGrid {
         (d * (1.0 - 1e-5) - self.diag_nm).max(0.0)
     }
 
+    /// How far a place is from the nearest edge of the grid, nm, as a
+    /// number never more than the truth (the narrowest cell width, 60 nm a
+    /// degree of latitude). 0 outside the grid or for a number that is not
+    /// one.
+    pub fn edge_distance_nm(&self, at: LatLon) -> f64 {
+        if !at.lat_deg.is_finite() || !at.lon_deg.is_finite() {
+            return 0.0;
+        }
+        let x = lap(at.lon_deg - self.west_deg);
+        let width = f64::from(self.columns) * self.cell_deg;
+        let north = self.south_deg + f64::from(self.rows) * self.cell_deg;
+        let dlat = (at.lat_deg - self.south_deg).min(north - at.lat_deg);
+        let dlon = x.min(width - x);
+        if dlat < 0.0 || dlon < 0.0 {
+            return 0.0;
+        }
+        (dlat * NM_PER_DEG).min(dlon * self.x_nm / self.cell_deg)
+    }
+
     /// What the grid holds, bytes (by capacity).
     pub fn bytes(&self) -> u64 {
         self.dist_nm.capacity() as u64 * 4

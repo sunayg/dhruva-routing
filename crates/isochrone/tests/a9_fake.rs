@@ -184,3 +184,35 @@ fn geojson_that_is_wrong_is_an_error_not_a_panic() {
     let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
     assert!(FakeHazards::from_geojson(&deep).is_err());
 }
+
+#[test]
+fn the_mask_of_an_area_over_the_antimeridian_has_land_where_the_land_is() {
+    use isochrone::hazards::{Cell, MaskRequest};
+    // land from 180.2 to 180.5 (written -179.8 to -179.5), and a mask that
+    // runs from 179E to 181E, so its eastern half is written in the west
+    let land = r#"{"type":"FeatureCollection","features":[
+     {"type":"Feature","properties":{"kind":"land","source":"vector"},
+      "geometry":{"type":"Polygon","coordinates":[[[-179.8,10.0],[-179.5,10.0],[-179.5,10.5],[-179.8,10.5],[-179.8,10.0]]]}}]}"#;
+    let hz = FakeHazards::from_geojson(land).expect("geojson");
+    let m = hz
+        .mask(&MaskRequest {
+            south_deg: 9.0,
+            west_deg: 179.0,
+            north_deg: 11.0,
+            east_deg: 181.0,
+            cell_deg: 0.1,
+            options: o(0.0, 0.0),
+        })
+        .expect("mask");
+    let at = |lat, lon| {
+        let (c, r) = m.cell_at(ll(lat, lon)).expect("inside");
+        m.get(c, r).unwrap()
+    };
+    assert_eq!(at(10.25, -179.65), Cell::Land, "inside the land");
+    assert_eq!(
+        at(10.25, 179.5),
+        Cell::Open,
+        "the same longitude, written east, is not land"
+    );
+    assert_eq!(at(9.5, -179.65), Cell::Open, "south of it");
+}

@@ -776,7 +776,11 @@ impl Hazards for FakeHazards {
                     r.south_deg + f64::from(row + 1) * r.cell_deg,
                     r.west_deg + f64::from(col + 1) * r.cell_deg,
                 ];
-                m.set(col, row, self.cell_class(b, &r.options, clearance_nm));
+                m.set(
+                    col,
+                    row,
+                    self.wrapped_cell_class(b, &r.options, clearance_nm),
+                );
             }
         }
         Some(m)
@@ -868,6 +872,24 @@ fn poly_edge_enters_box(poly: &Poly, b: &[f64; 4]) -> bool {
 }
 
 impl FakeHazards {
+    /// A mask may run past 180 east. The cell's box is taken into −180…180
+    /// (in two pieces if it straddles the line); the cell is land only if
+    /// every piece is, open only if every piece is.
+    fn wrapped_cell_class(&self, b: [f64; 4], o: &CheckOptions, clearance_nm: f64) -> Cell {
+        let shift = ((b[1] + 180.0).div_euclid(360.0)) * 360.0;
+        let (w, e) = (b[1] - shift, b[3] - shift);
+        if e <= 180.0 {
+            return self.cell_class([b[0], w, b[2], e], o, clearance_nm);
+        }
+        let a = self.cell_class([b[0], w, b[2], 180.0], o, clearance_nm);
+        let c = self.cell_class([b[0], -180.0, b[2], e - 360.0], o, clearance_nm);
+        match (a, c) {
+            (Cell::Land, Cell::Land) => Cell::Land,
+            (Cell::Open, Cell::Open) => Cell::Open,
+            _ => Cell::Check,
+        }
+    }
+
     fn cell_class(&self, b: [f64; 4], o: &CheckOptions, clearance_nm: f64) -> Cell {
         let mut check = false;
         let mut wholly_land = false;

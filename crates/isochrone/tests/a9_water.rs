@@ -584,3 +584,44 @@ fn mask_skips_check_segments_for_open_cells() {
     assert_eq!(out.arrival_ms, out2.arrival_ms);
     assert_eq!(out.route.len(), out2.route.len());
 }
+
+/// Writes down the options of every ask.
+struct Recorder {
+    depths: std::cell::RefCell<Vec<f64>>,
+}
+impl Hazards for Recorder {
+    fn check_segments(&self, s: &[Segment], o: &CheckOptions) -> Vec<SegmentCheck> {
+        self.depths.borrow_mut().push(o.min_depth_m);
+        vec![SegmentCheck::CLEAR; s.len()]
+    }
+    fn mask(&self, r: &MaskRequest) -> Option<Mask> {
+        self.depths.borrow_mut().push(r.options.min_depth_m);
+        None
+    }
+}
+
+#[test]
+fn an_unlimited_depth_setting_is_a_large_depth_not_zero() {
+    let (start, end) = (ll(49.0, -6.0), ll(49.5, -6.0));
+    let w = wind(60);
+    for setting in [f64::INFINITY, f64::NAN, 1e30] {
+        let mut cfg = config(start, end, Step::Fixed(3600.0));
+        cfg.hazard.min_depth_m = setting;
+        let rec = Recorder {
+            depths: std::cell::RefCell::new(Vec::new()),
+        };
+        run(start, end, cfg, &w, &rec);
+        let seen = rec.depths.borrow();
+        assert!(!seen.is_empty());
+        assert!(
+            seen.iter().all(|&d| d == 10_000.0),
+            "setting {setting}: asked for {:?}",
+            {
+                let mut u = seen.clone();
+                u.sort_by(f64::total_cmp);
+                u.dedup();
+                u
+            }
+        );
+    }
+}

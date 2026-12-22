@@ -23,6 +23,10 @@ use crate::follow_water::{FollowWater, MAX_BATCH, Masked, speed_bound_kn};
 use crate::geo::{LatLon, gc_distance_nm, gc_inverse};
 use crate::hazards::{CheckOptions, Hazards, MaskRequest, Segment};
 use crate::mask::{DistanceGrid, MAX_MASK_CELLS, Mask};
+
+/// The deepest a route can ask for, metres: an infinite or absurd setting
+/// is held to this, never dropped to nothing.
+const MAX_DEPTH_M: f64 = 10_000.0;
 use crate::position::{DataMask, Position, PropagationError};
 use crate::propagate::{Counts, propagate_fan, propagate_to_end, verdict, wrapped_segment};
 use crate::reduce::{DEFAULT_MAX_POINTS, ReduceError};
@@ -307,7 +311,7 @@ fn determine_delta_s(newest: Option<&Isochrone>, set_s: f64, cfg: &Config) -> f6
 /// longest step as its set step.
 fn water_delta_s(w: &FollowWater, cfg: &Config, weather: &dyn Weather, iso: &Isochrone) -> f64 {
     let d = w.nearest_nm(iso);
-    let v = speed_bound_kn(cfg, weather, iso);
+    let v = speed_bound_kn(cfg, weather, iso, w.max_s);
     let cap = (w.max_s * classic_factor(Some(iso), cfg)).max(10.0);
     w.step_s(d, v, cap)
 }
@@ -511,12 +515,14 @@ pub fn route(
             .safety_depth_m()
             .filter(|d| d.is_finite() && *d > 0.0)
             .unwrap_or(0.0);
-        let set = if cfg.hazard.min_depth_m.is_finite() {
-            cfg.hazard.min_depth_m
+        // a setting that is not a number, or is infinite, asks for the
+        // deepest there is: never for none (fail safe)
+        let set = if cfg.hazard.min_depth_m.is_nan() {
+            MAX_DEPTH_M
         } else {
-            0.0
+            cfg.hazard.min_depth_m.min(MAX_DEPTH_M)
         };
-        cfg.hazard.min_depth_m = chart.max(set);
+        cfg.hazard.min_depth_m = chart.max(set).min(MAX_DEPTH_M);
     }
     let options = CheckOptions {
         min_depth_m: cfg.hazard.min_depth_m,
@@ -561,7 +567,7 @@ pub fn route(
             .and_then(|w| w.grid.as_ref())
             .map_or(0, DistanceGrid::bytes);
     let raw_hazards = hazards;
-    let masked = Masked::new(hazards, mask.as_ref());
+    let masked = Masked::new(hazards, mask.as_ref(), options);
     let hazards: &dyn Hazards = &masked;
     let end_query = Position::snap(cfg.end);
     let total_nm = gc_inverse(cfg.start, cfg.end).1;
@@ -767,7 +773,12 @@ pub fn route(
         // where the step follows the water, the fan is finer near hazards:
         // `step_v_kn` is the fastest the boat goes in this step
         let step_v_kn = if water.is_some() {
-            speed_bound_kn(&cfg, weather, &isos[k as usize - 1])
+            speed_bound_kn(
+                &cfg,
+                weather,
+                &isos[k as usize - 1],
+                water.as_ref().map_or(0.0, |w| w.max_s),
+            )
         } else {
             0.0
         };
