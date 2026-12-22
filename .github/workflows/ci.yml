@@ -8,6 +8,20 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show
       - run: cargo fmt --check
-      - run: cargo clippy --workspace -- -D warnings
-      - run: cargo test --workspace
-      - run: cargo build --target wasm32-wasip2 -p polar -p isochrone -p trip
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Release: the golden runs (25 scenarios, each run twice by
+      # `work_counts`) take minutes unoptimised. The slow tests are
+      # `work_counts` (~1 min) and the golden scenarios (~1 min); the whole
+      # step is a few minutes in release.
+      - run: cargo test --workspace --release
+      # Same numbers on the host and in wasm (design §7.3, §7.4): no clock,
+      # no threads, no fused multiply-add, no std trig/exp/log/pow. Also runs
+      # inside the step above; kept as its own step so a failure is named.
+      - name: Nothing host-only in the engine sources
+        run: cargo test --release -p golden --test no_host_only
+      # Work counts of the golden scenarios (golden/work.json): fail on a
+      # rise over 10% or a fall over 30%. Update with WORK_UPDATE=1.
+      - name: Work counts
+        run: cargo test --release -p golden --test work_counts
+      - name: wasm32-wasip2 build
+        run: cargo build --release --target wasm32-wasip2 -p polar -p isochrone -p trip
