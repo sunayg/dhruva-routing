@@ -9,6 +9,12 @@ Rust engine is compared against (golden tests).
 
 It is for tests only. It is not shipped.
 
+**Golden boat files must carry BOTH `CrossOverContours` and
+`StandaloneContours` on every polar.** The classic regenerates the contours of
+all polars (and rewrites the file) if either attribute is missing on any
+polar, and the Rust reader does the same (it uses its fastest-polar stand-in).
+A boat file with only one of them is not a fixed-contour boat.
+
 ## Build
 
 ```sh
@@ -139,3 +145,16 @@ The classic code writes a debug line to stderr every time it copies a
 6 m/s from 270° (u = +6, v = 0), `testdata/polars/flat-6kn.pol`, 1 h step,
 Newton. `make-spike-wgrid.py` writes `scenarios/spike-wind.wgrid` and prints
 the end point (a great-circle destination, 60 nm on bearing 90°).
+
+## Propagate harness (Task A5)
+
+`propagate-harness.cpp` calls the classic `Position::Propagate` on fixed
+cases and prints the children. Weather: `testdata/a5/*.wgrid`, written by
+`make-a5-wgrids.py`. To rebuild the golden data of
+`crates/isochrone/tests/a5_golden_data.rs`:
+
+```sh
+cmake --build <build dir> --target propagate-harness
+<build dir>/propagate-harness testdata 2>/dev/null \
+  | python3 -I reference/make-a5-golden.py > crates/isochrone/tests/a5_golden_data.rs
+```

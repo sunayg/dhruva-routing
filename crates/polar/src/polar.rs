@@ -58,11 +58,14 @@ pub const PORT_DOWNWIND: usize = 3;
 
 #[derive(Debug, Clone)]
 struct WindSpeed {
-    tws: f64,
-    /// As the file says; NaN where the cell was blank.
-    orig: Vec<f64>,
-    /// `orig` with the blanks estimated.
-    speeds: Vec<f64>,
+    /// `float tws` in the classic: the wind speed of the column, kept as
+    /// the nearest `f32`.
+    tws: f32,
+    /// As the file says; NaN where the cell was blank. `f32`, as the
+    /// classic `std::vector<float>`.
+    orig: Vec<f32>,
+    /// `orig` with the blanks estimated (also `f32`).
+    speeds: Vec<f32>,
     /// Best VMG angles (deg, relative to the wind), see [`STARBOARD_UPWIND`]. f32 as the classic.
     vmg: [f32; 4],
 }
@@ -106,8 +109,8 @@ impl Polar {
         }
         let winds: Vec<WindSpeed> = (0..t.cols.len())
             .map(|i| WindSpeed {
-                tws: t.cols[i],
-                orig: (0..t.rows.len()).map(|j| t.cell(j, i)).collect(),
+                tws: t.cols[i] as f32,
+                orig: (0..t.rows.len()).map(|j| t.cell(j, i) as f32).collect(),
                 speeds: Vec::new(),
                 vmg: [f32::NAN; 4],
             })
@@ -132,7 +135,7 @@ impl Polar {
 
     /// The wind speeds of the columns, knots.
     pub fn tws_steps(&self) -> Vec<f64> {
-        self.winds.iter().map(|w| w.tws).collect()
+        self.winds.iter().map(|w| f64::from(w.tws)).collect()
     }
 
     /// The speed in the table at row `twa_row` and column `tws_col`, after
@@ -141,8 +144,7 @@ impl Polar {
         self.winds
             .get(tws_col)
             .and_then(|w| w.speeds.get(twa_row))
-            .copied()
-            .unwrap_or(f64::NAN)
+            .map_or(f64::NAN, |&v| f64::from(v))
     }
 
     /// True if the file left this cell blank (so its speed is an estimate,
@@ -260,13 +262,14 @@ impl Polar {
                     for i1 in i + 1..nw {
                         if !self.winds[i1].speeds[j].is_nan() {
                             let v = interp_value(
-                                self.winds[i].tws,
-                                self.winds[i0].tws,
-                                self.winds[i1].tws,
-                                self.winds[i0].speeds[j],
-                                self.winds[i1].speeds[j],
+                                f64::from(self.winds[i].tws),
+                                f64::from(self.winds[i0].tws),
+                                f64::from(self.winds[i1].tws),
+                                f64::from(self.winds[i0].speeds[j]),
+                                f64::from(self.winds[i1].speeds[j]),
                             );
-                            self.winds[i].speeds[j] = v;
+                            // stored as `float`
+                            self.winds[i].speeds[j] = v as f32;
                             ret |= !v.is_nan();
                             done = true;
                             break 'wind;
@@ -284,7 +287,7 @@ impl Polar {
                     for j1 in j + 1..nd {
                         if !self.winds[i].speeds[j1].is_nan() {
                             let v = self.estimate_between_angles(i, j, j0, j1);
-                            self.winds[i].speeds[j] = v;
+                            self.winds[i].speeds[j] = v as f32;
                             ret |= !v.is_nan();
                             break 'angle;
                         }
@@ -299,9 +302,9 @@ impl Polar {
     fn estimate_between_angles(&self, i: usize, j: usize, j0: usize, j1: usize) -> f64 {
         let (w0, w1) = (self.degree_steps[j0], self.degree_steps[j1]);
         let w = self.degree_steps[j];
-        let vw = self.winds[i].tws;
-        let vb0 = self.winds[i].speeds[j0];
-        let vb1 = self.winds[i].speeds[j1];
+        let vw = f64::from(self.winds[i].tws);
+        let vb0 = f64::from(self.winds[i].speeds[j0]);
+        let vb1 = f64::from(self.winds[i].speeds[j1]);
         let va0 = Polar::velocity_apparent_wind(vb0, w0, vw);
         // (upstream uses vb0 here, not vb1; kept)
         let va1 = Polar::velocity_apparent_wind(vb0, w1, vw);
@@ -356,7 +359,7 @@ impl Polar {
             return (0, 0);
         }
         for (i, w) in self.winds.iter().enumerate().take(n - 1).skip(1) {
-            if w.tws > tws_kn {
+            if f64::from(w.tws) > tws_kn {
                 return (i - 1, i);
             }
         }
@@ -418,9 +421,9 @@ impl Polar {
         }
         let tws = tws_kn;
         if bound {
-            if tws < self.winds[0].tws {
+            if tws < f64::from(self.winds[0].tws) {
                 return Err(SpeedStatus::WindTooLight);
-            } else if tws > self.winds[self.winds.len() - 1].tws {
+            } else if tws > f64::from(self.winds[self.winds.len() - 1].tws) {
                 return Err(SpeedStatus::WindTooStrong);
             }
         }
@@ -445,9 +448,9 @@ impl Polar {
             }
         }
 
-        let (vw1, vw2) = (ws1.tws, ws2.tws);
-        let (vb11, vb12) = (ws1.speeds[w1i], ws1.speeds[w2i]);
-        let (vb21, vb22) = (ws2.speeds[w1i], ws2.speeds[w2i]);
+        let (vw1, vw2) = (f64::from(ws1.tws), f64::from(ws2.tws));
+        let (vb11, vb12) = (f64::from(ws1.speeds[w1i]), f64::from(ws1.speeds[w2i]));
+        let (vb21, vb22) = (f64::from(ws2.speeds[w1i]), f64::from(ws2.speeds[w2i]));
 
         let vb1 = interp_value(tws, vw1, vw2, vb11, vb21);
         let vb2 = interp_value(tws, vw1, vw2, vb12, vb22);
@@ -474,7 +477,7 @@ impl Polar {
         }
         let (a, b) = self.closest_tws_index(tws_kn);
         let (ws1, ws2) = (&self.winds[a], &self.winds[b]);
-        let (vw1, vw2) = (ws1.tws, ws2.tws);
+        let (vw1, vw2) = (f64::from(ws1.tws), f64::from(ws2.tws));
         for (i, o) in out.iter_mut().enumerate() {
             if tws_kn < vw1 || tws_kn > vw2 || tws_kn.is_nan() {
                 *o = f32::NAN;
@@ -538,7 +541,7 @@ impl Polar {
                     continue;
                 }
                 // original speed before optimizing
-                let stw = upwind * libm::cos(deg2rad(w)) * ws.speeds[wi];
+                let stw = upwind * libm::cos(deg2rad(w)) * f64::from(ws.speeds[wi]);
                 if stw > max_vb {
                     max_vb = stw;
                     max_w = w;
@@ -563,10 +566,14 @@ impl Polar {
                     let w2 = (max_w + step).min(LIMITS[i][1]);
                     let vb1 = upwind
                         * libm::cos(deg2rad(w1))
-                        * self.speed(w1, ws.tws, true, false).unwrap_or(f64::NAN);
+                        * self
+                            .speed(w1, f64::from(ws.tws), true, false)
+                            .unwrap_or(f64::NAN);
                     let vb2 = upwind
                         * libm::cos(deg2rad(w2))
-                        * self.speed(w2, ws.tws, true, false).unwrap_or(f64::NAN);
+                        * self
+                            .speed(w2, f64::from(ws.tws), true, false)
+                            .unwrap_or(f64::NAN);
                     if vb1 > vb2 {
                         max_w = (w1 + max_w) / 2.0;
                     }
@@ -612,10 +619,10 @@ impl Polar {
         if tws < 0.0 {
             return Err(SpeedStatus::NegativeWindSpeed);
         }
-        if (tws as f64) < self.winds[0].tws {
+        if (tws as f64) < f64::from(self.winds[0].tws) {
             return Err(SpeedStatus::WindTooLight);
         }
-        if (tws as f64) > self.winds[self.winds.len() - 1].tws {
+        if (tws as f64) > f64::from(self.winds[self.winds.len() - 1].tws) {
             return Err(SpeedStatus::WindTooStrong);
         }
         // normalize for symmetry (0-180 degrees)
@@ -658,6 +665,9 @@ impl Polar {
     }
 
     pub(crate) fn min_max_tws(&self) -> Option<(f64, f64)> {
-        Some((self.winds.first()?.tws, self.winds.last()?.tws))
+        Some((
+            f64::from(self.winds.first()?.tws),
+            f64::from(self.winds.last()?.tws),
+        ))
     }
 }

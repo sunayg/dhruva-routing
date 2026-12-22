@@ -107,6 +107,25 @@ static bool read_wgrid(const std::string& path, WGrid& g, std::string& err) {
   rd(&g.columns, 4);
   rd(&g.rows, 4);
   rd(&g.steps, 4);
+  // The same checks as the Rust reader (crates/isochrone/src/wgrid.rs), so a
+  // scenario that runs here also parses there.
+  if (g.quantity < 1 || g.quantity > 4) {
+    err = path + ": unknown quantity";
+    return false;
+  }
+  if (g.components != (g.quantity <= 2 ? 2u : 1u)) {
+    err = path + ": components do not fit quantity";
+    return false;
+  }
+  {
+    auto lat_ok = [](double v) { return std::isfinite(v) && v >= -90 && v <= 90; };
+    auto lon_ok = [](double v) { return std::isfinite(v) && v >= -180 && v <= 180; };
+    if (!lat_ok(g.south) || !lat_ok(g.north) || !lon_ok(g.west) ||
+        !lon_ok(g.east) || !(g.south < g.north) || !(g.west < g.east)) {
+      err = path + ": bad bounds";
+      return false;
+    }
+  }
   if (g.columns < 2 || g.rows < 2 || g.steps < 1 || g.components < 1 ||
       g.components > 2 || g.columns > 10000 || g.rows > 10000 ||
       g.steps > 2000) {
@@ -114,7 +133,7 @@ static bool read_wgrid(const std::string& path, WGrid& g, std::string& err) {
     return false;
   }
   uint64_t n = (uint64_t)g.columns * g.rows * g.steps * g.components;
-  if (n > 200000000ULL) {
+  if (n > 50000000ULL) {
     err = path + ": too big";
     return false;
   }
@@ -132,6 +151,11 @@ static bool read_wgrid(const std::string& path, WGrid& g, std::string& err) {
     }
   g.values.resize(n);
   rd(g.values.data(), (size_t)n * 4);
+  for (float v : g.values)
+    if (std::isinf(v)) {
+      err = path + ": infinite value (use NaN for no data)";
+      return false;
+    }
   return true;
 }
 

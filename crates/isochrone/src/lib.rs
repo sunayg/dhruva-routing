@@ -4,9 +4,14 @@
 //! The engine does no file or clock access of its own: callers open files
 //! and hand over bytes, and time comes in as UTC milliseconds.
 
+mod boat_speed;
+pub mod config;
 pub mod geo;
 pub mod merge;
+pub mod position;
+pub mod propagate;
 pub mod reduce;
 pub mod ring;
+pub mod sun;
 pub mod weather;
 pub mod wgrid;

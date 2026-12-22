@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<OpenCPNWeatherRoutingBoat version="1.0">
+  <Polar FileName="racer-light.pol" CrossOverPercentage="0" CrossOverContours="two-sail-racer.contours" StandaloneContours="two-sail-all.contours"/>
+  <Polar FileName="cruiser-35ft.pol" CrossOverPercentage="0" CrossOverContours="two-sail-cruiser.contours" StandaloneContours="two-sail-all.contours"/>
+</OpenCPNWeatherRoutingBoat>

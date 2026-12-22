@@ -5,8 +5,8 @@ use polar::{Boat, SpeedStatus};
 
 const XML: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
 <OpenCPNWeatherRoutingBoat>
-  <Polar FileName="cruiser-35ft.pol" CrossOverPercentage="0" CrossOverContours="low.contours"/>
-  <Polar FileName="racer-light.pol" CrossOverPercentage="5" CrossOverContours="high.contours"/>
+  <Polar FileName="cruiser-35ft.pol" CrossOverPercentage="0" CrossOverContours="low.contours" StandaloneContours="low.contours"/>
+  <Polar FileName="racer-light.pol" CrossOverPercentage="5" CrossOverContours="high.contours" StandaloneContours="high.contours"/>
 </OpenCPNWeatherRoutingBoat>
 "#;
 
@@ -136,4 +136,38 @@ fn every_prefix_of_a_boat_is_err_or_ok_never_panic() {
         let b = Boat::parse("b.xml", xml, &mut l).unwrap();
         let _ = b.best_polar(90.0, 10.0);
     }
+}
+
+#[test]
+fn a_missing_standalone_attribute_regenerates_all_contours() {
+    // classic Boat.cpp: generateContours is set if EITHER attribute is
+    // absent on ANY polar, and the contours of all polars are rebuilt.
+    let xml = XML
+        .replace(" StandaloneContours=\"low.contours\"", "")
+        .replace(" StandaloneContours=\"high.contours\"", "");
+    assert!(!xml.contains("Standalone"));
+    let b = Boat::parse("gen.xml", &xml, &mut loader).unwrap();
+    assert!(b.polars.iter().all(|p| p.cross_over.is_none()));
+    // the contours read (LOW says 12 kn is the limit) are not used: the
+    // fastest polar decides, as with no contours at all
+    let none = XML
+        .replace(" CrossOverContours=\"low.contours\"", "")
+        .replace(" CrossOverContours=\"high.contours\"", "")
+        .replace(" StandaloneContours=\"low.contours\"", "")
+        .replace(" StandaloneContours=\"high.contours\"", "");
+    let g = Boat::parse("none.xml", &none, &mut loader).unwrap();
+    for (twa, tws) in [(90.0, 8.0), (90.0, 20.0), (60.0, 10.0), (45.0, 5.0)] {
+        assert_eq!(b.best_polar(twa, tws), g.best_polar(twa, tws));
+    }
+    // only one polar lacks the attribute: still all are regenerated
+    let one = XML.replacen(" StandaloneContours=\"low.contours\"", "", 1);
+    let b = Boat::parse("one.xml", &one, &mut loader).unwrap();
+    assert!(
+        b.polars
+            .iter()
+            .all(|p| p.cross_over.is_none() && p.standalone.is_none())
+    );
+    // both attributes everywhere: contours kept
+    let b = Boat::parse("two.xml", XML, &mut loader).unwrap();
+    assert!(b.polars.iter().all(|p| p.cross_over.is_some()));
 }

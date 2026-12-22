@@ -56,10 +56,27 @@ impl PowerProfile {
         self.wave_table.is_some()
     }
 
+    /// True if the profile has a wave table or any wave-height limit, so a
+    /// run needs a wave forecast to apply it.
+    pub fn uses_waves(&self) -> bool {
+        self.wave_table.is_some()
+            || self.max_hs_m.is_some()
+            || self.max_hs_head_m.is_some()
+            || self.max_hs_beam_m.is_some()
+    }
+
+    /// True if the profile has a wind table or a wind limit, so a run needs
+    /// the wind. With neither, the wind is not used at all.
+    pub fn uses_wind(&self) -> bool {
+        self.wind_table.is_some() || self.max_tws_kn.is_some()
+    }
+
     /// Speed through the water, knots, on `heading_deg` (true), with
     /// `wind` = (true wind speed kn, direction it comes from, true deg) and
     /// `waves` = (significant wave height m, direction they come from, true
-    /// deg). `None` for no wind or no waves.
+    /// deg). `None` for no wind or no waves. A wave direction of NaN means
+    /// the height is known but not the direction: the waves are taken as
+    /// head seas, for the head limit and the wave table.
     ///
     /// Returns `None` when the boat may not go: over a limit, past the last
     /// row of a table, or a number that is not finite or is negative.
@@ -87,10 +104,16 @@ impl PowerProfile {
             }
         }
         if let Some((hs_m, from_deg)) = waves {
-            if !hs_m.is_finite() || hs_m < 0.0 || !from_deg.is_finite() {
+            if !hs_m.is_finite() || hs_m < 0.0 || from_deg.is_infinite() {
                 return None;
             }
-            let a = angle_off_bow_deg(heading_deg, from_deg);
+            // Height known, direction missing (NaN): the worst case, head
+            // seas, so no limit is ever dropped.
+            let a = if from_deg.is_nan() {
+                0.0
+            } else {
+                angle_off_bow_deg(heading_deg, from_deg)
+            };
             if self.max_hs_m.is_some_and(|m| hs_m > m) {
                 return None;
             }

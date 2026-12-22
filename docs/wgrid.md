@@ -24,7 +24,7 @@ height in m; wave direction in degrees true, the direction waves come
 **from**. `NaN` means no data.
 
 Limits (a reader refuses anything over them): columns and rows ≤ 10,000;
-steps ≤ 2,000; columns × rows × steps × components ≤ 200,000,000. The file
+steps ≤ 2,000; columns × rows × steps × components ≤ 50,000,000. The file
 length must match exactly. Spacing is `(north − south) / (rows − 1)` and
 `(east − west) / (columns − 1)`.
 

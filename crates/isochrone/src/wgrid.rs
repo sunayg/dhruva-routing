@@ -16,7 +16,7 @@ pub const HEADER_LEN: usize = 4 + 4 * 3 + 4 * 8 + 3 * 4;
 pub const MAX_COLUMNS: u32 = 10_000;
 pub const MAX_ROWS: u32 = 10_000;
 pub const MAX_STEPS: u32 = 2_000;
-pub const MAX_VALUES: u64 = 200_000_000;
+pub const MAX_VALUES: u64 = 50_000_000;
 
 /// What a grid holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

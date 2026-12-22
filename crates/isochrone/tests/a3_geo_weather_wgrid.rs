@@ -573,8 +573,12 @@ fn wgrid_limits_are_checked_before_anything_is_allocated() {
     assert!(try_dims(10_001, 2, 1).contains("columns"));
     assert!(try_dims(2, 10_001, 1).contains("rows"));
     assert!(try_dims(2, 2, 2_001).contains("steps"));
-    // 10,000 × 10,000 × 3 × 2 components = 600 M > 200 M.
+    // 10,000 × 10,000 × 3 × 2 components = 600 M > 50 M.
     assert!(try_dims(10_000, 10_000, 3).contains("too many values"));
+    // The limit itself: 5,000 × 5,000 × 1 × 2 components = 50 M is not too
+    // many (the file is then too short); one more column is.
+    assert!(!try_dims(5_000, 5_000, 1).contains("too many values"));
+    assert!(try_dims(5_001, 5_000, 1).contains("too many values"));
     // u32::MAX everywhere must not overflow or allocate.
     let _ = try_dims(u32::MAX, u32::MAX, u32::MAX);
 }

@@ -198,3 +198,36 @@ fn awkward_numbers_never_panic_or_hang() {
         }
     }
 }
+
+#[test]
+fn blank_line_right_after_header_is_a_zero_row() {
+    // classic: strtod("") = 0 with lastentryW = -1, so a real row at 0°
+    let t = Table::parse("a.pol", "TWA\\TWS;6;8\n\n45;4;5\n90;5;6\n").unwrap();
+    assert_eq!(t.rows, vec![0.0, 45.0, 90.0]);
+    assert!(t.cell(0, 0).is_nan() && t.cell(0, 1).is_nan());
+    assert_eq!(t.cell(1, 0), 4.0);
+    // later blank lines are only skipped
+    let t = Table::parse("a.pol", "TWA\\TWS;6;8\n45;4;5\n\n90;5;6\n").unwrap();
+    assert_eq!(t.rows, vec![45.0, 90.0]);
+}
+
+#[test]
+fn over_long_lines_are_refused() {
+    let ok = format!("TWA/TWS;6;8\n45;4;5{}\n90;5;6\n", " ".repeat(1023 - 8));
+    assert!(Table::parse("a.pol", &ok).is_ok());
+    let long = format!("TWA/TWS;6;8\n45;4;5{}\n90;5;6\n", " ".repeat(1100));
+    let e = Table::parse("a.pol", &long).unwrap_err();
+    assert_eq!(e.to_string(), "a.pol line 2: line too long");
+}
+
+#[test]
+fn inf_and_nan_tokens_are_errors() {
+    for bad in ["inf", "-Infinity", "NaN", "+nan"] {
+        let e = Table::parse("a.pol", &format!("TWA/TWS;6;8\n45;{bad};5\n")).unwrap_err();
+        assert_eq!(e.to_string(), "a.pol line 2: not a number", "{bad}");
+        let e = Table::parse("a.pol", &format!("TWA/TWS;6;{bad}\n45;4;5\n")).unwrap_err();
+        assert_eq!(e.to_string(), "a.pol line 1: not a number", "{bad}");
+        let e = Table::parse("a.pol", &format!("TWA/TWS;6;8\n{bad};4;5\n")).unwrap_err();
+        assert_eq!(e.to_string(), "a.pol line 2: not a number", "{bad}");
+    }
+}

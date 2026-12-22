@@ -29,7 +29,7 @@ match each other and the classic.
 | `Polar::VMGAngle` | `vmg_angle` | The downwind branch (`W > X && W < X`) can never run upstream; kept. |
 | `Polar::InsideCrossOverContour` | `Polar::inside_cross_over` (+ `cross_over_precheck`) | Returns `Result<(), SpeedStatus>`; no log line. |
 | `PolygonRegion(string)`, `Contains` | `region.rs` | `f32` as upstream. Empty contours are dropped (upstream underflows). |
-| `Boat::OpenXML` | `Boat::parse` | No disk access: a loader callback gives file bytes. Roxmltree instead of TinyXML. No `SaveXML`, no contour generation on load. |
+| `Boat::OpenXML` | `Boat::parse` | No disk access: a loader callback gives file bytes. Roxmltree instead of TinyXML. No `SaveXML`. Same trigger as the classic (`Boat.cpp:80-124`): if ANY polar lacks `CrossOverContours` or `StandaloneContours`, the contours of ALL polars are dropped and the fastest-polar rule stands in for `GenerateCrossOverChart`. |
 | `Boat::FindBestPolarForCondition` | `Boat::find_best_polar_status` / `find_best_polar` / `best_polar` | `status` is always tracked (the classic caller passes it). `swell` is unused upstream and left out. |
 | `Boat::FastestPolar` | `Boat::fastest_polar` | See below. |
 
@@ -43,13 +43,24 @@ match each other and the classic.
 - `GenerateStandaloneRegion` and `GenerateCrossOverChart` (marching
   squares), the editor `Tesselate`/`Simplify`/`Union` calls.
 
+- **Cell and wind speeds are `f32`**, as the classic `std::vector<float>`; estimates are stored as `f32` too. Arithmetic is done in `f64` on the widened values, as the C++ does.
+
 ## Reader changes (and why)
 
-- The classic reader cuts lines at 1,023 bytes and loses the last token of a
-  file with no final newline. Here the end of the text ends the line.
+- The classic reader loses the last token of a file with no final newline.
+  Here the end of the text ends the line.
+- **Deliberate difference:** the classic reads lines through a 1,024-byte
+  buffer (`zu_gets`, `sizeof line`) and would split a longer line into a bogus
+  row. Here a line over 1,023 bytes is an error naming the line ("line too
+  long").
 - A blank line among the rows is skipped (classic: read as angle 0 and
-  skipped with an "out of order" warning, or taken as a row at 0 if it is the
-  first one).
+  skipped with an "out of order" warning). A blank line right after the
+  header is a real row at 0°, as in the classic (`strtod("")` is 0 and
+  `lastentryW` is -1); its cells are blank and later estimated.
+- **Deliberate difference:** the classic `strtod` accepts `inf`, `nan` and
+  hex (`0x1A`). Here `inf` and `nan` tokens (any case, with sign) are an error
+  naming the line, so a hand-edited file is not silently wrong. Hex is read
+  as 0 (the `0` before the `x`), as no other number syntax is supported.
 - No wind speeds, no angle rows and more than 1,000 rows are errors (classic
   crashes or reads on). Up to 200 wind speeds, as the classic.
 - **Kept on purpose:** the first cell that is exactly `0` is read as blank and
