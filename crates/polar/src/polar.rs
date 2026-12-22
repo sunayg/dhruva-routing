@@ -566,10 +566,14 @@ impl Polar {
                     let w2 = (max_w + step).min(LIMITS[i][1]);
                     let vb1 = upwind
                         * libm::cos(deg2rad(w1))
-                        * self.speed(w1, f64::from(ws.tws), true, false).unwrap_or(f64::NAN);
+                        * self
+                            .speed(w1, f64::from(ws.tws), true, false)
+                            .unwrap_or(f64::NAN);
                     let vb2 = upwind
                         * libm::cos(deg2rad(w2))
-                        * self.speed(w2, f64::from(ws.tws), true, false).unwrap_or(f64::NAN);
+                        * self
+                            .speed(w2, f64::from(ws.tws), true, false)
+                            .unwrap_or(f64::NAN);
                     if vb1 > vb2 {
                         max_w = (w1 + max_w) / 2.0;
                     }
@@ -661,6 +665,9 @@ impl Polar {
     }
 
     pub(crate) fn min_max_tws(&self) -> Option<(f64, f64)> {
-        Some((f64::from(self.winds.first()?.tws), f64::from(self.winds.last()?.tws)))
+        Some((
+            f64::from(self.winds.first()?.tws),
+            f64::from(self.winds.last()?.tws),
+        ))
     }
 }

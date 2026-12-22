@@ -68,6 +68,13 @@ struct Case {
     /// harness otherwise opens both to 180 so a case shows one rule)
     classic_limits: bool,
     parent: Option<(f64, f64, usize)>, // (parent_heading, parent_bearing, polar)
+    /// the point stepped from (the harness's `lat`, `lon`)
+    point: (f64, f64),
+    /// the route, start then end, as given to `set_route` (the harness's
+    /// `slat`, `slon`, `elat`, `elon`)
+    route: ((f64, f64), (f64, f64)),
+    /// a boat file in testdata/polars instead of the one polar
+    boat_xml: Option<&'static str>,
 }
 
 fn case(name: &str) -> Case {
@@ -79,6 +86,9 @@ fn case(name: &str) -> Case {
         cfg_tweak: |_| {},
         classic_limits: false,
         parent: None,
+        point: (50.0, -5.0),
+        route: ((50.0, -5.0), (50.0, -3.0)),
+        boat_xml: None,
     };
     match name {
         "fan_flat_w270" => {
@@ -192,15 +202,130 @@ fn case(name: &str) -> Case {
             c.polar = "racer-light.pol";
             c.cfg_tweak = |g| g.by_deg = 15.0;
         }
+        // wind against current, with a positive threshold either side of the
+        // dot product (-11.9024) at the start point
+        "c_wind_vs_current_refuse" | "c_wind_vs_current_pass" => {
+            c.current = Some("current-nw.wgrid");
+            c.cfg_tweak = if name.ends_with("refuse") {
+                |g| {
+                    g.wind_vs_current = 11.9;
+                    g.by_deg = 15.0;
+                }
+            } else {
+                |g| {
+                    g.wind_vs_current = 11.91;
+                    g.by_deg = 15.0;
+                }
+            };
+        }
+        // night at other places
+        "night_170e" | "day_170e" => {
+            c.wind = "wind-170e.wgrid";
+            c.point = (40.0, 170.0);
+            c.route = ((40.0, 170.0), (40.0, 172.0));
+            if name == "night_170e" {
+                c.t_ms = T0 + 12 * HOUR_MS;
+            }
+            c.cfg_tweak = night_efficiencies;
+        }
+        "night_200e_positive" => {
+            c.wind = "wind-200e.wgrid";
+            c.point = (40.0, 200.0);
+            c.route = ((40.0, -160.0), (40.0, -158.0));
+            c.t_ms = T0 + 12 * HOUR_MS;
+            c.cfg_tweak = night_efficiencies;
+        }
+        "night_70n_midnight_sun" => {
+            c.wind = "wind-70n-summer.wgrid";
+            c.point = (70.0, 6.0);
+            c.route = ((70.0, 6.0), (70.0, 8.0));
+            c.t_ms = T0 + 171 * 24 * HOUR_MS + 6 * HOUR_MS;
+            c.cfg_tweak = night_efficiencies;
+        }
+        "motor_night" => {
+            c.cfg_tweak = |g| {
+                g.use_motor = true;
+                g.motor_speed_threshold_kn = 6.0;
+                g.motor_speed_kn = 5.0;
+                night_efficiencies(g);
+            }
+        }
+        // more coverage
+        "c_diverted_course_near_end" => {
+            c.point = (50.0, -3.08);
+            c.cfg_tweak = |g| {
+                g.max_diverted_course_deg = 30.0;
+                g.by_deg = 15.0;
+            };
+        }
+        "c_max_course_angle_near_end" => {
+            c.point = (50.01, -3.3);
+            c.cfg_tweak = |g| {
+                g.max_course_angle_deg = 30.0;
+                g.by_deg = 15.0;
+            };
+        }
+        "sail_plan_change_two_polars" => {
+            c.boat_xml = Some("two-sail.xml");
+            c.parent = Some((60.0, 90.0, 1));
+            c.cfg_tweak = |g| {
+                g.sail_plan_change_time_s = 300.0;
+                g.by_deg = 15.0;
+            };
+        }
+        "antimeridian" => {
+            c.wind = "wind-180.wgrid";
+            c.point = (40.0, 179.98);
+            c.route = ((40.0, 179.5), (40.0, -179.5));
+            c.cfg_tweak = |g| g.by_deg = 15.0;
+        }
+        "fewer_than_three" => {
+            c.wind = "wind-w270.wgrid";
+            c.polar = "flat-6kn.pol";
+            c.parent = Some((0.0, 270.0, 0));
+            c.cfg_tweak = |g| {
+                g.max_search_angle_deg = 10.0;
+                g.by_deg = 15.0;
+            };
+        }
+        "rk_tack_penalty" => {
+            c.wind = "wind-veering.wgrid";
+            c.parent = Some((-50.0, 60.0, 0));
+            c.cfg_tweak = |g| {
+                g.integrator = Integrator::RungeKutta;
+                g.tacking_time_s = 60.0;
+                g.jibing_time_s = 90.0;
+                g.by_deg = 15.0;
+            };
+        }
+        "rk_optimize_tacking" => {
+            c.wind = "wind-veering.wgrid";
+            c.cfg_tweak = |g| {
+                g.integrator = Integrator::RungeKutta;
+                g.optimize_tacking = true;
+                g.by_deg = 15.0;
+            };
+        }
         other => panic!("no case {other}"),
     }
     c
 }
 
+fn night_efficiencies(g: &mut Config) {
+    g.upwind_efficiency = 0.9;
+    g.downwind_efficiency = 0.8;
+    g.night_efficiency = 0.7;
+    g.by_deg = 15.0;
+}
+
 /// A config like the harness's: start (50, −5), end (50, −3).
 fn base_config(model: BoatModel, classic_limits: bool) -> Config {
+    base_config_route(model, classic_limits, ll(50.0, -5.0), ll(50.0, -3.0))
+}
+
+fn base_config_route(model: BoatModel, classic_limits: bool, start: LatLon, end: LatLon) -> Config {
     let mut cfg = Config::new(model);
-    cfg.set_route(ll(50.0, -5.0), ll(50.0, -3.0));
+    cfg.set_route(start, end);
     if !classic_limits {
         cfg.max_diverted_course_deg = 180.0;
         cfg.max_search_angle_deg = 180.0;
@@ -214,9 +339,13 @@ fn sail(polar_file: &str) -> BoatModel {
     })
 }
 
-/// The point of every harness case: 50°N 5°W, with the case's parent.
+/// The point of most harness cases: 50°N 5°W, with the case's parent.
 fn start_point(parent: Option<(f64, f64, usize)>) -> Position {
-    let mut p = Position::start(ll(50.0, -5.0));
+    start_point_at(ll(50.0, -5.0), parent)
+}
+
+fn start_point_at(at: LatLon, parent: Option<(f64, f64, usize)>) -> Position {
+    let mut p = Position::start(at);
     if let Some((heading, bearing, polar)) = parent {
         p.parent = Some(0);
         p.parent_at = Some(ll(50.0, -5.1));
@@ -229,11 +358,20 @@ fn start_point(parent: Option<(f64, f64, usize)>) -> Position {
 
 fn run_case(name: &str) -> (Config, PropagateOutcome) {
     let c = case(name);
-    let mut cfg = base_config(sail(c.polar), c.classic_limits);
+    let model = match c.boat_xml {
+        Some(xml) => {
+            let text = std::fs::read_to_string(testdata().join("polars").join(xml)).expect("xml");
+            let mut load = |n: &str| std::fs::read(testdata().join("polars").join(n)).ok();
+            BoatModel::Sail(Boat::parse(xml, &text, &mut load).expect("boat"))
+        }
+        None => sail(c.polar),
+    };
+    let ((slat, slon), (elat, elon)) = c.route;
+    let mut cfg = base_config_route(model, c.classic_limits, ll(slat, slon), ll(elat, elon));
     cfg.currents = c.current.is_some();
     (c.cfg_tweak)(&mut cfg);
     let w = grid_weather(c.wind, c.current);
-    let p = start_point(c.parent);
+    let p = start_point_at(ll(c.point.0, c.point.1), c.parent);
     let out = propagate(&p, 0, 3600.0, c.t_ms, &cfg, &w);
     (cfg, out)
 }
@@ -268,7 +406,7 @@ fn assert_matches_classic(name: &str, out: &PropagateOutcome) {
         3 => PropagationError::ExceededMaxLatitude,
         5 => PropagationError::ExceededMaxWind,
         6 => PropagationError::ExceededWindVsCurrent,
-        14 => PropagationError::NoValidAngles,
+        15 => PropagationError::NoValidAngles,
         e => panic!("golden error {e}"),
     };
     assert_eq!(out.error, err, "{name}: error");
@@ -421,6 +559,40 @@ fn config_matches_the_classic_route_setup() {
     assert_eq!(cfg.max_true_wind_kn, 50.0);
     assert_eq!(cfg.integrator, Integrator::Newton);
     assert!(!cfg.use_motor && cfg.motor_speed_threshold_kn == 2.0 && cfg.motor_speed_kn == 5.0);
+}
+
+#[test]
+fn new_route_defaults_differ_from_the_struct_defaults() {
+    let flat = || sail("flat-6kn.pol");
+    // `Config::new`: the classic `RouteMapConfiguration` / `DefaultConfiguration`
+    // values (0…180 by 5, diverted course 90°)
+    let classic = Config::new(flat());
+    assert_eq!(classic.step, isochrone::config::Step::Fixed(3600.0));
+    assert_eq!(classic.integrator, Integrator::Newton);
+    assert_eq!(
+        (classic.from_deg, classic.to_deg, classic.by_deg),
+        (0.0, 180.0, 5.0)
+    );
+    assert_eq!(classic.max_diverted_course_deg, 90.0);
+    // `Config::new_route_defaults`: what a new route starts with (design §3.2)
+    let n = Config::new_route_defaults(flat());
+    assert_eq!(n.step, isochrone::config::Step::Fixed(3600.0));
+    assert_eq!(n.integrator, Integrator::Newton);
+    assert_eq!((n.from_deg, n.to_deg, n.by_deg), (40.0, 160.0, 10.0));
+    assert_eq!(n.max_diverted_course_deg, 120.0);
+    assert_eq!(n.max_course_angle_deg, 180.0);
+    assert_eq!(n.max_search_angle_deg, 120.0);
+    assert_eq!(n.max_true_wind_kn, 50.0);
+    assert_eq!(n.max_apparent_wind_kn, 50.0);
+    assert_eq!(n.max_swell_m, 20.0);
+    assert_eq!(n.max_latitude_deg, 90.0);
+    assert_eq!(
+        (n.tacking_time_s, n.jibing_time_s, n.sail_plan_change_time_s),
+        (0.0, 0.0, 0.0)
+    );
+    assert!(!n.use_motor && !n.currents && !n.optimize_tacking && !n.inverted_regions);
+    // 40…160 by 10 on both tacks: 13 angles each side = 26 headings
+    assert_eq!(n.degree_steps().len(), 26);
 }
 
 #[test]
@@ -611,7 +783,12 @@ fn optimize_tacking_and_wind_above_the_polar() {
 #[test]
 fn each_constraint_rejects_and_is_counted() {
     // the whole point refused
-    let whole: [(&str, PropagationError, Pick); 3] = [
+    let whole: [(&str, PropagationError, Pick); 4] = [
+        (
+            "c_wind_vs_current_refuse",
+            PropagationError::ExceededWindVsCurrent,
+            |c| c.wind_vs_current,
+        ),
         ("c_max_true_wind", PropagationError::ExceededMaxWind, |c| {
             c.max_true_wind
         }),
@@ -1044,4 +1221,369 @@ fn power_rk4_equals_newton_in_uniform_wind() {
         "following seas: {}",
         d(180.0)
     ); // 1.0
+}
+
+#[test]
+fn wind_against_current_passes_when_the_threshold_is_just_above_the_dot_product() {
+    // wind . current at the start point is -11.9024 kn²: a threshold of
+    // 11.9 still leaves the sum negative, 11.91 does not
+    let (cfg, pass) = run_case("c_wind_vs_current_pass");
+    assert_matches_classic("c_wind_vs_current_pass", &pass);
+    assert_eq!(pass.error, PropagationError::NoError);
+    assert_eq!(pass.candidates.len(), 19);
+    assert_accounted(cfg.degree_steps().len(), &pass);
+    // the current comes from 120° (under 180°): its direction is 300°, no wrap
+    for c in &pass.candidates {
+        assert!(c.data_mask.contains(DataMask::GRIB_CURRENT));
+    }
+    let (_, refuse) = run_case("c_wind_vs_current_refuse");
+    assert_matches_classic("c_wind_vs_current_refuse", &refuse);
+    assert!(refuse.candidates.is_empty());
+    assert_eq!(refuse.error, PropagationError::ExceededWindVsCurrent);
+    assert_eq!(refuse.rejections.wind_vs_current, 1);
+}
+
+#[test]
+fn night_is_found_at_other_longitudes_and_in_the_midnight_sun() {
+    let night = DataMask::NIGHT_TIME;
+    for (name, is_night) in [
+        ("night_170e", true),
+        ("day_170e", false),
+        ("night_200e_positive", true),
+        // the classic counts midnight sun as night (its "never rises" flag is
+        // also set when the sun never sets)
+        ("night_70n_midnight_sun", true),
+    ] {
+        let (cfg, out) = run_case(name);
+        assert_matches_classic(name, &out);
+        assert_accounted(cfg.degree_steps().len(), &out);
+        assert!(!out.candidates.is_empty(), "{name}");
+        for c in &out.candidates {
+            assert_eq!(c.data_mask.contains(night), is_night, "{name}");
+        }
+    }
+    let (cfg, _) = run_case("night_200e_positive");
+    assert!(cfg.positive_longitudes);
+    // motor and night: the motor speed is not cut by the night efficiency,
+    // and both bits are set
+    let (_, out) = run_case("motor_night");
+    assert_matches_classic("motor_night", &out);
+    assert!(
+        out.candidates
+            .iter()
+            .all(|c| { c.data_mask.contains(night) && c.data_mask.contains(DataMask::MOTOR_USED) })
+    );
+}
+
+#[test]
+fn coverage_cases_match_the_classic() {
+    for name in [
+        "c_diverted_course_near_end",
+        "c_max_course_angle_near_end",
+        "sail_plan_change_two_polars",
+        "antimeridian",
+        "fewer_than_three",
+        "rk_tack_penalty",
+        "rk_optimize_tacking",
+    ] {
+        let (cfg, out) = run_case(name);
+        assert_matches_classic(name, &out);
+        assert_accounted(cfg.degree_steps().len(), &out);
+    }
+    // near the end the diverted-course limit grows: with 30° it keeps
+    // children that point far from the end, which it refuses further out
+    let (_, near) = run_case("c_diverted_course_near_end");
+    let (_, far) = run_case("c_max_diverted_course");
+    assert!(
+        near.candidates.len() > far.candidates.len(),
+        "relaxed near the end"
+    );
+    // two polars: both appear among the children, and only the racer
+    // headings (polar 0, left from polar 1) pay for the change
+    let (_, out) = run_case("sail_plan_change_two_polars");
+    let polars: std::collections::BTreeSet<_> = out.candidates.iter().map(|c| c.polar).collect();
+    assert_eq!(polars, [Some(0), Some(1)].into_iter().collect());
+    for c in &out.candidates {
+        assert_eq!(c.sail_plan_changed, c.polar == Some(0));
+    }
+    // across 180°: longitudes are 0…360, children on both sides
+    let (cfg, out) = run_case("antimeridian");
+    assert!(cfg.positive_longitudes);
+    assert!(out.candidates.iter().any(|c| c.at.lon_deg > 180.0));
+    assert!(out.candidates.iter().any(|c| c.at.lon_deg < 180.0));
+    // fewer than three children: dropped, as the classic
+    let (_, out) = run_case("fewer_than_three");
+    assert!(out.candidates.is_empty());
+    assert_eq!(out.error, PropagationError::NoValidAngles);
+    assert_eq!(out.rejections.fewer_than_three, 1);
+}
+
+#[test]
+fn power_wave_height_without_direction_still_applies_the_limits() {
+    let fixed = |hs_m: f64| Fixed {
+        wind: Some((6.0, 270.0)),
+        waves: Some(Waves {
+            hs_m,
+            dir_from_deg: f64::NAN,
+        }),
+    };
+    let start = start_point(None);
+    // 3 m with a 2 m limit: refused on every heading
+    let mut prof = plain_power(6.0);
+    prof.max_hs_m = Some(2.0);
+    let out = propagate(&start, 0, 3600.0, T0, &power_config(prof), &fixed(3.0));
+    assert!(out.candidates.is_empty());
+    assert_eq!(out.error, PropagationError::NoValidAngles);
+    assert_eq!(out.rejections.power_limit, 36);
+    assert_accounted(36, &out);
+    // 1.5 m with a head-seas limit of 1 m: direction unknown, so head seas
+    let mut prof = plain_power(6.0);
+    prof.max_hs_head_m = Some(1.0);
+    let out = propagate(&start, 0, 3600.0, T0, &power_config(prof), &fixed(1.5));
+    assert!(out.candidates.is_empty());
+    assert_eq!(out.rejections.power_limit, 36);
+    // under the limits the boat goes, and the wave table is read at head seas
+    let table = Table::parse(
+        "waves.txt",
+        "Hs\\ANGLE\t0\t90\t180\n0\t1.0\t1.0\t1.0\n2\t0.8\t0.9\t1.0\n4\t0.5\t0.7\t0.9\n",
+    )
+    .expect("table");
+    let mut prof = plain_power(10.0);
+    prof.wave_table = Some(table);
+    let out = propagate(&start, 0, 3600.0, T0, &power_config(prof), &fixed(2.0));
+    assert_eq!(out.candidates.len(), 36);
+    for c in &out.candidates {
+        let d = dist_nm(ll(50.0, -5.0), c.at);
+        assert!(
+            (d - 8.0).abs() < 0.02,
+            "heading {}: {d}",
+            c.parent_heading_deg
+        );
+        // the height is known: nothing is missing
+        assert!(!c.data_mask.contains(DataMask::WAVES_MISSING));
+    }
+    assert!(!out.waves_missing);
+    // a height that is infinite is refused, not read as no data
+    let mut prof = plain_power(6.0);
+    prof.max_hs_m = Some(2.0);
+    let out = propagate(
+        &start,
+        0,
+        3600.0,
+        T0,
+        &power_config(prof),
+        &fixed(f64::INFINITY),
+    );
+    assert!(out.candidates.is_empty());
+    assert_eq!(out.rejections.power_limit, 36);
+}
+
+#[test]
+fn power_without_a_wave_forecast_flags_it() {
+    let start = start_point(None);
+    let wind_only = Fixed {
+        wind: Some((6.0, 270.0)),
+        waves: None,
+    };
+    let with_waves = Fixed {
+        wind: Some((6.0, 270.0)),
+        waves: Some(Waves {
+            hs_m: 1.0,
+            dir_from_deg: 270.0,
+        }),
+    };
+    let table = || {
+        Table::parse(
+            "waves.txt",
+            "Hs\\ANGLE\t0\t90\t180\n0\t1.0\t1.0\t1.0\n2\t0.8\t0.9\t1.0\n",
+        )
+        .expect("table")
+    };
+    let mut with_table = plain_power(10.0);
+    with_table.wave_table = Some(table());
+    let mut with_limit = plain_power(10.0);
+    with_limit.max_hs_beam_m = Some(2.0);
+    for (what, prof) in [("table", with_table), ("limit", with_limit)] {
+        // no waves: the speed is the cruise speed, and everything says so
+        let out = propagate(
+            &start,
+            0,
+            3600.0,
+            T0,
+            &power_config(prof.clone()),
+            &wind_only,
+        );
+        assert_eq!(out.candidates.len(), 36, "{what}");
+        assert!(out.waves_missing, "{what}");
+        for c in &out.candidates {
+            assert!(c.data_mask.contains(DataMask::WAVES_MISSING), "{what}");
+            let d = dist_nm(ll(50.0, -5.0), c.at);
+            assert!((d - 10.0).abs() < 0.02, "{what}: {d}");
+        }
+        // a wave height that is NaN is also no forecast
+        let nan = Fixed {
+            wind: Some((6.0, 270.0)),
+            waves: Some(Waves {
+                hs_m: f64::NAN,
+                dir_from_deg: 0.0,
+            }),
+        };
+        let out = propagate(&start, 0, 3600.0, T0, &power_config(prof.clone()), &nan);
+        assert!(out.waves_missing, "{what}: NaN height");
+        // waves present: nothing is missing
+        let out = propagate(&start, 0, 3600.0, T0, &power_config(prof), &with_waves);
+        assert!(!out.waves_missing, "{what}");
+        assert!(
+            out.candidates
+                .iter()
+                .all(|c| !c.data_mask.contains(DataMask::WAVES_MISSING))
+        );
+    }
+    // a profile with no wave table and no wave limit has nothing to miss
+    let out = propagate(
+        &start,
+        0,
+        3600.0,
+        T0,
+        &power_config(plain_power(10.0)),
+        &wind_only,
+    );
+    assert_eq!(out.candidates.len(), 36);
+    assert!(!out.waves_missing);
+    assert!(
+        out.candidates
+            .iter()
+            .all(|c| !c.data_mask.contains(DataMask::WAVES_MISSING))
+    );
+    // a sail boat never sets it
+    let out = propagate(&start, 0, 3600.0, T0, &flat_sail_config(), &wind_only);
+    assert!(!out.waves_missing);
+    assert!(
+        out.candidates
+            .iter()
+            .all(|c| !c.data_mask.contains(DataMask::WAVES_MISSING))
+    );
+}
+
+#[test]
+fn power_needs_wind_only_for_a_wind_limit_or_table() {
+    let start = start_point(None);
+    let no_wind = Fixed {
+        wind: None,
+        waves: None,
+    };
+    let nan_wind = Fixed {
+        wind: Some((f64::NAN, 270.0)),
+        waves: None,
+    };
+    // nothing in the profile uses the wind: the point is not refused
+    for w in [&no_wind, &nan_wind] {
+        let out = propagate(&start, 0, 3600.0, T0, &power_config(plain_power(6.0)), w);
+        assert_eq!(out.error, PropagationError::NoError);
+        assert_eq!(out.candidates.len(), 36);
+        assert_eq!(out.rejections, Counts::default());
+        for c in &out.candidates {
+            assert!(!c.data_mask.contains(DataMask::GRIB_WIND));
+            let d = dist_nm(ll(50.0, -5.0), c.at);
+            assert!((d - 6.0).abs() < 0.02, "{d}");
+        }
+    }
+    // a wind limit needs it
+    let mut limit = plain_power(6.0);
+    limit.max_tws_kn = Some(30.0);
+    // a wind table needs it
+    let mut table = plain_power(6.0);
+    table.wind_table =
+        Some(Table::parse("w.txt", "Tws\\ANGLE;0;180\n0;1;1\n30;0.8;1.0\n").expect("table"));
+    for prof in [limit, table] {
+        for w in [&no_wind, &nan_wind] {
+            let out = propagate(&start, 0, 3600.0, T0, &power_config(prof.clone()), w);
+            assert!(out.candidates.is_empty());
+            assert_eq!(out.error, PropagationError::WindDataFailed);
+            assert_eq!(out.rejections.wind_data_missing, 1);
+        }
+    }
+    // sail still needs it (also in `nan_wind_rejects_never_calm`)
+    let out = propagate(&start, 0, 3600.0, T0, &flat_sail_config(), &no_wind);
+    assert_eq!(out.error, PropagationError::WindDataFailed);
+}
+
+#[test]
+fn power_head_and_beam_limits_hold_exactly_on_45_and_135_degrees() {
+    // waves from 270°. Heading 225° and 315° are exactly 45° off the bow
+    // (head seas, inclusive); 135° and 45° are exactly 135° off (beam
+    // seas, inclusive); 90° is dead astern of the waves (following seas).
+    let waves = Fixed {
+        wind: Some((6.0, 270.0)),
+        waves: Some(Waves {
+            hs_m: 2.0,
+            dir_from_deg: 270.0,
+        }),
+    };
+    let headings_refused = |out: &PropagateOutcome, step: f64, n: usize| -> Vec<f64> {
+        let kept: Vec<f64> = out
+            .candidates
+            .iter()
+            .map(|c| c.parent_heading_deg)
+            .collect();
+        (0..n)
+            .map(|k| f64::from(k as u32) * step)
+            .filter(|h| !kept.contains(h))
+            .collect()
+    };
+    for (step, n) in [(45.0, 8), (5.0, 72)] {
+        // head limit only
+        let mut prof = plain_power(6.0);
+        prof.max_hs_head_m = Some(1.0);
+        let mut cfg = power_config(prof);
+        cfg.power_heading_step_deg = step;
+        let out = propagate(&start_point(None), 0, 3600.0, T0, &cfg, &waves);
+        let refused = headings_refused(&out, step, n);
+        assert_eq!(refused.first().copied(), Some(225.0), "step {step}");
+        assert_eq!(refused.last().copied(), Some(315.0), "step {step}");
+        assert!(refused.iter().all(|h| (225.0..=315.0).contains(h)));
+        assert_eq!(refused.len() as f64, 90.0 / step + 1.0, "step {step}");
+        assert_eq!(out.rejections.power_limit as usize, refused.len());
+        // beam limit only: 135° (inclusive) down to 46°… and the other side
+        let mut prof = plain_power(6.0);
+        prof.max_hs_beam_m = Some(1.0);
+        let mut cfg = power_config(prof);
+        cfg.power_heading_step_deg = step;
+        let out = propagate(&start_point(None), 0, 3600.0, T0, &cfg, &waves);
+        let refused = headings_refused(&out, step, n);
+        assert!(
+            refused.contains(&135.0),
+            "135° off the bow is beam, step {step}"
+        );
+        assert!(
+            refused.contains(&45.0),
+            "135° off the bow is beam, step {step}"
+        );
+        assert!(
+            !refused.contains(&225.0),
+            "45° off the bow is head, step {step}"
+        );
+        assert!(
+            !refused.contains(&315.0),
+            "45° off the bow is head, step {step}"
+        );
+        assert!(!refused.contains(&90.0), "following seas, step {step}");
+        // beam sector: 50…135 off the bow is 135…220 and 320…45 (by 5°)
+        if step == 5.0 {
+            assert_eq!(refused.len(), 36);
+        } else {
+            assert_eq!(refused, vec![0.0, 45.0, 135.0, 180.0]);
+        }
+    }
+}
+
+#[test]
+fn error_numbers_are_the_classics() {
+    // ConstraintChecker.h: PROPAGATION_ANGLE_ERROR ("no valid angles") is 15;
+    // 11…14 are land, boundary and cyclone errors that are not ported
+    assert_eq!(PropagationError::NoValidAngles as i32, 15);
+    assert_eq!(PropagationError::ExceededWindVsCurrent as i32, 6);
+    assert_eq!(PropagationError::ExceededApparentWind as i32, 10);
+    // the new power error does not reuse a classic number
+    assert_eq!(PropagationError::PowerLimit as i32, 16);
 }

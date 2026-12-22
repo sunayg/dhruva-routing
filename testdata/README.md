@@ -11,4 +11,5 @@ Each fixture, where it came from, and its licence.
 | polars/power-12m.txt | Written for this repo (wave speed factors for a made-up 12 m power boat, `Hs\ANGLE` format) | GPL-3.0-or-later |
 | polars/flat-6kn.pol.gz | `gzip -9 -n` of flat-6kn.pol (tests the `.gz` reader) | GPL-3.0-or-later |
 | polars/flat-6kn.pol.bz2 | `bzip2 -9` of flat-6kn.pol (tests the `.bz2` reader) | GPL-3.0-or-later |
-| a5/*.wgrid | Written by `reference/make-a5-wgrids.py` (tiny uniform, veering and current grids for the propagate tests) | GPL-3.0-or-later |
+| a5/*.wgrid | Written by `reference/make-a5-wgrids.py` (tiny uniform, veering and current grids for the propagate tests, and uniform wind at 170°E, 160°W, 180°, 70°N in June) | GPL-3.0-or-later |
+| polars/two-sail.xml, two-sail-*.contours | Written for this repo (a boat with the light racer for angles under 100° and the cruiser over 100°, both contour attributes on both polars; for the sail-plan-change golden case) | GPL-3.0-or-later |

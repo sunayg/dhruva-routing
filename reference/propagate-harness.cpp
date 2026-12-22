@@ -40,6 +40,11 @@
 #include "RouteMap.h"
 #include "WeatherDataProvider.h"
 #include "georef.h"
+#include "weather_routing_pi.h"
+
+// Boat::OpenXML falls back to the plugin's data folder for a polar it cannot
+// find; the harness boats use paths that exist, so this is never reached.
+wxString weather_routing_pi::StandardPath() { return wxString(); }
 
 // ---------------------------------------------------------------- wgrid ----
 
@@ -221,7 +226,10 @@ struct Spec {
   std::string wind = "wind-uniform.wgrid";
   std::string current;                // "" = none
   std::string polar = "cruiser-35ft.pol";
-  double lat = 50, lon = -5;
+  double lat = 50, lon = -5;       // the point stepped from
+  // the route: start and end (the point is usually the start)
+  double slat = 50, slon = -5, elat = 50, elon = -3;
+  std::string boat_xml;               // "" = one polar from `polar`
   int64_t t_ms = T0;
   double dt = 3600;
   // parent (for the search-angle rule and the tack penalties)
@@ -251,10 +259,10 @@ static void run_case(const Spec& s) {
   cfg.Start = "Start";
   cfg.End = "End";
   cfg.StartType = RouteMapConfiguration::START_FROM_POSITION;
-  cfg.StartLat = 50;
-  cfg.StartLon = -5;
-  cfg.EndLat = 50;
-  cfg.EndLon = -3;
+  cfg.StartLat = s.slat;
+  cfg.StartLon = s.slon;
+  cfg.EndLat = s.elat;
+  cfg.EndLon = s.elon;
   RouteMap::Positions.clear();
   RouteMap::Positions.push_back(RouteMapPosition("Start", cfg.StartLat, cfg.StartLon));
   RouteMap::Positions.push_back(RouteMapPosition("End", cfg.EndLat, cfg.EndLon));
@@ -304,7 +312,18 @@ static void run_case(const Spec& s) {
   cfg.grib_is_data_deficient = false;
   cfg.land_crossing = false;
   cfg.boundary_crossing = false;
-  {
+  if (!s.boat_xml.empty()) {
+    // A boat file with both contour attributes on every polar: nothing is
+    // generated or rewritten. Its file names are relative to polars/.
+    wxString cwd = wxGetCwd();
+    wxSetWorkingDirectory(wxString::FromUTF8((g_dir + "/polars").c_str()));
+    wxString msg = cfg.boat.OpenXML(wxString::FromUTF8(s.boat_xml.c_str()), false);
+    wxSetWorkingDirectory(cwd);
+    if (!msg.IsEmpty()) {
+      fprintf(stderr, "boat: %s\n", (const char*)msg.mb_str());
+      exit(1);
+    }
+  } else {
     Polar polar;
     wxString msg;
     wxString pfile = wxString::FromUTF8((g_dir + "/polars/" + s.polar).c_str());
@@ -360,8 +379,15 @@ int main(int argc, char** argv) {
   }
   g_dir = argv[1];
   setenv("TZ", "UTC", 1);
+  tzset();
   wxInitializer wxinit;
   if (!wxinit.IsOk()) return 1;
+  // The night rule reads the UTC hour through the machine's zone: refuse
+  // to run if TZ=UTC did not take effect.
+  if (wxDateTime(12, 0).GetHour(wxDateTime::UTC) != 12) {
+    fprintf(stderr, "TZ=UTC did not take effect\n");
+    abort();
+  }
 
   std::vector<Spec> cases;
   auto add = [&](Spec s) { cases.push_back(s); };
@@ -449,6 +475,88 @@ int main(int argc, char** argv) {
   add(s);
   s = Spec(); s.name = "wind_above_polar"; s.wind = "wind-w270.wgrid"; s.polar = "racer-light.pol";
   s.tweak = [](RouteMapConfiguration& c) { c.ByDegrees = 15; };
+  add(s);
+
+  // ---- wind against current, with a positive threshold -------------------
+  // current-nw.wgrid flows toward 300 degrees (from 120, under 180), 0.5 m/s,
+  // against the wind from 300. At the start point the classic's
+  // wind . current is -11.9024 (kn^2): a threshold of 11.9 leaves the sum
+  // negative (refused), 11.91 makes it positive (allowed).
+  s = Spec(); s.name = "c_wind_vs_current_refuse"; s.current = "current-nw.wgrid";
+  s.tweak = [](RouteMapConfiguration& c) { c.WindVSCurrent = 11.9; c.ByDegrees = 15; };
+  add(s);
+  s = Spec(); s.name = "c_wind_vs_current_pass"; s.current = "current-nw.wgrid";
+  s.tweak = [](RouteMapConfiguration& c) { c.WindVSCurrent = 11.91; c.ByDegrees = 15; };
+  add(s);
+
+  // ---- night: other longitudes, positive longitudes, midnight sun, motor ---
+  auto night_eff = [](RouteMapConfiguration& c) {
+    c.UpwindEfficiency = 0.9; c.DownwindEfficiency = 0.8;
+    c.NightCumulativeEfficiency = 0.7; c.ByDegrees = 15;
+  };
+  s = Spec(); s.name = "night_170e"; s.wind = "wind-170e.wgrid";
+  s.lat = s.slat = 40; s.lon = s.slon = 170; s.elat = 40; s.elon = 172;
+  s.t_ms = T0 + 12 * 3600000LL; s.tweak = night_eff;
+  add(s);
+  s = Spec(); s.name = "day_170e"; s.wind = "wind-170e.wgrid";
+  s.lat = s.slat = 40; s.lon = s.slon = 170; s.elat = 40; s.elon = 172;
+  s.tweak = night_eff;
+  add(s);
+  // 200 E = 160 W: the route is given in west longitudes, the classic turns
+  // it to 0..360 (positive_longitudes) and the point is at 200
+  s = Spec(); s.name = "night_200e_positive"; s.wind = "wind-200e.wgrid";
+  s.lat = 40; s.lon = 200; s.slat = 40; s.slon = -160; s.elat = 40; s.elon = -158;
+  s.t_ms = T0 + 12 * 3600000LL; s.tweak = night_eff;
+  add(s);
+  s = Spec(); s.name = "night_70n_midnight_sun"; s.wind = "wind-70n-summer.wgrid";
+  s.lat = s.slat = 70; s.lon = s.slon = 6; s.elat = 70; s.elon = 8;
+  s.t_ms = T0 + 171 * 86400000LL + 6 * 3600000LL; s.tweak = night_eff;
+  add(s);
+  s = Spec(); s.name = "motor_night";
+  s.tweak = [](RouteMapConfiguration& c) {
+    c.UseMotor = true; c.MotorSpeedThreshold = 6; c.MotorSpeed = 5;
+    c.UpwindEfficiency = 0.9; c.DownwindEfficiency = 0.8;
+    c.NightCumulativeEfficiency = 0.7; c.ByDegrees = 15;
+  };
+  add(s);
+
+  // ---- more coverage -------------------------------------------------------
+  // near the end the diverted-course limit relaxes (term grows)
+  s = Spec(); s.name = "c_diverted_course_near_end"; s.lon = -3.08;
+  s.tweak = [](RouteMapConfiguration& c) { c.MaxDivertedCourse = 30; c.ByDegrees = 15; };
+  add(s);
+  s = Spec(); s.name = "c_max_course_angle_near_end"; s.lat = 50.01; s.lon = -3.3;
+  s.tweak = [](RouteMapConfiguration& c) { c.MaxCourseAngle = 30; c.ByDegrees = 15; };
+  add(s);
+  // two polars, racer under 100 degrees to the wind and cruiser over; the
+  // parent was on polar 1 (cruiser), so the racer headings pay the change
+  s = Spec(); s.name = "sail_plan_change_two_polars"; s.boat_xml = "two-sail.xml";
+  s.has_parent = true; s.parent_heading = 60; s.parent_bearing = 90; s.polar_idx = 1;
+  s.tweak = [](RouteMapConfiguration& c) { c.SailPlanChangeTime = 300; c.ByDegrees = 15; };
+  add(s);
+  // crossing 180 degrees: start and end either side, point just west of it
+  s = Spec(); s.name = "antimeridian"; s.wind = "wind-180.wgrid";
+  s.lat = 40; s.lon = 179.98; s.slat = 40; s.slon = 179.5; s.elat = 40; s.elon = -179.5;
+  s.tweak = [](RouteMapConfiguration& c) { c.ByDegrees = 15; };
+  add(s);
+  // a search angle of 10 degrees leaves the behind-the-lines point and one
+  // heading: fewer than three, the point is dropped
+  s = Spec(); s.name = "fewer_than_three"; s.wind = "wind-w270.wgrid"; s.polar = "flat-6kn.pol";
+  s.has_parent = true; s.parent_heading = 0; s.parent_bearing = 270; s.polar_idx = 0;
+  s.tweak = [](RouteMapConfiguration& c) { c.MaxSearchAngle = 10; c.ByDegrees = 15; };
+  add(s);
+  s = Spec(); s.name = "rk_tack_penalty"; s.wind = "wind-veering.wgrid";
+  s.has_parent = true; s.parent_heading = -50; s.parent_bearing = 60; s.polar_idx = 0;
+  s.tweak = [](RouteMapConfiguration& c) {
+    c.Integrator = RouteMapConfiguration::RUNGE_KUTTA;
+    c.TackingTime = 60; c.JibingTime = 90; c.ByDegrees = 15;
+  };
+  add(s);
+  s = Spec(); s.name = "rk_optimize_tacking"; s.wind = "wind-veering.wgrid";
+  s.tweak = [](RouteMapConfiguration& c) {
+    c.Integrator = RouteMapConfiguration::RUNGE_KUTTA;
+    c.OptimizeTacking = true; c.ByDegrees = 15;
+  };
   add(s);
 
   for (auto& c : cases) run_case(c);

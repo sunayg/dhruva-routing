@@ -101,7 +101,7 @@ Files: `config.rs`, `position.rs`, `boat_speed.rs`, `propagate.rs`,
 | `Position.cpp:84` copy constructor (the "behind the lines" point) | `point.clone()` in `propagate` | copies the point's own parent, polar, counts and mask |
 | `Position.h` fields | `position::Position` | parent is an index (`parent`) plus the parent's place (`parent_at`, which the search-angle rule reads); no ring links: the ring is the `Vec` order |
 | `RoutePoint.h` `DataMask` | `position::DataMask` | bits as upstream; climatology bits never set |
-| `ConstraintChecker.h` `PropagationError` | `position::PropagationError` | same numbers; `PowerLimit = 15` is new |
+| `ConstraintChecker.h` `PropagationError` | `position::PropagationError` | same numbers (`NoValidAngles` = `PROPAGATION_ANGLE_ERROR` = 15); `PowerLimit = 16` is new |
 | `RoutePoint.cpp:262` `WeatherData::ReadWeatherDataAndCheckConstraints` | `boat_speed::read_weather` | order kept: swell, latitude, current, wind, true wind, wind against current |
 | `WeatherDataProvider.cpp:296` `ReadWindAndCurrents` | same function | GRIB path only |
 | `WeatherDataProvider.cpp:82,115` `GetGribWind`, `GribCurrent` | same function | `x · (3.6/1.852)` m/s → kn; current direction + 180 (`> 360` → −360), as upstream |
@@ -194,10 +194,35 @@ Files: `config.rs`, `position.rs`, `boat_speed.rs`, `propagate.rs`,
 ### Checks
 
 `reference/propagate-harness.cpp` runs the classic `Position::Propagate` on
-26 fixed cases (build as in `reference/README.md`, target
+39 fixed cases (build as in `reference/README.md`, target
 `propagate-harness`; weather grids from `reference/make-a5-wgrids.py`);
 `reference/make-a5-golden.py` turns its output into
-`tests/a5_golden_data.rs`. Results agree with the Rust to 7e-9° (7 mm) on
-polars from files and bit for bit on the flat polar. The remaining 1e-8
-(relative) comes from the polar reader: the classic keeps speeds as
-`float`, the Rust polar keeps `f64`.
+`tests/a5_golden_data.rs`. The cases include wind against current with a
+positive threshold either side of the dot product, a current from under
+180°, night at 170°E, 200°E (positive longitudes), in the midnight sun and
+with the motor, the diverted-course and course-angle rules near the end, a
+two-polar boat with both contour attributes (sail-plan change), a crossing
+of 180°, a point dropped for fewer than three children, and RK4 with a tack
+penalty and with optimized tacking. The harness aborts if `TZ=UTC` did not
+take effect.
+
+Results agree **exactly** (tolerance 0, every position bit for bit): the
+polar keeps its speeds as `f32` like the classic `float`.
+
+### Power boats, missing data (design §4.1)
+
+- **Waves, height without direction:** the limits still apply; the
+  direction is taken as head seas (head limit and wave table). A height
+  that is NaN is no data; one that is infinite is refused.
+- **No wave height** where the profile has a wave table or a wave limit:
+  the speed is not reduced and no wave limit is checked; every child has
+  `DataMask::WAVES_MISSING` and `PropagateOutcome::waves_missing` is true,
+  for the result to say "No wave forecast: speed not reduced for waves,
+  wave limits not checked".
+- **No wind** does not refuse a point when the profile has neither a wind
+  table nor a wind limit. The wind constraints (true wind, wind against
+  current) are skipped then. Sail still needs the wind.
+- `Config::new_route_defaults` has 40…160 by 10 and a diverted course of
+  120° (design §3.2). These are **not** the classic's: the tag's
+  `WeatherRouting::DefaultConfiguration` (line 3552) has 0…180 by 5 and
+  90°, which is what `Config::new` has.

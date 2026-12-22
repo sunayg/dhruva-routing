@@ -105,6 +105,11 @@ pub struct PropagateOutcome {
     /// `propagated = true`.
     pub candidates: Vec<Position>,
     pub rejections: Counts,
+    /// Power boat whose profile has a wave table or wave limits, with no
+    /// wave height in the weather at the point: the speed was not reduced
+    /// for waves and wave limits were not checked. The result says "No wave
+    /// forecast: speed not reduced for waves, wave limits not checked".
+    pub waves_missing: bool,
     /// What the classic leaves in `propagation_error`: `NoError` on
     /// success, else the reason the point gave up (for a dropped point,
     /// `NoValidAngles`).
@@ -125,6 +130,7 @@ fn refused(error: PropagationError) -> PropagateOutcome {
     PropagateOutcome {
         candidates: Vec::new(),
         rejections: c,
+        waves_missing: false,
         error,
     }
 }
@@ -210,6 +216,14 @@ pub fn propagate(
     }
 
     let power = matches!(cfg.boat, BoatModel::Power(_));
+    // power boat whose profile uses waves, with no wave height here
+    let waves_missing = match &cfg.boat {
+        BoatModel::Power(p) => p.uses_waves() && wd.waves.is_none_or(|w| w.hs_m.is_nan()),
+        BoatModel::Sail(_) => false,
+    };
+    if waves_missing {
+        mask |= DataMask::WAVES_MISSING;
+    }
     // through all angles relative to the wind (sail), or all round (power)
     let angles = if power {
         cfg.power_headings()
@@ -365,12 +379,14 @@ pub fn propagate(
         return PropagateOutcome {
             candidates: Vec::new(),
             rejections: counts,
+            waves_missing,
             error: PropagationError::NoValidAngles,
         };
     }
     PropagateOutcome {
         candidates: points,
         rejections: counts,
+        waves_missing,
         error: PropagationError::NoError,
     }
 }

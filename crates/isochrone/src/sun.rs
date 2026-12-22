@@ -3,10 +3,9 @@
 // Ported from weather_routing_pi v1.15.45.7 (commit
 // ed07e567c22e5c65d1711f7a4ded654101912043), src/SunCalculator.cpp
 // (`CalculateSun`, `CalculateSunPosition`, `GetDayLightStatus`).
-// The upstream file carries no copyright line of its own; the plugin is
-// Copyright (C) 2016 by Sean D'Epagnier and the OpenCPN development team
-// (GPL-3.0-or-later). The algorithm is the US Naval Observatory one from
-// "Almanac for Computers, 1990".
+//   Copyright (C) 2016 by OpenCPN development team
+//   (the file's notice, GPL-3.0-or-later). The algorithm is the US Naval
+//   Observatory one from "Almanac for Computers, 1990".
 //
 //! Day or night at a place and time, as the classic night efficiency asks.
 //!

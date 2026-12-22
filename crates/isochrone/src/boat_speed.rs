@@ -78,6 +78,10 @@ pub(crate) struct WeatherData {
     pub twd_over_water_deg: f64,
     pub current_dir_deg: f64,
     pub current_speed_kn: f64,
+    /// False for a power boat whose profile does not use the wind, when
+    /// there is none: `tws_over_water_kn` and `twd_over_water_deg` are then
+    /// 0 and must not be used.
+    pub wind_known: bool,
     /// Waves at `origin`, for power boats.
     pub waves: Option<Waves>,
 }
@@ -171,17 +175,31 @@ pub(crate) fn read_weather(
         *mask |= DataMask::GRIB_CURRENT;
     }
     let wind = ctx.weather.wind_polar(at, ctx.t_ms);
-    let (tws_ground, twd_ground) = match wind {
+    // A power boat needs the wind only for its wind limit and wind table
+    // (design §4.1); without either, no wind is not a failure.
+    let wind_needed = !matches!(&cfg.boat, BoatModel::Power(p) if !p.uses_wind());
+    let known = match wind {
         Some((s_ms, from_deg)) if s_ms.is_finite() && from_deg.is_finite() => {
-            *mask |= DataMask::GRIB_WIND;
-            (s_ms * MS_TO_KN, from_deg)
+            let tws = s_ms * MS_TO_KN * cfg.wind_strength;
+            tws.is_finite().then_some((tws, from_deg))
         }
-        _ => return Err(PropagationError::WindDataFailed),
+        _ => None,
     };
-    let tws_ground = tws_ground * cfg.wind_strength;
-    if !tws_ground.is_finite() {
-        return Err(PropagationError::WindDataFailed);
-    }
+    let Some((tws_ground, twd_ground)) = known else {
+        if wind_needed {
+            return Err(PropagationError::WindDataFailed);
+        }
+        return Ok(WeatherData {
+            origin,
+            tws_over_water_kn: 0.0,
+            twd_over_water_deg: 0.0,
+            current_dir_deg: current_dir,
+            current_speed_kn: current_speed,
+            wind_known: false,
+            waves,
+        });
+    };
+    *mask |= DataMask::GRIB_WIND;
     let (twd_water, tws_water) =
         ground_to_water_frame(twd_ground, tws_ground, current_dir, -current_speed);
 
@@ -205,6 +223,7 @@ pub(crate) fn read_weather(
         twd_over_water_deg: twd_water,
         current_dir_deg: current_dir,
         current_speed_kn: current_speed,
+        wind_known: true,
         waves,
     })
 }
@@ -419,13 +438,14 @@ pub(crate) fn power_boat_speed(
     heading_deg: f64,
     timeseconds: f64,
 ) -> Result<BoatData, PropagationError> {
-    let wind = Some((wd.tws_over_water_kn, wd.twd_over_water_deg));
+    let wind = wd
+        .wind_known
+        .then_some((wd.tws_over_water_kn, wd.twd_over_water_deg));
+    // A height with no direction (NaN) goes on: the profile takes the worst
+    // case, so a limit is never dropped. A height that is NaN is no data;
+    // one that is infinite is refused by the profile.
     let waves = wd.waves.and_then(|w| {
-        if w.hs_m.is_finite() && w.dir_from_deg.is_finite() {
-            Some((if w.hs_m < 0.0 { 0.0 } else { w.hs_m }, w.dir_from_deg))
-        } else {
-            None
-        }
+        (!w.hs_m.is_nan()).then_some((if w.hs_m < 0.0 { 0.0 } else { w.hs_m }, w.dir_from_deg))
     });
     let Some(stw) = profile.speed_kn(heading_deg, wind, waves) else {
         return Err(PropagationError::PowerLimit);

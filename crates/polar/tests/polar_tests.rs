@@ -53,14 +53,14 @@ fn speed_interpolates_like_classic() {
     // this polar, g++ -O2 -ffp-contract=off): cells are `float`, so they
     // are not the round decimals of the file.
     let near = |a: Option<f64>, b: f64| assert!((a.unwrap() - b).abs() < 1e-12, "{a:?} vs {b}");
-    near(p.speed_kn(50.0, 11.0), 6.4642856802259177);
+    near(p.speed_kn(50.0, 11.0), 6.464285680225918);
     near(p.speed_kn(90.0, 10.0), 6.5);
-    near(p.speed_kn(100.0, 9.0), 6.2749999761581421);
-    near(p.speed_kn(170.0, 22.0), 7.5933333714803064);
-    near(p.speed_kn(33.0, 5.0), 2.9625000357627869);
-    near(p.speed_kn(45.0, 12.0), 6.4000000953674316);
+    near(p.speed_kn(100.0, 9.0), 6.274999976158142);
+    near(p.speed_kn(170.0, 22.0), 7.593333371480306);
+    near(p.speed_kn(33.0, 5.0), 2.962500035762787);
+    near(p.speed_kn(45.0, 12.0), 6.400000095367432);
     // port side mirrors starboard
-    near(p.speed_kn(310.0, 11.0), 6.4642856802259177);
+    near(p.speed_kn(310.0, 11.0), 6.464285680225918);
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn speed_status_codes() {
     // unbound: extrapolates past the table edge like classic
     // from the 20 and 25 kn columns: 7.2 falling 0.04 a knot
     let v = p.speed(90.0, 30.0, false, false).unwrap();
-    assert!((v - 6.8000001907348633).abs() < 1e-12, "{v}");
+    assert!((v - 6.800000190734863).abs() < 1e-12, "{v}");
     assert_eq!(p.speed_kn(90.0, 30.0), None);
 }
 
@@ -171,19 +171,19 @@ fn blank_cells_are_estimated_and_marked() {
 fn blank_cell_between_angles_uses_the_sailboat_transform() {
     let t = "TWA/TWS;6;10\n40;4;6\n90;;7\n150;5;8\n";
     let p = Polar::parse("est.pol", t).unwrap();
-    // 5.8961248397827148 is what the classic gives (the estimate is stored
+    // 5.896124839782715 is what the classic gives (the estimate is stored
     // as a `float`; in f64 it would be 5.896124752742352, from a separate
     // script that follows InterpolateSpeeds line by line). The transform
     // can leave the two neighbours' range, as classic does.
     let v = p.speed_kn(90.0, 6.0).unwrap();
-    assert!((v - 5.8961248397827148).abs() < 1e-12, "{v}");
+    assert!((v - 5.896124839782715).abs() < 1e-12, "{v}");
     assert!(p.is_estimated(1, 0));
 
     // the cruiser with its 90 deg / 4 kn cell (3.9) left out
     let t = read_text("cruiser-35ft.pol").replace("90;3.9;5.1", "90;;5.1");
     let p = Polar::parse("c.pol", &t).unwrap();
     let v = p.speed_kn(90.0, 4.0).unwrap();
-    assert!((v - 4.0113835334777832).abs() < 1e-12, "{v}");
+    assert!((v - 4.011383533477783).abs() < 1e-12, "{v}");
     assert_eq!(p.estimated_cells(), vec![(7, 0)]);
 }
 

@@ -29,6 +29,10 @@ impl DataMask {
     pub const GRIB_CURRENT: DataMask = DataMask(8);
     pub const NIGHT_TIME: DataMask = DataMask(64);
     pub const MOTOR_USED: DataMask = DataMask(128);
+    /// Power boat: the profile has a wave table or wave limits but the
+    /// weather has no wave height at the point. New; the classic has no
+    /// power boats.
+    pub const WAVES_MISSING: DataMask = DataMask(256);
 
     pub fn contains(self, other: DataMask) -> bool {
         self.0 & other.0 != 0
@@ -66,10 +70,10 @@ pub enum PropagationError {
     ExceededApparentWind = 10,
     /// Fewer than three children (`PROPAGATION_ANGLE_ERROR`, "No valid
     /// angles found").
-    NoValidAngles = 14,
+    NoValidAngles = 15,
     /// A power boat's limit (wave height, wind, table) forbids the heading.
     /// New; the classic has no power boats.
-    PowerLimit = 15,
+    PowerLimit = 16,
 }
 
 /// One point of an isochrone: `Position` of the classic code, with the

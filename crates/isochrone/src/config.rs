@@ -86,8 +86,8 @@ pub enum BoatModel {
 /// Defaults ([`Config::new`]) are the ones the classic plugin starts with
 /// (`WeatherRouting::DefaultConfiguration` and the XML loader). Design
 /// §3.2 asks for a few different ones (max diverted course 120°, true wind
-/// angles 40…160 by 10): the plugin sets those on top; they are not the
-/// classic's, and the golden tests use the classic's.
+/// angles 40…160 by 10): [`Config::new_route_defaults`] has those; they are
+/// not the classic's, and the golden tests use the classic's.
 #[derive(Clone, Debug)]
 pub struct Config {
     /// Start of the passage (`StartLat`, `StartLon`). Set with
@@ -191,6 +191,21 @@ impl Config {
             use_motor: false,
             motor_speed_threshold_kn: 2.0,
             motor_speed_kn: 5.0,
+        }
+    }
+
+    /// What a new route starts with in Dhruva (design §3.2): the classic
+    /// values of [`Config::new`] except true wind angles 40…160 by 10 and
+    /// a maximum diverted course of 120°. **These two are not the classic's**
+    /// (`WeatherRouting::DefaultConfiguration` has 0…180 by 5 and 90°); the
+    /// design chose them. Everything else is the same as [`Config::new`].
+    pub fn new_route_defaults(boat: BoatModel) -> Config {
+        Config {
+            from_deg: 40.0,
+            to_deg: 160.0,
+            by_deg: 10.0,
+            max_diverted_course_deg: 120.0,
+            ..Config::new(boat)
         }
     }
 
