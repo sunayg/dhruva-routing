@@ -210,3 +210,35 @@ against upstream:
   and falls back to `ClosestPosition` with fewer than two isochrones; the
   runner too.
 - `RouteMap::ClosestPosition` itself is the real one (`RunnerMap::Closest`).
+
+## Golden scenarios (Task A8)
+
+`scenarios/*.json` (25 whole runs, `scenarios/README.md`) are written by
+`reference/make-a8-scenarios.py`; the weather they read is `testdata/wgrid/`,
+written by `tools/make-wgrid`. `reference/run-golden.sh` runs the runner on
+every scenario and writes `golden/NAME.json[.gz]` (gzipped when over 200 KB,
+which is all of them). Each file starts with a `provenance` object: the
+upstream commit, the compiler and its version, the flags and the wxBase
+version.
+
+```sh
+ln -s <upstream> reference/upstream; ln -s <opencpn-libs> reference/opencpn-libs
+cmake -S reference -B <build dir> && cmake --build <build dir> --target runner
+cargo run -p make-wgrid -- testdata/wgrid
+python3 -I reference/make-a8-scenarios.py scenarios
+DHRUVA_RUNNER=<build dir>/runner reference/run-golden.sh          # all
+DHRUVA_RUNNER=<build dir>/runner cargo test -p golden             # compare
+```
+
+`.github/workflows/regenerate-golden.yml` does the same in an Ubuntu 26.04
+container (GCC 15.2, wxBase 3.2.9, the toolchain the committed files were
+made with) and opens a pull request. It was only read, not run (it needs
+GitHub).
+
+The runner takes `"boat"` (a boat file) in place of `"polar"`, and the
+settings `use_motor`, `motor_speed_threshold_kn` and `motor_speed_kn` (the
+engine runs when the boat speed is under the threshold). A bad `.wgrid`
+(`wgrid` or `current`) ends it with exit status 1 and no output;
+`crates/golden/tests/bad_wgrid.rs` checks that the Rust reader and the
+runner both refuse the same nineteen damaged files (set `DHRUVA_RUNNER` to
+include the runner).

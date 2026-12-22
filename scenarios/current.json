@@ -1,0 +1,21 @@
+{
+ "name": "a cross current, wind from 300, 70 nm east-south-east, Newton",
+ "start": {
+  "lat": 50.0,
+  "lon": -5.0
+ },
+ "end": {
+  "lat": 49.783910056,
+  "lon": -3.221584671
+ },
+ "departure_ms": 1798761600000,
+ "polar": "../testdata/polars/cruiser-35ft.pol",
+ "wind": "../testdata/wgrid/wind-300.wgrid",
+ "current": "../testdata/wgrid/current-cross.wgrid",
+ "settings": {
+  "delta_time_s": 3600,
+  "integrator": "newton",
+  "currents": true
+ },
+ "max_steps": 300
+}

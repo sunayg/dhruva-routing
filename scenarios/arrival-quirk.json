@@ -1,0 +1,19 @@
+{
+ "name": "60 nm due north in a west wind, flat 6 kn polar: the classic's arrival is the end of the step",
+ "start": {
+  "lat": 50.0,
+  "lon": -5.0
+ },
+ "end": {
+  "lat": 50.999326109,
+  "lon": -5.0
+ },
+ "departure_ms": 1798761600000,
+ "polar": "../testdata/polars/flat-6kn.pol",
+ "wind": "../testdata/wgrid/uniform-w.wgrid",
+ "settings": {
+  "delta_time_s": 3600,
+  "integrator": "newton"
+ },
+ "max_steps": 300
+}

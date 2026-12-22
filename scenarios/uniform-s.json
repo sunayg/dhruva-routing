@@ -1,0 +1,19 @@
+{
+ "name": "uniform wind from the S, 60 nm east, cruiser, Newton",
+ "start": {
+  "lat": 50.0,
+  "lon": -5.0
+ },
+ "end": {
+  "lat": 49.989615385,
+  "lon": -3.445548393
+ },
+ "departure_ms": 1798761600000,
+ "polar": "../testdata/polars/cruiser-35ft.pol",
+ "wind": "../testdata/wgrid/uniform-s.wgrid",
+ "settings": {
+  "delta_time_s": 3600,
+  "integrator": "newton"
+ },
+ "max_steps": 300
+}

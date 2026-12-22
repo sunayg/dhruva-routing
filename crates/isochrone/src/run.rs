@@ -669,10 +669,16 @@ pub fn route(
                     for mut c in out.candidates {
                         let parent_lon = c.parent_at.map_or(point.at.lon_deg, |a| a.lon_deg);
                         let lon = unwrap_lon(parent_lon, c.at.lon_deg);
-                        c.at = Position::snap(LatLon {
+                        let unwrapped = LatLon {
                             lat_deg: c.at.lat_deg,
                             lon_deg: lon,
-                        });
+                        };
+                        // the classic's first-avoid point is a copy, never snapped
+                        c.at = if c.propagated {
+                            unwrapped
+                        } else {
+                            Position::snap(unwrapped)
+                        };
                         if !c.at.lat_deg.is_finite() || !c.at.lon_deg.is_finite() {
                             bad += 1;
                             continue;

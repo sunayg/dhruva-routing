@@ -14,7 +14,8 @@
 // Scenario file (JSON, paths relative to the scenario file):
 //   { "start": {"lat":50,"lon":-5}, "end": {"lat":..,"lon":..},
 //     "departure_ms": 1767225600000,
-//     "polar": "polars/flat-6kn.pol", "wind": "wind.wgrid",
+//     "polar": "polars/flat-6kn.pol",   (or "boat": "polars/two-sail.xml")
+//     "wind": "wind.wgrid",
 //     "current": "optional.wgrid",
 //     "settings": { keys below; every key optional },
 //     "max_steps": 400 }
@@ -24,7 +25,11 @@
 // max_apparent_wind_kn 50, max_swell_m 20, max_latitude_deg 90,
 // tacking_time_s, jibing_time_s, sail_plan_change_time_s, wind_vs_current,
 // upwind_efficiency, downwind_efficiency, night_efficiency, currents,
-// optimize_tacking, inverted_regions, from_deg 0, to_deg 180, by_deg 5.
+// optimize_tacking, inverted_regions, use_motor, motor_speed_threshold_kn 2,
+// motor_speed_kn 5, from_deg 0, to_deg 180, by_deg 5.
+// "boat" is a boat file with BOTH contour attributes on every polar (nothing
+// is generated or rewritten); the file names in it are relative to its folder.
+// Exit status: 0 done, 1 a bad scenario or weather file (nothing written), 2 usage.
 
 #include <wx/wx.h>
 #include <wx/datetime.h>
@@ -53,6 +58,11 @@
 #include "Utilities.h"
 #include "WeatherDataProvider.h"
 #include "georef.h"
+#include "weather_routing_pi.h"
+
+// Boat::OpenXML falls back to the plugin's data folder for a polar it cannot
+// find; golden boats use paths that exist, so this is never reached.
+wxString weather_routing_pi::StandardPath() { return wxString(); }
 
 // ---------------------------------------------------------------- wgrid ----
 
@@ -388,7 +398,9 @@ int main(int argc, char** argv) {
   cfg.FromDegree = jd(st, "from_deg", 0);
   cfg.ToDegree = jd(st, "to_deg", 180);
   cfg.ByDegrees = jd(st, "by_deg", 5);
-  cfg.UseMotor = false;
+  cfg.UseMotor = jb(st, "use_motor", false);
+  cfg.MotorSpeedThreshold = jd(st, "motor_speed_threshold_kn", 2);
+  cfg.MotorSpeed = jd(st, "motor_speed_kn", 5);
   cfg.positive_longitudes = false;
   cfg.StartEndBearing = 0;
   cfg.time = cfg.StartTime;
@@ -397,8 +409,25 @@ int main(int argc, char** argv) {
   cfg.land_crossing = false;
   cfg.boundary_crossing = false;
 
-  // Boat: one polar, loaded as Boat::OpenXML does, then the crossover chart.
-  {
+  // Boat: either a boat file ("boat": a two-polar boat with BOTH contour
+  // attributes on every polar, so nothing is generated or rewritten; its
+  // file names are relative to the boat file's folder), or one polar,
+  // loaded as Boat::OpenXML does, then the crossover chart.
+  if (sc.isMember("boat")) {
+    std::string bpath = join_path(dir, sc["boat"].asString());
+    std::string bdir = bpath.find('/') == std::string::npos
+                           ? std::string(".")
+                           : bpath.substr(0, bpath.rfind('/'));
+    std::string bfile = bpath.substr(bpath.rfind('/') + 1);
+    wxString cwd = wxGetCwd();
+    wxSetWorkingDirectory(wxString::FromUTF8(bdir.c_str()));
+    wxString msg = cfg.boat.OpenXML(wxString::FromUTF8(bfile.c_str()), false);
+    wxSetWorkingDirectory(cwd);
+    if (!msg.IsEmpty()) {
+      fprintf(stderr, "boat: %s\n", (const char*)msg.mb_str());
+      return 1;
+    }
+  } else {
     Polar polar;
     wxString msg;
     wxString pfile =

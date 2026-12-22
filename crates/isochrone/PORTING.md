@@ -533,3 +533,75 @@ classic's own statistics; points within 1.0e-10° (a few steps of the
 1.1e-7 s; arrival identical to the millisecond; route points within
 4e-11°; leg figures within 8.6e-7 (a time in seconds; angles and speeds
 1e-7 or better); route depths and tack and jibe flags identical.
+
+## Task A8: golden scenarios (`crates/golden`)
+
+25 scenarios (`scenarios/`, `scenarios/README.md`) against `golden/`, the
+classic runner's answers (g++ 15.2 `-O2 -ffp-contract=off`, glibc, wxBase
+3.2.9; named in each file). Design §9.3 holds for all 25 with a wide margin
+(the worst isochrone is 0.2 nm off against a 1 nm bound; the arrival is equal
+to the millisecond in all 25; the track is within 1e-12 nm).
+
+Achieved, 20 scenarios: isochrone points within 5e-11° of the classic (the
+2e-11° snap, a few steps), step lengths within 1e-5 s, equal ring and point
+counts, route points within 1e-14°, equal route times and depths.
+
+### Golden deviations (not bugs that were found)
+
+Three scenarios have a few points that are not equal to the classic. The
+tests hold them to what was recorded (`KNOWN` in `tests/golden.rs`). The
+entry fails if the scenario now agrees exactly (delete it), and also if it
+is now more than twice as close as recorded ("tighten this KNOWN entry").
+
+| Scenario | First point off | Largest | Count differs from |
+|---|---|---|---|
+| `hole` | isochrone 31 | 1.4e-6° (9e-5 nm Hausdorff) | never |
+| `hole-rk4` | isochrone 30 | 5e-9° (3e-7 nm Hausdorff) | never |
+| `motor` | isochrone 7 | 1.2e-6°, later 0.38° (0.2 nm Hausdorff) | 15 (−1 point) |
+
+- **`hole`, `hole-rk4`, `motor` (cause shown for `motor`, isochrone 7).** One
+  child differs by 1.2e-6° in latitude. The Rust and the classic course
+  through the water differ by one unit in the last place (360.0000010295589
+  against 360.00000102955897; the wind direction is 1 ulp apart, from `libm`
+  against glibc `atan2`). The classic then does `heading_resolve(cog)`, which
+  makes the bearing 1.03e-6° (a course 1.8e-8 rad from due north), and
+  `ll_gc_ll` is numerically unstable there: `phi2 = atan(-(…)·sin(al21)/(onef·M))`
+  divides by `M ≈ 1e-8`. Running the Rust `gc_destination` with the classic's
+  bearing gives the classic's latitude (50.0674855674); with Rust's bearing
+  it gives Rust's (50.0674843374). So the ported function agrees; its input
+  differs in the last bit. Such courses are common in the scenarios because
+  the grid winds are `f32` (a wind from 250° is 250.000001°) and headings are
+  multiples of 5°. A later point is then a different point, and the merge
+  differs by a point or two. The `atan2` difference is **kept on purpose**:
+  Rust uses `libm` so a wasm build gives the same bits as native; matching
+  glibc would break that.
+- **Fixed: the "first avoid" point (was `uniform-sw`, `power-7kn`).** When a
+  heading falls outside the search angle the classic adds one extra point
+  behind the lines (`Position.cpp:261-266`, 95% of the way back to the
+  parent) so the new front joins the old one. It is made with the copy
+  constructor and is **not** snapped to the 2e-11° grid; every real child
+  is. The port snapped every candidate in `run.rs`, so that one point moved
+  by up to the grid step and the last isochrones differed by a point or two
+  (up to 2.5e-2° after the merge). Only real children are snapped now. Both
+  scenarios agree with the classic to 1e-9° and their `KNOWN` entries are
+  gone.
+
+### Upstream bugs kept, with a fix behind a setting
+
+- **Arrival** (`RoutePoint.cpp:512`): see Task A7 above. `arrival-quirk` is
+  60 nm due north in a west wind with a flat 6 kn polar. The classic's
+  arrival is 36040 s (the end of the step); with `exact_arrival` the port
+  gives 36002 s. `fixed_upstream_bug_exact_arrival` (`tests/upstream_bugs.rs`)
+  checks that `exact_arrival = false` reproduces the classic to the
+  millisecond, and that `exact_arrival = true` equals the last route point's
+  time plus the remaining distance over 6 kn, to a second.
+- **Whole seconds of time (classic, kept):** an isochrone's time advances by
+  `(int64)delta` seconds while its points move by the full `delta`. Over the
+  31 isochrones of `arrival-quirk` the boat is about 12 s ahead of the
+  clock: the arrival is 36002 s where distance over speed is 36014 s.
+
+### Not covered
+
+Waves (`.wgrid` Hs and direction) are not used by any golden scenario: the
+runner sets no wave data, and the classic reads waves only for the swell
+limit. Irish-sea and the NOAA cases are "to add" (`scenarios/README.md`).
