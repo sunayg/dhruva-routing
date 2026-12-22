@@ -12,7 +12,9 @@
 
 use std::collections::VecDeque;
 
-use crate::boat_speed::{Ctx, ground_to_water_frame, heading_resolve, read_weather};
+use crate::boat_speed::{
+    Ctx, ground_to_water_frame, heading_resolve, power_leg_check, read_weather,
+};
 use crate::budget::{
     Budget, EXTRACT_TEMP_BYTES, HEADING_TEMP_BYTES, ISO_BYTES, LAST_LEG_POINT_BYTES, NODE_BYTES,
     POS_NODE_BYTES, RING_BYTES, ROUTE_NODE_BYTES, SKIP_NODE_BYTES, STORED_POINT_BYTES,
@@ -31,8 +33,8 @@ use crate::position::{DataMask, Position, PropagationError};
 use crate::propagate::{Counts, propagate_fan, propagate_to_end, verdict, wrapped_segment};
 use crate::reduce::{DEFAULT_MAX_POINTS, ReduceError};
 use crate::result::{
-    BlockReason, Control, Error, Finish, Isochrone, Leg, Outcome, Partial, Progress, Ring,
-    RouteCheck, RouteFailure, RoutePoint, Warning, Work,
+    BlockReason, Control, Error, Finish, FuelField, Isochrone, Leg, Outcome, Partial, Progress,
+    Ring, RouteCheck, RouteFailure, RoutePoint, Warning, Work,
 };
 use crate::ring::{IsoPoint, Pool, RouteId, RouteList};
 use crate::weather::{Coverage, Weather};
@@ -1098,6 +1100,8 @@ pub fn route(
         estimated,
         wrong_length,
         no_answer,
+        fuel_estimated,
+        power_limit_legs,
     } = best;
     if wrong_length {
         warnings.push(Warning::HazardAnswerWrongLength {
@@ -1134,10 +1138,21 @@ pub fn route(
             });
         }
     }
-    if let BoatModel::Power(p) = &cfg.boat
-        && let Some(w) = fuel_warning(p, &route_pts)
-    {
-        warnings.push(w);
+    if let BoatModel::Power(p) = &cfg.boat {
+        warnings.extend(fuel_input_warnings(p));
+        if let Some(w) = fuel_warning(p, &route_pts) {
+            warnings.push(w);
+        }
+        warnings.extend(
+            fuel_estimated
+                .iter()
+                .map(|&leg| Warning::FuelEstimated { leg }),
+        );
+        warnings.extend(
+            power_limit_legs
+                .iter()
+                .map(|&leg| Warning::PowerLimitOnLeg { leg }),
+        );
     }
     work.segments_asked = masked.asked.get();
     work.segments_masked_open = masked.cleared.get();
@@ -1162,14 +1177,10 @@ pub fn route(
 /// falls below the reserve. `None` when no tank is given, or the fuel
 /// is enough.
 pub fn fuel_warning(p: &polar::PowerProfile, route: &[RoutePoint]) -> Option<Warning> {
-    if !(p.tank_l.is_finite() && p.tank_l > 0.0) {
+    if !(p.tank_l.is_finite() && p.tank_l > 0.0) || !setting_ok(p.reserve_l) {
         return None;
     }
-    let reserve = if p.reserve_l.is_finite() {
-        p.reserve_l.max(0.0)
-    } else {
-        0.0
-    };
+    let reserve = p.reserve_l;
     let usable_l = (p.tank_l - reserve).max(0.0);
     let needed_l = route.last().and_then(|r| r.fuel_used_l)?;
     if needed_l <= usable_l {
@@ -1464,6 +1475,9 @@ fn best_route(
 
     let mut out: Vec<RoutePoint> = Vec::with_capacity(chain.len());
     let mut fuel = 0.0;
+    let mut fuel_estimated: Vec<u32> = Vec::new();
+    let mut power_limit_legs: Vec<u32> = Vec::new();
+    let fuel_counted = matches!(&cfg.boat, BoatModel::Power(p) if burn_ok(p));
     for (j, node) in chain.iter().enumerate() {
         let is_end = dest.is_some() && j + 1 == chain.len();
         let time_ms = if is_end {
@@ -1471,19 +1485,53 @@ fn best_route(
         } else {
             isos.get(node.depth as usize).map_or(0, |i| i.time_ms)
         };
-        let leg = chain.get(j + 1).and_then(|next| {
+        // the next point, the time of this one and the leg's length in time
+        let next_leg = chain.get(j + 1).and_then(|next| {
             let iso = isos.get(node.depth as usize)?;
             let last_leg = dest.is_some() && j + 2 == chain.len();
             let dt_s = match (&dest, last_leg) {
                 (Some((_, mindt)), true) => *mindt,
                 _ => iso.delta_s,
             };
-            leg_data(cfg, weather, node.at, next.at, iso.time_ms, dt_s)
+            Some((next, iso.time_ms, dt_s))
+        });
+        // the heading the boat was told to steer on the leg is the one
+        // the next node was reached with
+        let leg = next_leg.and_then(|(next, t, dt_s)| {
+            leg_data(
+                cfg,
+                weather,
+                node.at,
+                next.at,
+                t,
+                dt_s,
+                Some(next.heading_deg),
+            )
         });
         // fuel used up to this point: the leg that leaves it is not in it
         let fuel_here = fuel;
-        if let Some(f) = leg.as_ref().and_then(|l| l.fuel_l) {
+        if let Some((_, _, dt_s)) = next_leg
+            && let Some((f, estimated)) = leg_fuel(cfg, leg.as_ref(), dt_s)
+        {
             fuel += f;
+            if estimated {
+                fuel_estimated.push(j as u32);
+            }
+        }
+        // the final check of a power boat's leg against its limits
+        if let (BoatModel::Power(p), Some((next, t, dt_s))) = (&cfg.boat, next_leg)
+            && (p.uses_waves() || p.uses_wind())
+            && next.heading_deg.is_finite()
+        {
+            let (bearing, dist) = gc_inverse(node.at, next.at);
+            let ctx = Ctx {
+                cfg,
+                weather,
+                t_ms: t,
+            };
+            if power_leg_check(&ctx, p, node.at, bearing, dist, dt_s, next.heading_deg).is_err() {
+                power_limit_legs.push(j as u32);
+            }
         }
         out.push(RoutePoint {
             node: node_ids.get(j).copied().flatten(),
@@ -1491,7 +1539,7 @@ fn best_route(
             time_ms,
             at: node.at,
             leg,
-            fuel_used_l: matches!(cfg.boat, BoatModel::Power(_)).then_some(fuel_here),
+            fuel_used_l: fuel_counted.then_some(fuel_here),
             tacked: node.tacked,
             jibed: node.jibed,
             sail_plan_changed: node.sail_plan_changed,
@@ -1505,6 +1553,8 @@ fn best_route(
         estimated,
         wrong_length,
         no_answer,
+        fuel_estimated,
+        power_limit_legs,
     })
 }
 
@@ -1535,10 +1585,61 @@ struct BestRoute {
     /// number of results.
     wrong_length: bool,
     no_answer: u32,
+    /// Power boats: the route points whose leg could not be read again, so
+    /// that its fuel is the step length times the burn.
+    fuel_estimated: Vec<u32>,
+    /// Power boats: the route points whose leg breaks a limit when it is
+    /// sampled along its length again (the final check).
+    power_limit_legs: Vec<u32>,
 }
 
 fn power(cfg: &Config) -> bool {
     matches!(cfg.boat, BoatModel::Power(_))
+}
+
+/// A fuel setting that can be used: a number, not below 0.
+fn setting_ok(x: f64) -> bool {
+    x.is_finite() && x >= 0.0
+}
+
+/// The burn can be used for a fuel figure.
+fn burn_ok(p: &polar::PowerProfile) -> bool {
+    setting_ok(p.burn_l_h)
+}
+
+/// The fuel settings of a power boat that cannot be used (design §5.2): a
+/// burn that is not a number or is below 0 means no fuel figure; a tank or
+/// reserve that is not a number or is below 0 means the reserve is not
+/// judged. A tank of 0 is "not given", not an error.
+pub fn fuel_input_warnings(p: &polar::PowerProfile) -> Vec<Warning> {
+    let mut out = Vec::new();
+    for (ok, field) in [
+        (burn_ok(p), FuelField::Burn),
+        (setting_ok(p.tank_l), FuelField::Tank),
+        (setting_ok(p.reserve_l), FuelField::Reserve),
+    ] {
+        if !ok {
+            out.push(Warning::FuelInputInvalid { field });
+        }
+    }
+    out
+}
+
+/// The fuel of one leg of the route, litres, and whether it is an estimate:
+/// the leg's own figure, or, when the leg could not be read again (`leg`
+/// is `None`), the step length times the burn. `None` for a sail boat or a
+/// burn that cannot be used.
+fn leg_fuel(cfg: &Config, leg: Option<&Leg>, dt_s: f64) -> Option<(f64, bool)> {
+    let BoatModel::Power(p) = &cfg.boat else {
+        return None;
+    };
+    if !burn_ok(p) {
+        return None;
+    }
+    match leg {
+        Some(l) => l.fuel_l.map(|f| (f, false)),
+        None => Some((p.burn_l_h * dt_s / 3600.0, true)),
+    }
 }
 
 /// `RoutePoint::GetPlotData` for the leg from `at` to `next`: the weather at
@@ -1550,6 +1651,7 @@ fn leg_data(
     next: LatLon,
     t_ms: i64,
     dt_s: f64,
+    heading_deg: Option<f64>,
 ) -> Option<Leg> {
     let ctx = Ctx { cfg, weather, t_ms };
     let mut mask = DataMask::NONE;
@@ -1565,10 +1667,19 @@ fn leg_data(
     let hs = sea.map(|w| w.hs_m);
     // power boats: how the waves meet the heading, and the fuel burned
     // (hours under way times the profile's burn, fixed as the speed falls)
+    // The waves meet the heading the boat was told to steer, which the
+    // route carries; the course worked out from the two ends of the leg is
+    // only a fallback (it is off by rounding near a class edge, and wrong
+    // when the leg went nowhere).
     let (wave_class, fuel_l) = match &cfg.boat {
         BoatModel::Power(p) => (
-            sea.and_then(|w| polar::wave_class(ctw, w.dir_from_deg)),
-            Some(p.burn_l_h * dt_s / 3600.0),
+            sea.and_then(|w| {
+                polar::wave_class(
+                    heading_deg.filter(|h| h.is_finite()).unwrap_or(ctw),
+                    w.dir_from_deg,
+                )
+            }),
+            burn_ok(p).then(|| p.burn_l_h * dt_s / 3600.0),
         ),
         BoatModel::Sail(_) => (None, None),
     };
@@ -1625,6 +1736,135 @@ mod tests {
         }));
         cfg.by_deg = 20.0;
         cfg
+    }
+
+    /// 20 kn power boat, no limits; a 2 kn current to the east and waves
+    /// from `from_deg`.
+    struct SeaAndCurrent {
+        from_deg: f64,
+    }
+    impl Weather for SeaAndCurrent {
+        fn covers(&self, _: i64, _: bool) -> Coverage {
+            Coverage::Covered
+        }
+        fn wind(&self, _: LatLon, _: i64) -> Option<(f64, f64)> {
+            Some((0.0, -2.0))
+        }
+        fn current(&self, _: LatLon, _: i64) -> Option<(f64, f64)> {
+            // 1.03 m/s ≈ 2 kn flowing east
+            Some((1.0288, 0.0))
+        }
+        fn waves(&self, _: LatLon, _: i64) -> Option<Waves> {
+            Some(Waves {
+                hs_m: 1.0,
+                dir_from_deg: self.from_deg,
+            })
+        }
+    }
+
+    fn power_config() -> Config {
+        let mut cfg = Config::new_route_defaults(BoatModel::Power(polar::PowerProfile {
+            cruise_kn: 20.0,
+            burn_l_h: 60.0,
+            wave_table: None,
+            wind_table: None,
+            max_hs_m: None,
+            max_hs_head_m: None,
+            max_hs_beam_m: None,
+            max_tws_kn: None,
+            tank_l: 300.0,
+            reserve_l: 60.0,
+        }));
+        cfg.currents = true;
+        cfg
+    }
+
+    #[test]
+    fn wave_class_is_from_the_commanded_heading_not_the_course_over_ground() {
+        use polar::WaveClass;
+        let at = LatLon {
+            lat_deg: 50.0,
+            lon_deg: -5.0,
+        };
+        let cfg = power_config();
+        // heading 0° exactly with waves from 45°: head (45° is included). The
+        // leg's positions are a hair off what the heading made good (the
+        // rounding of a recomputed leg): the course worked out from them is
+        // 359.99°, and from that the waves are 45.01° off: beam.
+        let w = SeaAndCurrent { from_deg: 45.0 };
+        let (cog, _) = (5.71, 0.0); // 20 kn north, 2 kn east
+        let next = gc_destination(at, cog - 0.01, 20.0);
+        let leg = leg_data(&cfg, &w, at, next, 0, 3600.0, Some(0.0)).expect("a leg");
+        assert_eq!(leg.wave_class, Some(WaveClass::Head), "{leg:?}");
+    }
+
+    /// 4 m of sea in a patch 30 to 40 nm north of 50°N, nothing elsewhere.
+    struct Patch;
+    impl Weather for Patch {
+        fn covers(&self, _: i64, _: bool) -> Coverage {
+            Coverage::Covered
+        }
+        fn wind(&self, _: LatLon, _: i64) -> Option<(f64, f64)> {
+            Some((0.0, -2.0))
+        }
+        fn current(&self, _: LatLon, _: i64) -> Option<(f64, f64)> {
+            None
+        }
+        fn waves(&self, at: LatLon, _: i64) -> Option<Waves> {
+            let hs = if (50.5..=50.67).contains(&at.lat_deg) {
+                4.0
+            } else {
+                0.0
+            };
+            Some(Waves {
+                hs_m: hs,
+                dir_from_deg: 0.0,
+            })
+        }
+    }
+
+    #[test]
+    fn the_final_check_of_a_leg_sees_a_patch_between_its_ends() {
+        use crate::boat_speed::power_leg_check;
+        let mut cfg = power_config();
+        let BoatModel::Power(p) = &mut cfg.boat else {
+            unreachable!()
+        };
+        p.max_hs_m = Some(3.0);
+        let BoatModel::Power(p) = &cfg.boat else {
+            unreachable!()
+        };
+        let at = LatLon {
+            lat_deg: 50.0,
+            lon_deg: -5.0,
+        };
+        let ctx = Ctx {
+            cfg: &cfg,
+            weather: &Patch,
+            t_ms: 0,
+        };
+        // 60 nm north: both ends are in calm water, the middle is not
+        assert!(power_leg_check(&ctx, p, at, 0.0, 60.0, 10_800.0, 0.0).is_err());
+        // 25 nm north stops short of it; sideways misses it
+        assert!(power_leg_check(&ctx, p, at, 0.0, 25.0, 4500.0, 0.0).is_ok());
+        assert!(power_leg_check(&ctx, p, at, 90.0, 60.0, 10_800.0, 90.0).is_ok());
+    }
+
+    #[test]
+    fn wave_class_with_no_movement_uses_the_heading() {
+        use polar::WaveClass;
+        let at = LatLon {
+            lat_deg: 50.0,
+            lon_deg: -5.0,
+        };
+        let cfg = power_config();
+        // the leg went nowhere (SOG 0): the course through the water derived
+        // from it is the current's opposite (270°), not the heading 0°.
+        // Waves from 90° meet heading 0° abeam; from 270° they would be
+        // abeam too, so use 180°: astern of heading 0°, on the bow of 270°+..
+        let w = SeaAndCurrent { from_deg: 180.0 };
+        let leg = leg_data(&cfg, &w, at, at, 0, 3600.0, Some(0.0)).expect("a leg");
+        assert_eq!(leg.wave_class, Some(WaveClass::Following), "{leg:?}");
     }
 
     #[test]

@@ -734,7 +734,32 @@ design is §5.2; the tests are `tests/a11_power.rs` (and `trip/tests/power.rs`).
 - **No wave forecast.** `Warning::WavesMissing` from
   `DataMask::WAVES_MISSING` (A5), with `result::WAVES_MISSING_TEXT`. A
   profile with no wave table and no wave limit is not told.
-- **The speed on a leg is the speed at its start** (as the classic, and as
-  `propagate`). A patch of rough sea narrower than one step can be jumped
-  over. The wave tests use 20 min steps (about 7 nm) and patches of 12 nm or
-  more for this reason.
+- **Limits along the whole leg** (replaces "the speed on a leg is the speed
+  at its start" for power boats; sail boats are unchanged, golden work counts
+  too). `boat_speed::power_leg_speed`: with the start speed the leg is
+  sampled at `clamp(ceil(dist / 2 nm), 2, 64)` points, the last at the end
+  of the leg, at times linear between the start and end; the sea (and wind)
+  there and then go through the profile. A sample that breaks max Hs, the
+  head or beam limit or max wind refuses the heading (`power_limit`). The
+  leg's speed is the lowest of the samples (and the start); if that is lower
+  than the start speed the leg is made again and sampled once more (the
+  lower speed is kept). Profiles with no wave/wind table or limit skip all
+  of it. A sample with no wave data is not a refusal (no data, as at the
+  start); a sample with no wind where the profile needs it is the same.
+  `propagate_to_end` does the same with the heading solved again at the
+  capped speed. With the Runge-Kutta integrator a slowed leg falls back to
+  the Newton step (the RK samples would read the start speed again) and the
+  samples follow the Newton leg. After the best route is written,
+  `Warning::PowerLimitOnLeg { leg }` names any leg that still breaks a limit
+  when sampled again on its own heading and times (rounding, RK, the end
+  leg). Cost: about 4× the time of a power run with limits (100 nm test,
+  1 h steps: 37 ms → 165 ms).
+- **Fuel settings.** `burn_l_h` not a number or below 0: no `fuel_l`, no
+  `fuel_used_l`, `Warning::FuelInputInvalid { Burn }`. Tank or reserve not a
+  number or below 0: the reserve is not judged and the warning says which
+  (`Tank`, `Reserve`); a tank of 0 is "not given". A leg that cannot be read
+  again when the route is written out still counts `dt_s × burn` and says
+  `Warning::FuelEstimated { leg }`.
+- **Wave class** uses the heading the boat was told to steer (carried in the
+  route node), not the course through the water worked back from the leg's
+  ends (wrong near 45° from rounding, wrong when the leg went nowhere).

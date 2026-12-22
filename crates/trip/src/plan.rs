@@ -218,6 +218,11 @@ fn add_fuel(out: &mut TripOutcome, boat: &BoatModel) {
     let BoatModel::Power(profile) = boat else {
         return;
     };
+    // a burn that cannot be used gives no fuel figure (the legs' own
+    // warnings say so)
+    if !(profile.burn_l_h.is_finite() && profile.burn_l_h >= 0.0) {
+        return;
+    }
     let total: f64 = out.legs.iter().filter_map(|l| l.fuel_l).sum();
     out.fuel_total_l = Some(total);
     let mut before = 0.0;
@@ -775,7 +780,8 @@ pub fn plan(
             } => Some((*needed_l, *usable_l)),
             _ => None,
         });
-        crate::thin::add_fuel_note(&mut out.draft.note, total, warned);
+        let entry = crate::thin::fuel_note_entry(total, warned);
+        out.draft.note = crate::thin::draft_note(trip, &out.points, Some(&entry));
     }
     out
 }

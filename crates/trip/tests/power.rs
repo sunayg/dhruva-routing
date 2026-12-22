@@ -230,3 +230,55 @@ fn fuel_runs_on_through_the_stages_of_a_via_mark() {
         .sum();
     assert!((total - 60.0 * h).abs() < 1.0);
 }
+
+#[test]
+fn reserve_warning_is_in_the_note_even_when_many_stops_fill_it() {
+    // 11 legs of 14 nm with a stay at each of 10 stops: the stops alone
+    // take the whole 300 characters of the note. 154 nm needs 462 l; the
+    // tank of 100 l less 20 l is far short.
+    let start = ll(50.0, -5.0);
+    let mut at = start;
+    let mut waypoints = Vec::new();
+    for _ in 0..10 {
+        at = gc_destination(at, 0.0, 14.0);
+        waypoints.push(Waypoint::Stop {
+            at,
+            leave: Leave::After { stay_s: 3600 },
+        });
+    }
+    let end = gc_destination(at, 0.0, 14.0);
+    let trip = Trip::new(start, T0, waypoints, end);
+    let p = PowerProfile {
+        tank_l: 100.0,
+        reserve_l: 20.0,
+        ..cruiser()
+    };
+    let out = plan(
+        &trip,
+        &power_settings(p),
+        &uniform_wind(2.5, 90.0, 60),
+        &NoHazards,
+        &mut NoControl,
+    );
+    assert_eq!(out.status, TripStatus::Complete);
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| matches!(w, TripWarning::FuelBelowReserve { .. })),
+        "{:?}",
+        out.warnings
+    );
+    let note = &out.draft.note;
+    assert!(
+        note.chars().count() <= 300,
+        "{} chars",
+        note.chars().count()
+    );
+    assert!(
+        note.contains("above your reserve"),
+        "the reserve warning was dropped: {note}"
+    );
+    // the stops are trimmed, whole entries: no entry is cut in the middle
+    assert!(note.ends_with('.'), "{note}");
+    assert!(note.starts_with("Leaves "), "{note}");
+}

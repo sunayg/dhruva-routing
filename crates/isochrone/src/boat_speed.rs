@@ -20,11 +20,11 @@
 //! compass bearing works as it stands.
 
 use crate::config::{BoatModel, Config};
-use crate::geo::LatLon;
+use crate::geo::{LatLon, gc_destination};
 use crate::position::{DataMask, PropagationError};
 use crate::sun;
 use crate::weather::{Waves, Weather};
-use libm::{atan2, cos, pow, sin, sqrt};
+use libm::{atan2, ceil, cos, pow, sin, sqrt};
 use polar::{Polar, PowerProfile, SpeedStatus};
 
 use core::f64::consts::PI;
@@ -438,6 +438,18 @@ pub(crate) fn power_boat_speed(
     heading_deg: f64,
     timeseconds: f64,
 ) -> Result<BoatData, PropagationError> {
+    power_boat_speed_capped(profile, wd, heading_deg, timeseconds, f64::INFINITY)
+}
+
+/// [`power_boat_speed`] with the speed through the water held to at most
+/// `cap_kn`: the worst speed met along a leg (see [`power_leg_speed`]).
+pub(crate) fn power_boat_speed_capped(
+    profile: &PowerProfile,
+    wd: &WeatherData,
+    heading_deg: f64,
+    timeseconds: f64,
+    cap_kn: f64,
+) -> Result<BoatData, PropagationError> {
     let wind = wd
         .wind_known
         .then_some((wd.tws_over_water_kn, wd.twd_over_water_deg));
@@ -454,7 +466,106 @@ pub(crate) fn power_boat_speed(
         BoatData::default(),
         wd,
         heading_deg,
-        stw,
+        stw.min(cap_kn),
         timeseconds,
     ))
+}
+
+/// The most samples along one leg.
+const LEG_SAMPLES_MAX: f64 = 64.0;
+/// The distance between samples along a leg, nm.
+const LEG_SAMPLE_NM: f64 = 2.0;
+
+/// A power boat's speed through the water at one sample of a leg: the sea
+/// and wind there and then. `Err` when a limit forbids the heading. No
+/// wind where the profile needs it is not a failure here (the start of the
+/// leg had it); no sea is no data.
+fn sample_power_stw(
+    ctx: &Ctx,
+    profile: &PowerProfile,
+    at: LatLon,
+    heading_deg: f64,
+) -> Result<f64, PropagationError> {
+    let mut scratch = DataMask::NONE;
+    let wd = match read_weather(ctx, at, at, &mut scratch) {
+        Ok(w) => w,
+        Err(PropagationError::WindDataFailed) => WeatherData {
+            origin: at,
+            tws_over_water_kn: 0.0,
+            twd_over_water_deg: 0.0,
+            current_dir_deg: 0.0,
+            current_speed_kn: 0.0,
+            wind_known: false,
+            waves: ctx.weather.waves(at, ctx.t_ms),
+        },
+        Err(e) => return Err(e),
+    };
+    power_boat_speed(profile, &wd, heading_deg, 0.0).map(|b| b.stw)
+}
+
+/// Samples a power boat's leg along its length (design §5.2): `from`, on
+/// `cog_deg` for `dist_nm`, taking `dt_s` from `ctx.t_ms`. There are
+/// `clamp(ceil(dist / 2 nm), 2, 64)` samples, the last at the end of the
+/// leg, each at the time the boat is there if it keeps its speed. Returns
+/// the lowest speed through the water met; `Err` if any sample breaks a
+/// limit (wave height, head or beam sea, wind) or is not a number.
+pub(crate) fn power_leg_check(
+    ctx: &Ctx,
+    profile: &PowerProfile,
+    from: LatLon,
+    cog_deg: f64,
+    dist_nm: f64,
+    dt_s: f64,
+    heading_deg: f64,
+) -> Result<f64, PropagationError> {
+    if !(dist_nm.is_finite() && dt_s.is_finite() && cog_deg.is_finite()) {
+        return Err(PropagationError::PowerLimit);
+    }
+    let n = ceil(dist_nm.max(0.0) / LEG_SAMPLE_NM).clamp(2.0, LEG_SAMPLES_MAX) as u32;
+    let mut worst = f64::INFINITY;
+    for k in 1..=n {
+        let f = f64::from(k) / f64::from(n);
+        let at = gc_destination(from, cog_deg, dist_nm * f);
+        let t_ms = ctx.t_ms.saturating_add((dt_s * 1000.0 * f) as i64);
+        let c = Ctx {
+            cfg: ctx.cfg,
+            weather: ctx.weather,
+            t_ms,
+        };
+        worst = worst.min(sample_power_stw(&c, profile, at, heading_deg)?);
+    }
+    Ok(worst)
+}
+
+/// The leg of a power boat that starts with `start` (its speed and course
+/// at the leg's start): the profile's limits are checked along the whole
+/// leg (design §5.2), and the leg is slowed to the worst speed met on it.
+/// `Err` if a limit is broken anywhere on it.
+///
+/// The speed is worked out once more: with the start speed the leg is
+/// sampled; if a sample is slower, the leg is made again with that speed
+/// (shorter, perhaps another course in a current) and sampled again, and
+/// the lower of the two speeds is kept. A profile with no wave or wind
+/// table or limit has nothing to check.
+pub(crate) fn power_leg_speed(
+    ctx: &Ctx,
+    profile: &PowerProfile,
+    wd: &WeatherData,
+    from: LatLon,
+    heading_deg: f64,
+    dt_s: f64,
+    start: BoatData,
+) -> Result<BoatData, PropagationError> {
+    if !(profile.uses_waves() || profile.uses_wind()) {
+        return Ok(start);
+    }
+    let mut b = start;
+    for _ in 0..2 {
+        let worst = power_leg_check(ctx, profile, from, b.cog, b.dist, dt_s, heading_deg)?;
+        if worst >= b.stw - 1e-9 {
+            break;
+        }
+        b = finish(BoatData::default(), wd, heading_deg, worst, dt_s);
+    }
+    Ok(b)
 }

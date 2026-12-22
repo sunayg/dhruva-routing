@@ -164,6 +164,21 @@ pub enum Warning {
         at: LatLon,
         time_ms: i64,
     },
+    /// A power boat's fuel setting is not usable: `burn_l_h` is not a
+    /// number or is below 0 (then there is no fuel figure at all), or the
+    /// tank or the reserve is not a number or is below 0 (then the reserve
+    /// is not judged). 0 for the tank means "not given" and is fine.
+    FuelInputInvalid { field: FuelField },
+    /// The weather of this leg could not be read again when the route was
+    /// written out, so its fuel is the step length times the burn (`leg` is
+    /// the number of the route point the leg leaves). Not counted as fuel
+    /// that was never burned.
+    FuelEstimated { leg: u32 },
+    /// The final check of a power boat's route (design §5.2) sampled this leg
+    /// along its length and found a wave or wind limit broken, which the
+    /// search did not see (`leg` is the number of the route point the leg
+    /// leaves). The route is still given: do not present it as within limits.
+    PowerLimitOnLeg { leg: u32 },
     /// The last leg to the end point could not be worked out (the classic
     /// says so with no number): the arrival time is the end of the step it
     /// was in, and the route stops at the nearest point of the last front.
@@ -181,6 +196,14 @@ pub enum Warning {
         class: SegmentClass,
         at: LatLon,
     },
+}
+
+/// Which fuel setting of a power boat's profile is not usable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FuelField {
+    Burn,
+    Tank,
+    Reserve,
 }
 
 /// What a run without a wave forecast says (design §5.2).

@@ -8,9 +8,9 @@ use isochrone::config::{BoatModel, Config};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm};
 use isochrone::hazards::NoHazards;
 use isochrone::position::DataMask;
-use isochrone::result::{Finish, NoControl, Outcome, Warning};
+use isochrone::result::{Control, Finish, FuelField, NoControl, Outcome, Progress, Warning};
 use isochrone::run::{Request, route};
-use isochrone::weather::GridWeather;
+use isochrone::weather::{GridWeather, Weather};
 use isochrone::wgrid::{Grid, Quantity};
 use polar::{PowerProfile, Table, WaveClass, angle_off_bow_deg};
 
@@ -438,4 +438,401 @@ fn no_wave_field_runs_and_notes_no_wave_loss() {
     // a profile that uses no waves is not told it has none
     let out = run(start, end, cruiser(), &no_waves(10));
     assert!(!out.warnings.contains(&Warning::WavesMissing));
+}
+
+// ---------------------------------------------------------------- timing --
+
+/// 100 nm with a wave table, limits and a patchy sea, 1 h steps. Run with
+/// `--ignored --nocapture` to see the time (the before/after of the
+/// along-the-leg limit check).
+#[test]
+#[ignore = "timing only"]
+fn power_100nm_timing() {
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 100.0);
+    let w = sea(12, 20.0, |lat, lon| {
+        1.0 + ((lat * 7.0).sin() + (lon * 5.0).cos()).abs()
+    });
+    let profile = PowerProfile {
+        wave_table: Some(power_table_12m()),
+        max_hs_m: Some(2.4),
+        ..cruiser()
+    };
+    let t = std::time::Instant::now();
+    let out = run(start, end, profile, &w);
+    eprintln!(
+        "TIMING finish {:?} {:?} candidates {} arrival {:.2} h",
+        out.finish,
+        t.elapsed(),
+        out.work.candidates,
+        out.arrival_ms.map_or(f64::NAN, |a| hours(a - T0))
+    );
+}
+
+// ------------------------------------------- limits along the whole leg --
+
+/// A sea that changes in time: `hs(lat, lon, hours)` metres at each of the
+/// `at_hours` (the forecast is linear between them), all from `from_deg`.
+fn sea_timed(from_deg: f32, at_hours: &[f64], hs: impl Fn(f64, f64, f64) -> f64) -> GridWeather {
+    let (cols, rows) = (301u32, 226u32);
+    let bounds = [48.0, -8.0, 52.5, -2.0];
+    let mut hs_values = Vec::new();
+    for &h in at_hours {
+        for r in 0..rows {
+            for c in 0..cols {
+                let lat = 48.0 + 0.02 * f64::from(r);
+                let lon = -8.0 + 0.02 * f64::from(c);
+                hs_values.push(hs(lat, lon, h) as f32);
+            }
+        }
+    }
+    let n = (cols * rows) as usize * at_hours.len();
+    let times: Vec<i64> = at_hours
+        .iter()
+        .map(|h| T0 + (h * HOUR_MS as f64) as i64)
+        .collect();
+    let hs_grid = Grid::new(
+        Quantity::WaveHeight,
+        bounds,
+        cols,
+        rows,
+        times.clone(),
+        hs_values,
+    )
+    .expect("hs grid");
+    let dir_grid = Grid::new(
+        Quantity::WaveDirection,
+        bounds,
+        cols,
+        rows,
+        times,
+        vec![from_deg; n],
+    )
+    .expect("dir grid");
+    GridWeather::new(wind_grid(at_hours.last().map_or(1.0, |h| *h) as usize))
+        .expect("weather")
+        .with_waves(hs_grid, dir_grid)
+        .expect("waves")
+}
+
+fn follow_water_3h() -> isochrone::config::Step {
+    isochrone::config::Step::FollowWater {
+        min_s: 300.0,
+        max_s: 10_800.0,
+    }
+}
+
+fn run_follow(start: LatLon, end: LatLon, profile: PowerProfile, w: &GridWeather) -> Outcome {
+    let mut cfg = Config::new_route_defaults(BoatModel::Power(profile));
+    cfg.step = follow_water_3h();
+    cfg.set_route(start, end);
+    let req = Request::new(start, end, T0, cfg);
+    route(&req, w, &NoHazards, &mut NoControl).expect("a run")
+}
+
+/// Every leg of the route sampled every 0.5 nm, the time linear along it:
+/// the highest sea met, where (the leg), and how many nm of the route are
+/// over `limit_m`. The search samples a leg every 2 nm, so a leg may clip
+/// the corner of a patch by a fraction of a mile: the tests allow that much
+/// and no more.
+fn worst_sea_on_route(out: &Outcome, w: &GridWeather, limit_m: f64) -> (f64, usize, f64) {
+    let mut worst = (0.0f64, 0usize);
+    let mut over_nm = 0.0;
+    for (j, pair) in out.route.windows(2).enumerate() {
+        let (a, b) = (&pair[0], &pair[1]);
+        let (bearing, dist) = isochrone::geo::gc_inverse(a.at, b.at);
+        let n = (dist / 0.5).ceil().max(1.0) as usize;
+        for k in 0..=n {
+            let f = k as f64 / n as f64;
+            let at = gc_destination(a.at, bearing, dist * f);
+            let t = a.time_ms + ((b.time_ms - a.time_ms) as f64 * f) as i64;
+            if let Some(s) = w.waves(at, t) {
+                if s.hs_m > worst.0 {
+                    worst = (s.hs_m, j);
+                }
+                if s.hs_m > limit_m {
+                    over_nm += dist / n as f64;
+                }
+            }
+        }
+    }
+    (worst.0, worst.1, over_nm)
+}
+
+/// No leg goes into the patch: at most a corner clipped (under 1 nm over the
+/// limit, and never past the ramp at its edge).
+fn assert_clear_of_patch(out: &Outcome, w: &GridWeather, limit_m: f64) {
+    let (hs, leg, over_nm) = worst_sea_on_route(out, w, limit_m);
+    assert!(
+        hs <= limit_m + 0.5 && over_nm <= 1.0,
+        "leg {leg} meets {hs} m (limit {limit_m} m), {over_nm:.1} nm over the limit"
+    );
+}
+
+#[test]
+fn band_of_sea_across_the_line_is_never_crossed_by_a_long_step() {
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 100.0);
+    // 4 m over a limit of 3 m: a patch 15 nm deep (lat 50.55..50.80) and
+    // 62 nm wide (lon -5.8..-4.2) across the direct line. Steps of up to 3 h
+    // are 60 nm legs: a leg from the start passes over the patch, with 0 m
+    // at both of its ends.
+    let w = sea(14, 90.0, |lat, lon| {
+        if (50.55..=50.80).contains(&lat) && (-5.8..=-4.2).contains(&lon) {
+            4.0
+        } else {
+            0.0
+        }
+    });
+    let profile = PowerProfile {
+        max_hs_m: Some(3.0),
+        ..cruiser()
+    };
+    let out = run_follow(start, end, profile, &w);
+    assert_eq!(out.finish, Finish::Reached);
+    assert_clear_of_patch(&out, &w, 3.0);
+    // it went round: longer than the 5 h of the direct line
+    assert!(arrival_h(&out) > 5.2, "arrival {} h", arrival_h(&out));
+    assert!(
+        !out.warnings
+            .iter()
+            .any(|w| matches!(w, Warning::PowerLimitOnLeg { .. }))
+    );
+}
+
+#[test]
+fn a_front_arriving_in_the_middle_of_a_leg_is_seen() {
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 100.0);
+    // 0 m everywhere at the start and at 1 h; 4 m in the patch from 2 h,
+    // so over 3 m only after 1.75 h. The patch (lat 50.55..50.80, 33 to
+    // 48 nm out) is reached at 1.65 h by a boat on the direct line: a check
+    // at the start time only never sees it.
+    let w = sea_timed(90.0, &[0.0, 1.0, 2.0, 14.0], |lat, lon, h| {
+        let inside = (50.55..=50.80).contains(&lat) && (-5.8..=-4.2).contains(&lon);
+        if inside && h >= 2.0 { 4.0 } else { 0.0 }
+    });
+    let profile = PowerProfile {
+        max_hs_m: Some(3.0),
+        ..cruiser()
+    };
+    let out = run_follow(start, end, profile, &w);
+    assert_eq!(out.finish, Finish::Reached);
+    assert_clear_of_patch(&out, &w, 3.0);
+}
+
+// ------------------------------------------------------- fuel settings --
+
+fn fuel_fields(out: &Outcome) -> Vec<FuelField> {
+    out.warnings
+        .iter()
+        .filter_map(|w| match w {
+            Warning::FuelInputInvalid { field } => Some(*field),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_burn_that_is_not_a_number_or_below_zero_gives_no_fuel_and_says_so() {
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 60.0);
+    for burn in [f64::NAN, -5.0, f64::INFINITY] {
+        let profile = PowerProfile {
+            burn_l_h: burn,
+            ..cruiser()
+        };
+        let out = run(start, end, profile, &no_waves(10));
+        assert_eq!(out.finish, Finish::Reached, "burn {burn}");
+        assert!(
+            out.route.iter().all(|p| p.fuel_used_l.is_none()),
+            "burn {burn}: a fuel figure"
+        );
+        assert!(
+            out.route
+                .iter()
+                .filter_map(|p| p.leg.as_ref())
+                .all(|l| l.fuel_l.is_none()),
+            "burn {burn}: a leg fuel figure"
+        );
+        assert_eq!(fuel_fields(&out), vec![FuelField::Burn], "burn {burn}");
+        assert!(
+            !out.warnings
+                .iter()
+                .any(|w| matches!(w, Warning::FuelBelowReserve { .. }))
+        );
+    }
+    // 0 is a boat that burns nothing: a figure of 0, no warning
+    let profile = PowerProfile {
+        burn_l_h: 0.0,
+        ..cruiser()
+    };
+    let out = run(start, end, profile, &no_waves(10));
+    assert_eq!(out.route.last().and_then(|p| p.fuel_used_l), Some(0.0));
+    assert!(fuel_fields(&out).is_empty());
+}
+
+#[test]
+fn a_tank_or_reserve_that_is_not_usable_is_said_and_the_reserve_is_not_judged() {
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 60.0);
+    // 180 l needed: a 100 l tank would warn, a bad number must not decide
+    for (tank, reserve, field) in [
+        (f64::NAN, 10.0, FuelField::Tank),
+        (-100.0, 10.0, FuelField::Tank),
+        (100.0, f64::NAN, FuelField::Reserve),
+        (100.0, -10.0, FuelField::Reserve),
+        (100.0, f64::INFINITY, FuelField::Reserve),
+    ] {
+        let profile = PowerProfile {
+            tank_l: tank,
+            reserve_l: reserve,
+            ..cruiser()
+        };
+        let out = run(start, end, profile, &no_waves(10));
+        assert_eq!(
+            fuel_fields(&out),
+            vec![field],
+            "tank {tank} reserve {reserve}"
+        );
+        assert!(
+            !out.warnings
+                .iter()
+                .any(|w| matches!(w, Warning::FuelBelowReserve { .. })),
+            "tank {tank} reserve {reserve}"
+        );
+        // the fuel itself is still counted
+        let used = out.route.last().and_then(|p| p.fuel_used_l).expect("fuel");
+        assert!((used - 180.0).abs() < 1.5);
+    }
+    // no tank given (0) is not an error
+    let profile = PowerProfile {
+        tank_l: 0.0,
+        reserve_l: 0.0,
+        ..cruiser()
+    };
+    assert!(fuel_fields(&run(start, end, profile, &no_waves(10))).is_empty());
+}
+
+// ------------------------------------------ a leg that cannot be re-read --
+
+/// A weather source that loses its wind when told to: the run's last
+/// step is over, the route is being written out.
+struct WindGoes<'a> {
+    inner: &'a GridWeather,
+    gone: &'a std::cell::Cell<bool>,
+}
+
+impl Weather for WindGoes<'_> {
+    fn wind(&self, at: LatLon, t_ms: i64) -> Option<(f64, f64)> {
+        if self.gone.get() {
+            None
+        } else {
+            self.inner.wind(at, t_ms)
+        }
+    }
+    fn wind_polar(&self, at: LatLon, t_ms: i64) -> Option<(f64, f64)> {
+        if self.gone.get() {
+            None
+        } else {
+            self.inner.wind_polar(at, t_ms)
+        }
+    }
+    fn current(&self, at: LatLon, t_ms: i64) -> Option<(f64, f64)> {
+        self.inner.current(at, t_ms)
+    }
+    fn waves(&self, at: LatLon, t_ms: i64) -> Option<isochrone::weather::Waves> {
+        self.inner.waves(at, t_ms)
+    }
+    fn covers(&self, t_ms: i64, with_current: bool) -> isochrone::weather::Coverage {
+        self.inner.covers(t_ms, with_current)
+    }
+}
+
+/// Counts the progress calls; after the `after`-th the wind is gone.
+struct GoneAfter<'a> {
+    seen: usize,
+    after: usize,
+    gone: &'a std::cell::Cell<bool>,
+}
+
+impl Control for GoneAfter<'_> {
+    fn cancelled(&mut self) -> bool {
+        false
+    }
+    fn progress(&mut self, _: &Progress) {
+        self.seen += 1;
+        if self.seen >= self.after {
+            self.gone.set(true);
+        }
+    }
+}
+
+#[test]
+fn a_leg_that_cannot_be_read_again_still_counts_its_fuel_and_says_so() {
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 60.0);
+    // the wind limit makes the profile need the wind
+    let profile = PowerProfile {
+        max_tws_kn: Some(40.0),
+        ..cruiser()
+    };
+    let mut cfg = Config::new_route_defaults(BoatModel::Power(profile));
+    cfg.step = isochrone::config::Step::Fixed(3600.0);
+    cfg.set_route(start, end);
+    let req = Request::new(start, end, T0, cfg);
+    let w = no_waves(10);
+
+    // a first run to count the progress calls
+    struct Count(usize);
+    impl Control for Count {
+        fn cancelled(&mut self) -> bool {
+            false
+        }
+        fn progress(&mut self, _: &Progress) {
+            self.0 += 1;
+        }
+    }
+    let mut count = Count(0);
+    let clean = route(&req, &w, &NoHazards, &mut count).expect("a run");
+    assert_eq!(clean.finish, Finish::Reached);
+    assert!(
+        !clean
+            .warnings
+            .iter()
+            .any(|w| matches!(w, Warning::FuelEstimated { .. }))
+    );
+
+    // the same run, the wind gone after its last progress call: the best
+    // route cannot read any leg again
+    let gone = std::cell::Cell::new(false);
+    let src = WindGoes {
+        inner: &w,
+        gone: &gone,
+    };
+    let mut ctl = GoneAfter {
+        seen: 0,
+        after: count.0,
+        gone: &gone,
+    };
+    let out = route(&req, &src, &NoHazards, &mut ctl).expect("a run");
+    let legs: Vec<u32> = out
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            Warning::FuelEstimated { leg } => Some(*leg),
+            _ => None,
+        })
+        .collect();
+    assert!(!legs.is_empty(), "no leg was estimated: {:?}", out.warnings);
+    assert!(out.route.iter().filter_map(|p| p.leg.as_ref()).count() == 0);
+    // every leg but the last point's own is counted: step length times burn
+    let last = out.route.last().expect("route");
+    let used = last.fuel_used_l.expect("a fuel figure");
+    let hours_under_way = hours(last.time_ms - T0);
+    assert!(used > 0.0, "fuel {used}");
+    assert!(
+        (used - 60.0 * hours_under_way).abs() < 0.5,
+        "fuel {used} l for {hours_under_way} h"
+    );
 }

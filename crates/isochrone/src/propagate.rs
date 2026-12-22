@@ -28,7 +28,8 @@
 
 use crate::boat_speed::{
     BoatData, Ctx, WeatherData, apparent_wind_ok, best_polar_and_boat_speed, boat_speed_for_polar,
-    course_angle_ok, diverted_course_ok, heading_resolve, power_boat_speed, read_weather,
+    course_angle_ok, diverted_course_ok, heading_resolve, power_boat_speed,
+    power_boat_speed_capped, power_leg_check, power_leg_speed, read_weather,
 };
 use crate::config::{BoatModel, Config, Integrator};
 use crate::geo::{LatLon, gc_destination, gc_inverse};
@@ -248,6 +249,12 @@ pub fn propagate(
     propagate_with_hazards(point, index, dt_s, t_ms, cfg, weather, &NoHazards)
 }
 
+/// What a power boat makes through the water on `twa` at the start of the
+/// leg, before any slowing along it.
+fn wd_stw(p: &polar::PowerProfile, wd: &WeatherData, twa: f64) -> f64 {
+    power_boat_speed(p, wd, twa, 0.0).map_or(f64::INFINITY, |b| b.stw)
+}
+
 /// A leg from `from` to `to` for the safety check, longitudes −180…180.
 pub(crate) fn wrapped_segment(from: LatLon, to: LatLon) -> Segment {
     let wrap = |p: LatLon| LatLon {
@@ -346,6 +353,7 @@ pub fn propagate_fan(
     };
 
     for &twa in &angles {
+        let mut power_slowed = false;
         let mut timeseconds = dt_s;
         // the course through water: rotated relative to true wind (sail),
         // or the heading itself (power)
@@ -389,8 +397,16 @@ pub fn propagate_fan(
             let BoatModel::Power(p) = &cfg.boat else {
                 unreachable!("power is true only for BoatModel::Power")
             };
-            match power_boat_speed(p, &wd, twa, timeseconds) {
-                Ok(b) => (b, None),
+            let start = power_boat_speed(p, &wd, twa, timeseconds)
+                .and_then(|b| power_leg_speed(&ctx, p, &wd, point.at, twa, timeseconds, b));
+            match start {
+                Ok(b) => {
+                    // a leg slowed along the way is not made again by the
+                    // Runge-Kutta samples (they would read the speed at the
+                    // start of it again)
+                    power_slowed = b.stw < wd_stw(p, &wd, twa);
+                    (b, None)
+                }
                 Err(_) => {
                     counts.power_limit += 1;
                     continue;
@@ -420,7 +436,7 @@ pub fn propagate_fan(
         };
 
         // {dlat, dlon}: where the boat is after the step
-        let dest: LatLon = if cfg.integrator == Integrator::RungeKutta {
+        let dest: LatLon = if cfg.integrator == Integrator::RungeKutta && !power_slowed {
             // a lot more experimentation is needed here, maybe use grib for
             // the right time??  (the classic reads the weather at the same
             // time for all four samples; so do we)
@@ -720,22 +736,40 @@ pub(crate) fn propagate_to_end(
         }
         BoatModel::Power(p) => {
             // no polar and no wind angle: steer so that the course over the
-            // ground is the bearing (ten tries; none without a current)
-            let mut ctw = bearing;
-            let mut found = None;
-            for _ in 0..10 {
-                let b = power_boat_speed(p, &wd, heading_resolve(ctw), 0.0).ok()?;
-                let err = heading_resolve(bearing - b.cog);
-                if err.is_nan() {
-                    return None;
+            // ground is the bearing (ten tries; none without a current),
+            // with the speed held to `cap_kn`
+            let solve = |cap_kn: f64| {
+                let mut ctw = bearing;
+                for _ in 0..10 {
+                    let b =
+                        power_boat_speed_capped(p, &wd, heading_resolve(ctw), 0.0, cap_kn).ok()?;
+                    let err = heading_resolve(bearing - b.cog);
+                    if err.is_nan() {
+                        return None;
+                    }
+                    if err.abs() < 1e-3 {
+                        return Some((b, heading_resolve(ctw)));
+                    }
+                    ctw += err;
                 }
-                if err.abs() < 1e-3 {
-                    found = Some((b, heading_resolve(ctw)));
-                    break;
+                None
+            };
+            let (mut b, mut h) = solve(f64::INFINITY)?;
+            // the limits along the whole leg, as for any step: the leg is
+            // sampled, and made again at the worst speed met (once more)
+            if p.uses_waves() || p.uses_wind() {
+                for _ in 0..2 {
+                    if !(b.sog.is_finite() && b.sog > 0.0) {
+                        return None;
+                    }
+                    let leg_s = 3600.0 * dist / b.sog;
+                    let worst = power_leg_check(&ctx, p, point.at, bearing, dist, leg_s, h).ok()?;
+                    if worst >= b.stw - 1e-9 {
+                        break;
+                    }
+                    (b, h) = solve(worst)?;
                 }
-                ctw += err;
             }
-            let (b, h) = found?;
             (b, h, None)
         }
     };
