@@ -1056,12 +1056,10 @@ impl<P: IsoPoint> Pool<P> {
                     break;
                 }
             }
-            if whole {
-                if let (Some(fs), Some(ls)) = (first_s, last_s) {
-                    out.skips[fs].prev = ls;
-                    out.skips[ls].next = fs;
-                    copied = Some((fs, ls));
-                }
+            if let (true, Some(fs), Some(ls)) = (whole, first_s, last_s) {
+                out.skips[fs].prev = ls;
+                out.skips[ls].next = fs;
+                copied = Some((fs, ls));
             }
         }
         let fs = match copied {

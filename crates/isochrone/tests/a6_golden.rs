@@ -14,8 +14,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
-use isochrone::geo::LatLon;
 use isochrone::reduce::ReduceError;
+use isochrone::ring::IsoPoint;
 use isochrone::ring::{Pool, RouteId, RouteList};
 
 /// What the classic `Position` constructor does to a coordinate.
@@ -24,7 +24,27 @@ fn snap(x: f64) -> f64 {
     EPSILON * libm::round(x / EPSILON)
 }
 
-fn dump(pool: &Pool<LatLon>, r: RouteId, tag: &str, out: &mut String) {
+/// A point with a serial, like the harness's `jibes` field: the serial is
+/// given when the script makes the point and is cloned with it.
+#[derive(Clone)]
+struct Tagged {
+    lat_deg: f64,
+    lon_deg: f64,
+    id: i32,
+}
+
+impl IsoPoint for Tagged {
+    fn lat_deg(&self) -> f64 {
+        self.lat_deg
+    }
+    fn lon_deg(&self) -> f64 {
+        self.lon_deg
+    }
+}
+
+type Pl = Pool<Tagged>;
+
+fn dump(pool: &Pl, r: RouteId, tag: &str, out: &mut String) {
     let pts = pool.ring_points(r);
     if pts.is_empty() {
         writeln!(out, "{tag} empty dir={}", pool.direction(r)).unwrap();
@@ -40,8 +60,9 @@ fn dump(pool: &Pool<LatLon>, r: RouteId, tag: &str, out: &mut String) {
         kids.len()
     )
     .unwrap();
-    for (lat, lon) in pool.ring_coords(r) {
-        writeln!(out, " p {lat:?} {lon:?}").unwrap();
+    for p in pts {
+        let id = pool.payload(p).map_or(-1, |t| t.id);
+        writeln!(out, " p {:?} {:?} {id}", pool.lat_deg(p), pool.lon_deg(p)).unwrap();
     }
     for (idx, quad) in pool.skip_entries(r) {
         writeln!(out, " s {idx} {quad}").unwrap();
@@ -51,7 +72,7 @@ fn dump(pool: &Pool<LatLon>, r: RouteId, tag: &str, out: &mut String) {
     }
 }
 
-fn dumplist(pool: &Pool<LatLon>, rl: &RouteList, out: &mut String) {
+fn dumplist(pool: &Pl, rl: &RouteList, out: &mut String) {
     writeln!(out, "list {}", rl.len()).unwrap();
     for &r in rl {
         dump(pool, r, "route", out);
@@ -61,7 +82,8 @@ fn dumplist(pool: &Pool<LatLon>, rl: &RouteList, out: &mut String) {
 /// Run a harness script with the Rust port; the output has the harness's
 /// layout.
 fn run_script(script: &str) -> String {
-    let mut pool: Pool<LatLon> = Pool::new();
+    let mut pool: Pl = Pool::new();
+    let mut serial = 0;
     let mut ids: HashMap<String, RouteId> = HashMap::new();
     let mut out = String::new();
     let mut lines = script.lines();
@@ -82,9 +104,11 @@ fn run_script(script: &str) -> String {
                     let l = lines.next().unwrap();
                     let mut v = l.split_whitespace().map(|x| x.parse::<f64>().unwrap());
                     let (lat, lon) = (v.next().unwrap(), v.next().unwrap());
-                    pts.push(LatLon {
+                    serial += 1;
+                    pts.push(Tagged {
                         lat_deg: snap(lat),
                         lon_deg: snap(lon),
+                        id: serial,
                     });
                 }
                 let r = pool.add_ring(pts, dir).unwrap();
@@ -163,10 +187,11 @@ fn run_script(script: &str) -> String {
                 let (p, d) = pool.closest_position(a, lat, lon).unwrap();
                 writeln!(
                     out,
-                    "closest {:?} {:?} {:?}",
+                    "closest {:?} {:?} {:?} {}",
                     pool.lat_deg(p),
                     pool.lon_deg(p),
-                    d
+                    d,
+                    pool.payload(p).map_or(-1, |t| t.id)
                 )
                 .unwrap();
             }
@@ -194,9 +219,11 @@ fn run_script(script: &str) -> String {
     out
 }
 
+/// Bitwise on numbers, so `-0.0` and `0.0` differ (as the C++ `%.17g`
+/// prints `-0` and `0`).
 fn tokens_equal(a: &str, b: &str) -> bool {
     match (a.parse::<f64>(), b.parse::<f64>()) {
-        (Ok(x), Ok(y)) => x == y,
+        (Ok(x), Ok(y)) => x.to_bits() == y.to_bits(),
         _ => a == b,
     }
 }

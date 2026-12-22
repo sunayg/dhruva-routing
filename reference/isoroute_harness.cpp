@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
+// Contains a verbatim copy of RouteMap::ReduceList and test fixtures from
+// weather_routing_pi v1.15.45.7 (commit
+// ed07e567c22e5c65d1711f7a4ded654101912043):
+//   Copyright (C) 2015 by OpenCPN development team
+//   This program is free software; you can redistribute it and/or modify
+//   it under the terms of the GNU General Public License as published by
+//   the Free Software Foundation; either version 3 of the License, or
+//   (at your option) any later version.
+//
 // Reference harness for the isochrone merging port (Task A6): drives the
 // CLASSIC IsoRoute code (weather_routing_pi v1.15.45.7) from a small script
 // on stdin and prints every ring in full (points in order from the head of
@@ -22,7 +31,9 @@
 //   bounds ID            FindIsoRouteBounds (moves the skip head)
 //   dump ID
 //   updtable             the UPDATE_STATE macro, every state and position
-//   inttable             TestIntersectionXY on a grid
+//   inttable             TestIntersectionXY on a grid: one result per line for
+//                        the 4^8 integer grid in loop order (a outermost,
+//                        h innermost), then "intf" lines for near misses
 #include <wx/wx.h>
 
 #include <cmath>
@@ -59,6 +70,13 @@ skip:
 
 static std::map<std::string, IsoRoute*> routes;
 
+// Every Position gets a serial when the script makes it, kept in the
+// otherwise unused `jibes` field (the classic copy constructor copies it, as
+// the Rust payload is cloned). Printed with each point so the golden test
+// sees WHICH point survives a merge or a close-points pass, not only where
+// it is.
+static int serial = 0;
+
 static const char* pr(double v) {
   static char buf[8][64];
   static int k = 0;
@@ -78,7 +96,7 @@ static void dump(IsoRoute* r, const char* tag) {
   Position* head = r->skippoints->point;
   Position* p = head;
   do {
-    printf(" p %s %s\n", pr(p->lat), pr(p->lon));
+    printf(" p %s %s %d\n", pr(p->lat), pr(p->lon), p->jibes);
     p = p->next;
   } while (p != head);
   SkipPosition* s = r->skippoints;
@@ -144,6 +162,7 @@ int main() {
         std::istringstream pl(line);
         pl >> lat >> lon;
         ps.push_back(new Position(lat, lon));
+        ps.back()->jibes = ++serial;
       }
       for (int i = 0; i < n; i++) {
         ps[i]->prev = ps[(i + n - 1) % n];
@@ -209,7 +228,7 @@ int main() {
       double lat, lon, d;
       in >> a >> lat >> lon;
       Position* p = routes[a]->ClosestPosition(lat, lon, &d);
-      printf("closest %s %s %s\n", pr(p->lat), pr(p->lon), pr(d));
+      printf("closest %s %s %s %d\n", pr(p->lat), pr(p->lon), pr(d), p->jibes);
     } else if (cmd == "copy") {
       std::string a, b;
       in >> a >> b;
@@ -250,8 +269,7 @@ int main() {
                   for (int g = 0; g < 4; g++)
                     for (int h = 0; h < 4; h++) {
                       int r = TestIntersectionXY(a, b, c, d, e, f, g, h);
-                      printf("int %d %d %d %d %d %d %d %d -> %d\n", a, b, c, d,
-                             e, f, g, h, r);
+                      printf("%d\n", r);
                     }
       double eps[] = {1e-9, 1e-12, 1e-15, 3e-8, 1e-5};
       for (double ep : eps) {

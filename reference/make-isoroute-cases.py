@@ -7,6 +7,11 @@ import math, os, random, sys
 
 out = sys.argv[1]
 os.makedirs(out, exist_ok=True)
+# --fuzz N SEED: write N random scripts with hole children (a bigger run
+# than the committed set; see the ignored fuzz test in a6_golden.rs)
+fuzz = None
+if len(sys.argv) >= 5 and sys.argv[2] == "--fuzz":
+    fuzz = (int(sys.argv[3]), int(sys.argv[4]))
 
 def area(pts):  # pts are (x=lon, y=lat); positive = counter-clockwise
     a = 0.0
@@ -43,6 +48,53 @@ def crescent(a0, a1, r_out, r_in, n):
     inner = [(r_in * math.cos(math.radians(a1 - (a1 - a0) * i / n)),
               r_in * math.sin(math.radians(a1 - (a1 - a0) * i / n))) for i in range(n + 1)]
     return outer + inner
+
+def holey(rng, name, cx, cy, nholes, sc=1.0):
+    """A ring with `nholes` hole children (direction -1, 24 to 40 points,
+    clockwise like the rings the classic code gives back). Returns the
+    script text; the ring is `name`, the holes `name`h0, `name`h1."""
+    outer = cw(star(rng, cx, cy, 3.0 * sc, 4.2 * sc, rng.randint(24, 40)))
+    text = ring(name, 1, outer)
+    for h in range(nholes):
+        hx = cx + sc * (rng.uniform(-0.8, 0.8) + (h - nholes / 2.0) * 0.4)
+        hy = cy + sc * rng.uniform(-0.8, 0.8)
+        hole = cw(star(rng, hx, hy, 0.4 * sc, 0.8 * sc, rng.randint(24, 40)))
+        text += ring("%sh%d" % (name, h), -1, hole)
+        text += "child %s %sh%d\n" % (name, name, h)
+    return text
+
+def holes_script(rng):
+    """One random script: rings that carry holes, then a merge, a reduce,
+    or a normalize (the paths for 'both have children', childrenmask and
+    remerge_children)."""
+    kind = rng.choice(["merge_both", "merge_one", "inside_hole", "inside_inv", "reduce3", "normalize"])
+    inv = 1
+    if kind == "merge_both":  # overlapping rings, both with holes
+        t = holey(rng, "A", 0, 0, rng.randint(1, 2)) + holey(rng, "B", rng.uniform(-2.5, 2.5), rng.uniform(-2.5, 2.5), rng.randint(1, 2))
+        return t + "merge A B %d\n" % inv
+    if kind == "merge_one":  # only one has holes
+        t = holey(rng, "A", 0, 0, rng.randint(1, 2)) + ring("B", 1, cw(star(rng, rng.uniform(-3, 3), rng.uniform(-3, 3), 1.0, 2.5, 30)))
+        return t + ("merge A B %d\n" if rng.random() < 0.5 else "merge B A %d\n") % inv
+    if kind == "inside_hole":  # B sits inside A and over A's hole: the mask pass
+        t = holey(rng, "A", 0, 0, rng.randint(1, 2))
+        small = cw(star(rng, rng.uniform(-0.6, 0.6), rng.uniform(-0.6, 0.6), 0.5, 1.4, 28))
+        t += ring("B", 1, small)
+        return t + "merge A B %d\n" % inv
+    if kind == "inside_inv":  # B inside A, with holes of its own
+        t = holey(rng, "A", 0, 0, rng.randint(1, 2)) + holey(rng, "B", rng.uniform(-0.3, 0.3), rng.uniform(-0.3, 0.3), 1, 0.45)
+        return t + "merge A B %d\n" % inv
+    if kind == "reduce3":
+        t = "".join(holey(rng, n, rng.uniform(-3, 3), rng.uniform(-3, 3), rng.randint(0, 2)) for n in "ABC")
+        return t + "reduce %d A B C\n" % inv
+    return holey(rng, "A", 0, 0, 1) + "normalize A %d\n" % inv
+
+if fuzz:
+    frng = random.Random(fuzz[1])
+    for k in range(fuzz[0]):
+        with open(os.path.join(out, "fz_%05d.in" % k), "w") as f:
+            f.write(holes_script(frng))
+    print(fuzz[0], "fuzz cases")
+    sys.exit(0)
 
 cases = {}
 sq = lambda x0, y0, x1, y1: [(x0, y0), (x0, y1), (x1, y1), (x1, y0)]  # clockwise
@@ -115,6 +167,9 @@ cases["fixture_vertices"] = fixture + "".join(
     "".join("contains A %r %r 1\n" % (y, x) for (x, y) in [((fx[a][0] + fx[b][0]) / 2, (fx[a][1] + fx[b][1]) / 2) for a, b in [(0, 1), (1, 2), (2, 0)]])
 cases["fixture_normalize"] = ring("A", 1, fx) + "normalize A 0\n"
 cases["fixture_merge"] = ring("A", 1, fx) + ring("B", 1, fx1) + "merge A B 0\n"
+hrng = random.Random(20261224)
+for k in range(40):
+    cases["holes_%02d" % k] = holes_script(hrng)
 for name, text in cases.items():
     with open(os.path.join(out, name + ".in"), "w") as f:
         f.write(text)

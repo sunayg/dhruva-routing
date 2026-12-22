@@ -361,18 +361,47 @@ fn update_state_matches_the_classic_macro_for_every_state_and_place() {
 
 #[test]
 fn segment_test_matches_the_classic_code_on_a_grid_and_near_misses() {
+    // `inttable.out`: one result per line for every segment pair on the
+    // 4^8 integer grid (a outermost, h innermost: the inputs are the
+    // loop indices), then `intf` lines with their own inputs.
     let text = golden("inttable.out");
+    let mut lines = text.lines();
     let mut n = 0;
-    for line in text.lines() {
+    for a in 0..4 {
+        for b in 0..4 {
+            for c in 0..4 {
+                for d in 0..4 {
+                    for e in 0..4 {
+                        for f in 0..4 {
+                            for g in 0..4 {
+                                for h in 0..4 {
+                                    let want: i32 = lines.next().unwrap().parse().unwrap();
+                                    let got = test_intersection_xy(
+                                        a as f64, b as f64, c as f64, d as f64, e as f64, f as f64,
+                                        g as f64, h as f64,
+                                    );
+                                    assert_eq!(got, want, "grid {a} {b} {c} {d} {e} {f} {g} {h}");
+                                    n += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(n, 65_536);
+    let mut near = 0;
+    for line in lines {
         let t: Vec<&str> = line.split_whitespace().collect();
-        assert!(t[0] == "int" || t[0] == "intf");
+        assert_eq!(t[0], "intf");
         let v: Vec<f64> = t[1..9].iter().map(|x| x.parse().unwrap()).collect();
         let want: i32 = t[10].parse().unwrap();
         let got = test_intersection_xy(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
         assert_eq!(got, want, "{line}");
-        n += 1;
+        near += 1;
     }
-    assert!(n > 65_000);
+    assert!(near >= 30);
 }
 
 // ======================================================= part 2: the plan ==
