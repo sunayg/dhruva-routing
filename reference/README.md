@@ -9,6 +9,12 @@ Rust engine is compared against (golden tests).
 
 It is for tests only. It is not shipped.
 
+**Golden boat files must carry BOTH `CrossOverContours` and
+`StandaloneContours` on every polar.** The classic regenerates the contours of
+all polars (and rewrites the file) if either attribute is missing on any
+polar, and the Rust reader does the same (it uses its fastest-polar stand-in).
+A boat file with only one of them is not a fixed-contour boat.
+
 ## Build
 
 ```sh

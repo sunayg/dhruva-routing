@@ -35,8 +35,11 @@ impl Boat {
     /// cannot be loaded is an error; a missing contour file leaves that
     /// polar with an empty contour (as the classic does).
     ///
-    /// A polar with no `CrossOverContours` attribute gets no contour; the
-    /// boat then picks the fastest polar directly (see [`Boat::find_best_polar`]).
+    /// As the classic, if ANY polar lacks `CrossOverContours` or
+    /// `StandaloneContours`, the whole boat is in "generate" mode: the
+    /// contours that were read are dropped for ALL polars, and the boat
+    /// picks the fastest polar directly (see [`Boat::fastest_polar`]), our
+    /// stand-in for `GenerateCrossOverChart`.
     pub fn parse(
         name: &str,
         xml: &str,
@@ -57,6 +60,7 @@ impl Boat {
             return Err(err("not a boat file (no OpenCPNWeatherRoutingBoat node)"));
         }
         let mut polars = Vec::new();
+        let mut generate = false;
         for e in root.children().filter(|n| n.is_element()) {
             if e.tag_name().name() != "Polar" {
                 continue;
@@ -75,6 +79,7 @@ impl Boat {
             };
             let cross_over = region("CrossOverContours", load);
             let standalone = region("StandaloneContours", load);
+            generate |= cross_over.is_none() || standalone.is_none();
             let Some(bytes) = load(file) else {
                 return Err(err(&format!("cannot read polar file {file}")));
             };
@@ -90,6 +95,12 @@ impl Boat {
         }
         if polars.is_empty() {
             return Err(err("boat has no polars"));
+        }
+        if generate {
+            for p in &mut polars {
+                p.cross_over = None;
+                p.standalone = None;
+            }
         }
         Ok(Boat { polars })
     }

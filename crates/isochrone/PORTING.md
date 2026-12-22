@@ -76,6 +76,10 @@ commit. All trigonometry is from the `libm` crate; there is no `mul_add`.
   passes `dir = true` for wave direction is also unverified. In *space*
   upstream blends wave direction as a plain number (`dir = false` in
   `GetWeatherParameter`), which is wrong across 0°/360°; kept for parity.
+- **Waves are not golden-tested yet.** The C++ runner feeds no waves, so wave
+  sampling (and the time rule for wave direction) has no golden counterpart.
+  It gets one in Task A8 if the classic consumes waves; otherwise it stays
+  tested only by hand-worked tests.
 - **Infinite values** in a `.wgrid` are refused; upstream has no such file.
 - **Earth radius:** `geo::EARTH_RADIUS_NM` (3440.065) exists for code with
   no classic twin. Nothing ported uses it: upstream uses the WGS84 figures.

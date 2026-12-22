@@ -12,6 +12,7 @@ use std::io::Read;
 pub const MAX_INPUT_BYTES: usize = 4 << 20;
 const MAX_WIND_SPEEDS: usize = 200;
 const MAX_ROWS: usize = 1000;
+const MAX_LINE_BYTES: usize = 1023;
 const MAX_WARNING_CHARS: usize = 512;
 
 /// A reading error that names the file and the line, as
@@ -144,6 +145,24 @@ fn split_lines(data: &[u8]) -> Vec<&[u8]> {
     v
 }
 
+/// Is this token `inf`, `infinity` or `nan` (any case, optional sign)? The
+/// classic `strtod` reads them as numbers; here they are an error, so a
+/// hand-edited file is not silently read as 0.
+fn is_inf_nan(tok: &[u8]) -> bool {
+    let mut t = tok;
+    while let Some((&b, rest)) = t.split_first() {
+        if b.is_ascii_whitespace() || b == 0x0b {
+            t = rest;
+        } else {
+            break;
+        }
+    }
+    if let Some((&(b'+' | b'-'), rest)) = t.split_first() {
+        t = rest;
+    }
+    t.len() >= 3 && (t[..3].eq_ignore_ascii_case(b"inf") || t[..3].eq_ignore_ascii_case(b"nan"))
+}
+
 fn header_kind(tok: &[u8]) -> Option<TableKind> {
     // the classic reader skips bytes above 127 at the start (a UTF-8 BOM)
     let mut t = tok;
@@ -228,6 +247,11 @@ impl Table {
         }
         let lines = split_lines(data);
         let err = |line: usize, msg: &str| ParseError::new(name, line, msg);
+        // The classic reads through a 1024-byte buffer and would split a
+        // longer line into a bogus row; here it is refused.
+        if let Some(i) = lines.iter().position(|l| l.len() > MAX_LINE_BYTES) {
+            return Err(err(i + 1, "line too long"));
+        }
         let mut warn = Warnings {
             name,
             list: Vec::new(),
@@ -261,6 +285,9 @@ impl Table {
         if kind == TableKind::Sail {
             let mut last = -1.0;
             while let Some(t) = htok.next() {
+                if is_inf_nan(t) {
+                    return Err(err(header_line, "not a number"));
+                }
                 let speed = strtod(t);
                 if speed > last {
                     cols.push(speed);
@@ -282,8 +309,13 @@ impl Table {
                 linenum += 1;
                 let mut tok = Tok::new(line);
                 let first = tok.next().unwrap_or(b"");
-                if first.is_empty() && tok.done {
+                // A blank line right after the header is a row at 0°, as in
+                // the classic (strtod("") is 0); later blank lines are skipped.
+                if first.is_empty() && tok.done && !rows.is_empty() {
                     continue; // blank line
+                }
+                if is_inf_nan(first) {
+                    return Err(err(linenum, "not a number"));
                 }
                 let w = strtod(first);
                 if !(0.0..=180.0).contains(&w) {
@@ -312,6 +344,9 @@ impl Table {
                                 );
                                 warn_zeros = true;
                             } else if !t.is_empty() {
+                                if is_inf_nan(t) {
+                                    return Err(err(linenum, "not a number"));
+                                }
                                 s = strtod(t);
                                 if s < 0.05 {
                                     s = 0.0;
