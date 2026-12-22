@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: CI
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo build --target wasm32-wasip2 -p polar -p isochrone -p trip
