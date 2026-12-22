@@ -1,0 +1,141 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Reference runner (classic weather_routing_pi)
+
+This folder builds the **classic** routing core of OpenCPN's
+`weather_routing_pi`, tag `v1.15.45.7` (commit
+`ed07e567c22e5c65d1711f7a4ded654101912043`), as a plain command-line
+program. It needs no OpenCPN and no display. We use it as the reference the
+Rust engine is compared against (golden tests).
+
+It is for tests only. It is not shipped.
+
+## Build
+
+```sh
+reference/fetch-upstream.sh        # clones upstream into reference/upstream/
+cmake -S reference -B ~/.cache/dhruva-scratch/routing-ref/build
+dhruva-build cmake --build ~/.cache/dhruva-scratch/routing-ref/build -j6
+python3 -I reference/make-spike-wgrid.py reference/scenarios   # the wind grid is not committed
+~/.cache/dhruva-scratch/routing-ref/build/runner reference/scenarios/spike.json out.json 2>/dev/null
+```
+
+- Checked with GCC 15.2, CMake 4.2, wxWidgets 3.2.9 (`wx-config`), C++17.
+- Flags: `-O2 -ffp-contract=off` (no fused multiply-add, so results can be
+  compared bit for bit with the Rust port). Other flags: `-include cstdint`,
+  `-ffunction-sections -fdata-sections` and `--gc-sections` (see below).
+- A clean build takes about 15 s wall time (50 s CPU) with `-j6`.
+- Needs: `libwxbase3.2` and the wx 3.2 headers (`libwxgtk3.2-dev`), zlib,
+  bzip2. Nothing else: the other libraries come from `opencpn-libs`.
+- `fetch-upstream.sh` also clones `OpenCPN/opencpn-libs` at commit
+  `823c5d8bbb31546f3aee3d75a70568a46ff4cb04` into
+  `~/.cache/dhruva-scratch/routing-ref/` and links it as
+  `reference/opencpn-libs`. That is the commit the upstream repo itself pins
+  as its submodule. From it we use: `api-18/ocpn_plugin.h` (OpenCPN's plugin
+  header), `odapi/ODAPI.h`, `jsonlib` (old jsoncpp), `tinyxml` and
+  `libtess2`.
+
+## What is built
+
+Upstream files, used unchanged: `RouteMap`, `Position`, `IsoRoute`,
+`RoutePoint`, `ConstraintChecker`, `WeatherDataProvider`, `Polar`, `Boat`,
+`georef`, `zuFile`, `SunCalculator`, `PolygonRegion`, `GribRecord`,
+`Utilities`, `cutil` (all `.cpp` from `upstream/src/`).
+
+**No upstream file is patched.** `reference/patched/` does not exist. If one
+ever has to change, copy it there, mark every change `// DHRUVA:` and
+explain it here.
+
+## What is stubbed
+
+- `stubs/ocpn_stubs.cpp`: the OpenCPN functions the core calls.
+  - `PlugIn_GSHHS_CrossesLand` always returns `false`. Land is off in
+    reference runs (design §9.1). The runner also sets `DetectLand = false`.
+  - `GetSingleWaypoint` returns `false`; `GetWaypointGUIDArray` returns an
+    empty list; `PlugIn_Waypoint` has an empty constructor and destructor.
+    The scenario gives the start and end points.
+  - `SendPluginMessage` does nothing; `g_ReceivedJSONMsg` and
+    `g_ReceivedMessage` are empty. (The plugin asks the GRIB plugin for
+    values this way. The runner never takes that path.)
+- `stubs/version.h`: the upstream build generates it. We give it the
+  version numbers.
+- `stubs/pidc.h`, `stubs/qtstylesheet.h`: empty. They are plugin drawing
+  and Qt-style-sheet headers; the core never draws.
+- The `RouteMap` class has pure virtual `Lock`, `Unlock` and `TestAbort`.
+  The runner's `RunnerMap` implements them as no-ops (one thread).
+
+Two build tricks, both only about headers:
+
+- `ocpn_plugin.h` uses `uint8_t` without including `<cstdint>`. We add
+  `-include cstdint` instead of editing the header.
+- The upstream headers use GUI types (`wxColour`, `wxBitmap`) in
+  declarations, so we compile against the full wx 3.2 headers but **link
+  wxBase only** (`wx-config --libs base`). `-ffunction-sections` plus
+  `--gc-sections` drops the unused inline GUI code, so no GUI symbol is
+  needed. A real GUI call in the core would show up as a link error.
+
+## Weather: approach (a), records in memory
+
+The runner reads a `.wgrid` file (`docs/wgrid.md`). Each time the router
+asks for weather (`RouteMap::NeedsGrib` / `NewTime`), the runner builds a
+`GribRecord` pair (u, v) at that time, linearly interpolated in time
+between the two surrounding wgrid steps, and gives it to
+`RouteMap::SetNewGrib`. A time outside the wgrid gives no record, and the
+classic code stops with "Isochrone exceeds GRIB data range".
+
+Why (a): the classic code takes weather as `GribRecordSet`s anyway (the
+OpenCPN GRIB plugin hands over a time-interpolated set), so this is the
+smallest change, and the classic spatial interpolation
+(`GribRecord::getInterpolatedValues`) runs **unchanged**. Writing our own
+`WeatherDataProvider` (b) would have meant copying that code and keeping the
+copy in step.
+
+The runner needs a small subclass, `GridRecord`, because `GribRecord` keeps
+its fields protected.
+
+### Differences between the classic sampling and `docs/wgrid.md`
+
+The Rust port must decide how to treat these. The spike (uniform wind) does
+not show them.
+
+- Classic does **not** interpolate u and v separately. It interpolates the
+  speed and the direction separately (angles with `interp_angle`), and it
+  weights with a smoothstep, `(3 − 2·d)·d²`, not plain `d`.
+- Classic needs all four corners (`nbval <= 3` is a failure, as with NaN).
+  At the east or north edge it reuses the edge column or row.
+- The classic grid ends are inclusive (`x <= Lo2`).
+
+## Scenario and output
+
+`runner scenario.json out.json`. The scenario keys are listed at the top of
+`runner.cpp`. Paths in it are relative to the scenario file. The output has:
+
+- `reached_destination`, `arrival_ms`, `isochrone_count`;
+- `isochrones`: for each, `time_ms`, `delta_s` and `rings` (the full ring of
+  `[lat, lon]` points, and inverted regions marked `"inverted": true`);
+- `route`: the best route as `{time_ms, lat, lon}` (ends with the end point
+  at `arrival_ms`);
+- `statistics` (the plugin's own counts) and `propagation_error_counts`
+  (how many positions carry each `PropagationError` code, see
+  `ConstraintChecker.h`).
+
+The classic code writes a debug line to stderr every time it copies a
+`GribRecord`; run with `2>/dev/null`.
+
+## Things the classic code does that the port must know
+
+- The time step is **not fixed**. `RouteMap::DetermineDeltaTime` shrinks it
+  within 40 nm of the start and of the end (down to 10% of the set step,
+  never below 10 s). The first isochrone is the start point alone, with a
+  step of 10% of the set step.
+- An isochrone has a time `T_k` and a step `delta_k`. Its positions are at
+  `T_k`; the next set is propagated with `delta_k` and the wind at `T_k`.
+- The arrival time comes from `RouteMapOverlay::UpdateDestination`: from the
+  second-last isochrone, `IsoRoute::PropagateToEnd` finds the fastest time
+  to the end point. The runner copies that logic.
+
+## Spike scenario
+
+`scenarios/spike.json`: 60 nm due east from 50°N 5°W, uniform wind
+6 m/s from 270° (u = +6, v = 0), `testdata/polars/flat-6kn.pol`, 1 h step,
+Newton. `make-spike-wgrid.py` writes `scenarios/spike-wind.wgrid` and prints
+the end point (a great-circle destination, 60 nm on bearing 90°).

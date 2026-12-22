@@ -1,3 +1,5 @@
 target/
 reference/upstream/
 reference/build/
+reference/opencpn-libs
+reference/scenarios/*.wgrid
