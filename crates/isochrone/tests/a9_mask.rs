@@ -344,7 +344,15 @@ fn scatter(m: &mut Mask, seed: u64, per_cent: u64) {
             s ^= s >> 7;
             s ^= s << 17;
             if s % 100 < per_cent {
-                m.set(c, r, if s % 2 == 0 { Cell::Land } else { Cell::Check });
+                m.set(
+                    c,
+                    r,
+                    if s.is_multiple_of(2) {
+                        Cell::Land
+                    } else {
+                        Cell::Check
+                    },
+                );
             } else {
                 m.set(c, r, Cell::Open);
             }
