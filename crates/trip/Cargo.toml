@@ -6,3 +6,8 @@ version.workspace = true
 publish = false
 
 [dependencies]
+libm = "0.2"
+isochrone = { path = "../isochrone" }
+
+[dev-dependencies]
+polar = { path = "../polar" }
