@@ -165,6 +165,8 @@ pub enum GateFailure {
     NotCrossed,
     /// The route crossed it from the wrong side first.
     WrongWay,
+    /// The leg after the gate came back across it.
+    CrossedBack,
 }
 
 /// Something to tell the person.
@@ -187,8 +189,6 @@ pub enum TripWarning {
         last_leg: usize,
         forecast_ends_ms: i64,
     },
-    /// A leg after a gate crossed it back the wrong way.
-    GateCrossedBack { name: String },
 }
 
 /// One leg, routed.

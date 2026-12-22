@@ -49,9 +49,57 @@ impl Frame {
     pub fn at(&self, x: f64, y: f64) -> LatLon {
         LatLon {
             lat_deg: self.origin.lat_deg + y / NM_PER_DEG,
-            lon_deg: self.origin.lon_deg + x / self.kx,
+            lon_deg: wrap_lon(self.origin.lon_deg + x / self.kx),
         }
     }
+}
+
+/// A longitude brought into -180…180.
+pub fn wrap_lon(lon_deg: f64) -> f64 {
+    if (-180.0..=180.0).contains(&lon_deg) {
+        lon_deg
+    } else {
+        lon_deg - 360.0 * floor((lon_deg + 180.0) / 360.0)
+    }
+}
+
+/// The position a fraction `t` of the way from `a` to `b` by the short way
+/// round (a straight line in latitude and longitude, across the
+/// antimeridian if that is shorter).
+pub fn lerp(a: LatLon, b: LatLon, t: f64) -> LatLon {
+    let dlon = wrap_lon(b.lon_deg - a.lon_deg);
+    LatLon {
+        lat_deg: a.lat_deg + t * (b.lat_deg - a.lat_deg),
+        lon_deg: wrap_lon(a.lon_deg + t * dlon),
+    }
+}
+
+/// The middle of the short way from `a` to `b`.
+pub fn mid_point(a: LatLon, b: LatLon) -> LatLon {
+    lerp(a, b, 0.5)
+}
+
+/// The angle the route sweeps about `mark`, degrees, counter-clockwise
+/// positive (seen on a chart with north up).
+pub fn sweep_deg(pts: &[LatLon], mark: LatLon) -> f64 {
+    let f = Frame::new(mark);
+    let mut total = 0.0;
+    let mut last: Option<f64> = None;
+    for p in pts {
+        let (x, y) = f.xy(*p);
+        let a = atan2(y, x) / DEG;
+        if let Some(l) = last {
+            let mut d = a - l;
+            if d > 180.0 {
+                d -= 360.0;
+            } else if d < -180.0 {
+                d += 360.0;
+            }
+            total += d;
+        }
+        last = Some(a);
+    }
+    total
 }
 
 /// The direction (x east, y north) of a bearing, degrees true.
@@ -176,10 +224,7 @@ impl Gate {
                 };
                 if Self::on_gate(p0.l + frac * (p1.l - p0.l), len) {
                     let (a, b) = (&pts[i], &pts[i + 1]);
-                    let at = LatLon {
-                        lat_deg: a.0.lat_deg + frac * (b.0.lat_deg - a.0.lat_deg),
-                        lon_deg: a.0.lon_deg + frac * (b.0.lon_deg - a.0.lon_deg),
-                    };
+                    let at = lerp(a.0, b.0, frac);
                     let time_ms = a.1 + floor(frac * (b.1 - a.1) as f64) as i64;
                     return Crossing::Right {
                         segment: i,
@@ -202,7 +247,28 @@ impl Gate {
         Crossing::None
     }
 
-    /// How many times the route comes at the gate from the far side.
+    /// Where the segment `from → to` goes back across the gate (from on or
+    /// ahead of the line to behind it, over the gate's length), if it does.
+    pub fn back_crossing(&self, from: LatLon, to: LatLon) -> Option<LatLon> {
+        let (pl, len) = self.places(&[(from, 0), (to, 0)])?;
+        let (p0, p1) = (&pl[0], &pl[1]);
+        if p0.s >= -ON_LINE_NM && p1.s < -ON_LINE_NM {
+            let ds = p0.s - p1.s;
+            let frac = if ds > 0.0 {
+                (p0.s / ds).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if Self::on_gate(p0.l + frac * (p1.l - p0.l), len) {
+                return Some(lerp(from, to, frac));
+            }
+        }
+        None
+    }
+
+    /// How many times the route goes back across the gate (from on or ahead
+    /// of the line to behind it, over the gate's length). A route that
+    /// starts on the line and turns straight back counts.
     pub fn wrong_way_count(&self, pts: &[(LatLon, i64)]) -> usize {
         let Some((pl, len)) = self.places(pts) else {
             return 0;
@@ -210,7 +276,7 @@ impl Gate {
         let mut n = 0;
         for w in pl.windows(2) {
             let (p0, p1) = (&w[0], &w[1]);
-            if p0.s > ON_LINE_NM && p1.s <= ON_LINE_NM {
+            if p0.s >= -ON_LINE_NM && p1.s < -ON_LINE_NM {
                 let ds = p0.s - p1.s;
                 let frac = if ds > 0.0 {
                     (p0.s / ds).clamp(0.0, 1.0)

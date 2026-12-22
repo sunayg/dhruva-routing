@@ -3,10 +3,13 @@
 
 //! Thinning: the isochrones of finished legs, and the draft route.
 
+use crate::gate::{Frame, norm};
 use crate::sun::{civil_from_days, day_of};
 use crate::{Draft, DraftKind, DraftPoint, LegResult, PointKind, Trip, TripPoint};
 use isochrone::geo::{LatLon, gc_bearing_deg, gc_distance_nm};
+use isochrone::hazards::{CheckOptions, Hazards, Segment, SegmentClass};
 use isochrone::result::{Isochrone, Ring};
+use std::collections::BTreeSet;
 
 /// Points kept in each isochrone of a finished leg.
 pub const MAX_ISOCHRONE_POINTS: usize = 500;
@@ -141,6 +144,81 @@ pub fn thin_route(p: &[ThinPoint]) -> Vec<usize> {
     keep
 }
 
+/// How far, nm, the points between `a` and `b` stray from the chord `a → b`
+/// (flat plane at `a`), and the index of the one that strays most.
+fn stray(p: &[ThinPoint], a: usize, b: usize) -> (f64, usize) {
+    let f = Frame::new(p[a].at);
+    let (cx, cy) = f.xy(p[b].at);
+    let len = norm(cx, cy);
+    let mut best = (0.0f64, (a + b) / 2);
+    for (k, q) in p.iter().enumerate().take(b).skip(a + 1) {
+        let (x, y) = f.xy(q.at);
+        let along = if len > 0.0 {
+            (x * cx + y * cy) / len
+        } else {
+            0.0
+        };
+        let d = if len <= 0.0 || along < 0.0 {
+            norm(x, y)
+        } else if along > len {
+            norm(x - cx, y - cy)
+        } else {
+            ((x * cy - y * cx) / len).abs()
+        };
+        if d > best.0 {
+            best = (d, k);
+        }
+    }
+    best
+}
+
+/// [`thin_route`], made safe: a point is also kept wherever the chord
+/// between the kept points strays more than `tolerance_nm` from the points
+/// dropped (so a slow drift cannot cut a corner), and every chord is then
+/// checked with the hazards (circles included); one that touches land or
+/// shallows gets the dropped point that strays most added back, until it is
+/// clear or has no points left to add. Never gives a chord the hazards
+/// refuse unless the route's own segment was refused.
+pub fn thin_route_checked(
+    p: &[ThinPoint],
+    hazards: &dyn Hazards,
+    options: &CheckOptions,
+    tolerance_nm: f64,
+) -> Vec<usize> {
+    let mut set: BTreeSet<usize> = thin_route(p).into_iter().collect();
+    let mut work: Vec<(usize, usize)> = {
+        let v: Vec<usize> = set.iter().copied().collect();
+        v.windows(2).map(|w| (w[0], w[1])).collect()
+    };
+    let active = hazards.active();
+    // each pass either adds a point or finishes a chord: at most p.len()
+    // additions
+    while let Some((a, b)) = work.pop() {
+        if b <= a + 1 {
+            continue;
+        }
+        let (d, k) = stray(p, a, b);
+        let mut split = d > tolerance_nm;
+        if !split && active {
+            let r = hazards.check_segments(
+                &[Segment {
+                    from: p[a].at,
+                    to: p[b].at,
+                }],
+                options,
+            );
+            // a wrong-length answer is not trusted: keep the points
+            split = r.len() != 1 || r[0].class.rank() >= SegmentClass::Shallow.rank();
+        }
+        if split {
+            set.insert(k);
+            work.push((a, k));
+            work.push((k, b));
+        }
+    }
+    set.into_iter().collect()
+}
+
 // ---------------------------------------------------------------- text ----
 
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -189,6 +267,9 @@ pub fn build_draft(
     legs: &[LegResult],
     points: &[TripPoint],
     total_legs: usize,
+    hazards: &dyn Hazards,
+    options: &CheckOptions,
+    tolerance_nm: f64,
 ) -> Draft {
     let end_name = trip.end_name.clone().unwrap_or_else(|| "End".to_string());
     let date = format_date(trip.departure_ms);
@@ -229,7 +310,7 @@ pub fn build_draft(
             });
         }
     }
-    let keep = thin_route(&pts);
+    let keep = thin_route_checked(&pts, hazards, options, tolerance_nm);
     let draft_points = keep
         .iter()
         .map(|&i| {

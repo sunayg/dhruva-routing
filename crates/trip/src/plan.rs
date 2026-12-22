@@ -3,17 +3,18 @@
 
 //! The planner: legs routed in turn.
 
-use crate::gate::{Crossing, Gate};
+use crate::gate::{Crossing, Gate, mid_point, sweep_deg};
 use crate::sun::is_dark;
 use crate::thin::{MAX_ISOCHRONE_POINTS, build_draft, isochrone_bytes, thin_isochrone};
-use crate::via::{Circle, WithCircles, between_gate, round_gate};
+use crate::via::{Circle, RoundGates, WithBarriers, WithCircles, between_gate, round_gates};
 use crate::{
-    Draft, GateFailure, Leave, LegResult, PointKind, Settings, Trip, TripControl, TripOutcome,
-    TripPoint, TripStatus, TripWarning, Waypoint,
+    Draft, GateFailure, Leave, LegResult, PointKind, Settings, Side, Trip, TripControl,
+    TripOutcome, TripPoint, TripStatus, TripWarning, Waypoint,
 };
 use isochrone::geo::{LatLon, gc_distance_nm};
-use isochrone::hazards::Hazards;
-use isochrone::result::{Control, Error, Finish, Isochrone, Progress, RoutePoint};
+use isochrone::hazards::{CheckOptions, Hazards};
+use isochrone::propagate::Counts;
+use isochrone::result::{Control, Error, Finish, Isochrone, Progress, RoutePoint, Work};
 use isochrone::run::{Request, route};
 use isochrone::weather::{Coverage, Weather};
 
@@ -21,6 +22,8 @@ use isochrone::weather::{Coverage, Weather};
 pub const MAX_WAYPOINTS: usize = 64;
 /// The longest stay at a stop that is believed: a year, seconds.
 const MAX_STAY_S: i64 = 365 * 86_400;
+/// The most a draft may stray from the route, nm.
+const DRAFT_TOLERANCE_NM: f64 = 0.1;
 /// Bytes a finished leg's route point is counted at.
 const ROUTE_POINT_BYTES: u64 = 160;
 
@@ -48,10 +51,7 @@ fn reference(w: &Waypoint) -> LatLon {
         Waypoint::Stop { at, .. } => *at,
         Waypoint::PassThrough(at) => *at,
         Waypoint::Round { mark, .. } => *mark,
-        Waypoint::Between { a, b, .. } => LatLon {
-            lat_deg: (a.lat_deg + b.lat_deg) / 2.0,
-            lon_deg: (a.lon_deg + b.lon_deg) / 2.0,
-        },
+        Waypoint::Between { a, b, .. } => mid_point(*a, *b),
     }
 }
 
@@ -112,6 +112,24 @@ fn forecast_end(weather: &dyn Weather, with_current: bool, mut lo: i64, mut hi: 
         }
     }
     lo
+}
+
+/// A time at or before `hint` the forecast does not end before: `hint`
+/// itself if it is covered or before the forecast, else found by stepping
+/// back (doubling, from an hour) to `hi` less up to about 100 years.
+fn not_after(weather: &dyn Weather, with_current: bool, hint: i64, hi: i64) -> i64 {
+    if weather.covers(hint, with_current) != Coverage::After {
+        return hint;
+    }
+    let mut back: i64 = 3_600_000;
+    for _ in 0..40 {
+        let t = hi.saturating_sub(back);
+        if weather.covers(t, with_current) != Coverage::After {
+            return t;
+        }
+        back = back.saturating_mul(2);
+    }
+    hint
 }
 
 /// Cuts a leg's route where it first crosses its gate.
@@ -199,8 +217,16 @@ fn empty_draft() -> Draft {
 /// ends a leg at its place and the next leg leaves after the stay or at the
 /// set time (on arrival, with a warning, if that is later). A pass-through
 /// is a stop with no stay. A mark to round or a gap to pass between gives
-/// the leg a gate and, for this leg and the next, a no-go circle (the
-/// caller's `hazards` wrapped in [`WithCircles`]).
+/// the leg a gate and a no-go circle, and the circles of all the marks bind
+/// every leg (the caller's `hazards` wrapped in [`WithCircles`]).
+///
+/// A turn of 150° or more at a mark to round is a U-turn: the leg is routed
+/// in two steps, abeam the mark on the passing side and then to the far
+/// side of the circle (one leg in the result), and the leg after it may not
+/// cross the half-way gate back ([`WithBarriers`]). The leg must have swept
+/// round the mark the right way (counter-clockwise for `Port`), and any
+/// leg after a gate that crosses it back fails the trip
+/// ([`GateFailure::CrossedBack`]).
 ///
 /// How a leg ends at a gate: the engine routes to one point, so the leg is
 /// routed to the gate's `target` and the route is then cut where it first
@@ -258,6 +284,7 @@ pub fn plan(
         .chain(std::iter::once(trip.end))
         .collect();
     // gates, drawn before anything is routed
+    let mut pre_gates: Vec<Option<Gate>> = vec![None; n_way];
     for (i, w) in trip.waypoints.iter().enumerate() {
         let (prev, next) = (refs[i], refs[i + 2]);
         let gate = match w {
@@ -265,14 +292,18 @@ pub fn plan(
                 mark,
                 side,
                 clearance_nm,
-            } => round_gate(prev, *mark, *side, *clearance_nm, next, hazards),
+            } => round_gates(prev, *mark, *side, *clearance_nm, next, hazards),
             Waypoint::Between { a, b, clearance_nm } => {
                 between_gate(prev, *a, *b, *clearance_nm, next)
+                    .map(|gate| RoundGates { pre: None, gate })
             }
             _ => continue,
         };
         match gate {
-            Ok(g) => out.gates[i] = Some(g),
+            Ok(g) => {
+                out.gates[i] = Some(g.gate);
+                pre_gates[i] = g.pre;
+            }
             Err(why) => {
                 out.status = TripStatus::Invalid(format!("{}: {why}", name_of(i)));
                 return out;
@@ -292,6 +323,9 @@ pub fn plan(
         }
     };
 
+    // every mark's circle binds every leg: a leg that comes back past a
+    // mark must keep clear of it too
+    let all_circles: Vec<Circle> = (0..n_way).flat_map(circles_of).collect();
     let with_current = settings.config.currents;
     let mut pos = trip.start;
     let mut t_ms = trip.departure_ms;
@@ -321,7 +355,8 @@ pub fn plan(
             continue;
         }
         if weather.covers(t_ms, with_current) == Coverage::After {
-            let ends = forecast_end(weather, with_current, last_covered, t_ms);
+            let lo = not_after(weather, with_current, last_covered, t_ms);
+            let ends = forecast_end(weather, with_current, lo, t_ms);
             forecast_ends_ms = Some(ends);
             first_past = Some(k);
             stopped = true;
@@ -345,83 +380,168 @@ pub fn plan(
             (Some(w), None) => reference(w),
             (None, None) => trip.end,
         };
-        let mut circles = if k < n_way { circles_of(k) } else { Vec::new() };
-        if k > 0 {
-            circles.extend(circles_of(k - 1));
-        }
-        let wrapped = WithCircles {
+        // a U-turn mark is rounded in two steps: abeam, then round
+        let pre: Option<&Gate> = if k < n_way {
+            pre_gates[k].as_ref()
+        } else {
+            None
+        };
+        let stages: Vec<(LatLon, Option<&Gate>)> = match pre {
+            Some(p) => vec![(p.target, Some(p)), (target, gate)],
+            None => vec![(target, gate)],
+        };
+        let circled = WithCircles {
             inner: hazards,
-            circles,
+            circles: all_circles.clone(),
+        };
+        // after a U-turn's half-way gate the leg must not come back across
+        // it; and the leg round must not go back across the abeam gate
+        let mut barriers: Vec<Gate> = Vec::new();
+        if k > 0
+            && pre_gates[k - 1].is_some()
+            && let Some(g) = &out.gates[k - 1]
+        {
+            barriers.push(g.clone());
+        }
+        let mut round_barriers = barriers.clone();
+        round_barriers.extend(pre.cloned());
+        let wrapped_all = WithBarriers {
+            inner: &circled,
+            gates: barriers,
+        };
+        let wrapped_round = WithBarriers {
+            inner: &circled,
+            gates: round_barriers,
         };
         ctl.leg_started(k, n_legs, t_ms);
-        let mut req = Request::new(pos, target, t_ms, settings.config.clone());
-        req.budget_bytes = settings.budget_bytes.saturating_sub(held_bytes);
-        req.max_points = settings.max_points;
-        req.max_steps = settings.max_steps;
-        let res = route(&req, weather, &wrapped, &mut Pass(ctl));
-        let o = match res {
-            Ok(o) => o,
-            Err(Error::Cancelled(p)) => {
-                out.status = TripStatus::Cancelled { leg: k };
-                out.partial_isochrones = thin_all(&p.isochrones);
-                break;
-            }
-            Err(Error::TooBig {
-                needed_bytes,
-                limit_bytes,
-                partial,
-                ..
-            }) => {
-                out.status = TripStatus::TooBig {
-                    leg: k,
+
+        let mut route_pts: Vec<RoutePoint> = Vec::new();
+        let mut iso: Vec<Isochrone> = Vec::new();
+        let mut warnings = Vec::new();
+        let mut counts = Counts::default();
+        let mut work = Work::default();
+        let mut finish = Finish::Reached;
+        let mut arrival: Option<i64> = None;
+        let mut gate_failure = None;
+        let (mut s_pos, mut s_t) = (pos, t_ms);
+        let mut fatal = false;
+        let mut round_from = 0usize;
+        for (si, (s_target, s_gate)) in stages.iter().enumerate() {
+            let mut req = Request::new(s_pos, *s_target, s_t, settings.config.clone());
+            let stage_held = held_bytes
+                .saturating_add(iso.iter().map(isochrone_bytes).sum::<u64>())
+                .saturating_add(route_pts.len() as u64 * ROUTE_POINT_BYTES);
+            req.budget_bytes = settings.budget_bytes.saturating_sub(stage_held);
+            req.max_points = settings.max_points;
+            req.max_steps = settings.max_steps;
+            let wrapped: &dyn Hazards = if si == 0 {
+                &wrapped_all
+            } else {
+                &wrapped_round
+            };
+            let o = match route(&req, weather, wrapped, &mut Pass(ctl)) {
+                Ok(o) => o,
+                Err(Error::Cancelled(p)) => {
+                    out.status = TripStatus::Cancelled { leg: k };
+                    out.partial_isochrones = thin_all(&p.isochrones);
+                    fatal = true;
+                    break;
+                }
+                Err(Error::TooBig {
                     needed_bytes,
                     limit_bytes,
-                };
-                out.partial_isochrones = thin_all(&partial.isochrones);
-                break;
-            }
-            Err(Error::Unsupported(why)) => {
-                out.status = TripStatus::Unsupported(why);
-                break;
-            }
-        };
-
-        let mut route_pts = o.route;
-        let mut arrival = o.arrival_ms;
-        let mut gate_failure = None;
-        if let (Finish::Reached, Some(g)) = (&o.finish, gate) {
-            let pts: Vec<(LatLon, i64)> = route_pts.iter().map(|p| (p.at, p.time_ms)).collect();
-            let c = g.first_crossing(&pts);
-            match c {
-                Crossing::Right { .. } => arrival = apply_crossing(&mut route_pts, &c),
-                Crossing::WrongWay { .. } => {
-                    arrival = None;
-                    gate_failure = Some(GateFailure::WrongWay);
+                    partial,
+                    ..
+                }) => {
+                    out.status = TripStatus::TooBig {
+                        leg: k,
+                        needed_bytes,
+                        limit_bytes,
+                    };
+                    out.partial_isochrones = thin_all(&partial.isochrones);
+                    fatal = true;
+                    break;
                 }
-                Crossing::None => {
-                    arrival = None;
-                    gate_failure = Some(GateFailure::NotCrossed);
+                Err(Error::Unsupported(why)) => {
+                    out.status = TripStatus::Unsupported(why);
+                    fatal = true;
+                    break;
                 }
+            };
+            let mut stage_route = o.route;
+            let mut stage_arrival = o.arrival_ms;
+            if let (Finish::Reached, Some(g)) = (&o.finish, s_gate) {
+                let pts: Vec<(LatLon, i64)> =
+                    stage_route.iter().map(|p| (p.at, p.time_ms)).collect();
+                let c = g.first_crossing(&pts);
+                match c {
+                    Crossing::Right { .. } => stage_arrival = apply_crossing(&mut stage_route, &c),
+                    Crossing::WrongWay { .. } => {
+                        stage_arrival = None;
+                        gate_failure = Some(GateFailure::WrongWay);
+                    }
+                    Crossing::None => {
+                        stage_arrival = None;
+                        gate_failure = Some(GateFailure::NotCrossed);
+                    }
+                }
+            }
+            if si > 0 {
+                round_from = route_pts.len().saturating_sub(1);
+            }
+            let skip = usize::from(si > 0);
+            route_pts.extend(stage_route.into_iter().skip(skip));
+            iso.extend(thin_all(&o.isochrones));
+            warnings.extend(o.warnings);
+            counts.add(&o.counts);
+            work.isochrones += o.work.isochrones;
+            work.candidates += o.work.candidates;
+            work.points_merged += o.work.points_merged;
+            work.peak_bytes = work.peak_bytes.max(o.work.peak_bytes);
+            finish = o.finish;
+            arrival = stage_arrival;
+            match (arrival, gate_failure) {
+                (Some(t), None) if si + 1 < stages.len() => {
+                    s_pos = route_pts.last().map_or(*s_target, |p| p.at);
+                    s_t = t;
+                }
+                _ => break,
+            }
+        }
+        if fatal {
+            break;
+        }
+        // a U-turn must have gone round the mark the chosen way
+        if let (Some(Waypoint::Round { mark, side, .. }), true, None, Some(_)) =
+            (wp, pre.is_some(), gate_failure, arrival)
+        {
+            let pts: Vec<LatLon> = route_pts.iter().skip(round_from).map(|p| p.at).collect();
+            let swept = sweep_deg(&pts, *mark);
+            let right = match side {
+                Side::Port => swept > 0.0,
+                Side::Starboard => swept < 0.0,
+            };
+            if !right {
+                arrival = None;
+                gate_failure = Some(GateFailure::WrongWay);
             }
         }
         // a leg after a gate must not come back across it
         if k > 0
+            && gate_failure.is_none()
             && let Some(prev_gate) = &out.gates[k - 1]
         {
             let pts: Vec<(LatLon, i64)> = route_pts.iter().map(|p| (p.at, p.time_ms)).collect();
             if prev_gate.wrong_way_count(&pts) > 0 {
-                out.warnings.push(TripWarning::GateCrossedBack {
-                    name: name_of(k - 1),
-                });
+                arrival = None;
+                gate_failure = Some(GateFailure::CrossedBack);
             }
         }
 
         let (distance_nm, max_tws_kn, max_hs_m) = route_figures(&route_pts);
-        let iso = thin_all(&o.isochrones);
         held_bytes = held_bytes
             .saturating_add(iso.iter().map(isochrone_bytes).sum::<u64>())
             .saturating_add(route_pts.len() as u64 * ROUTE_POINT_BYTES);
-        let finish = o.finish.clone();
         out.legs.push(LegResult {
             index: k,
             to_waypoint: (k < n_way).then_some(k),
@@ -431,9 +551,9 @@ pub fn plan(
             finish: finish.clone(),
             route: route_pts,
             isochrones: iso,
-            warnings: o.warnings,
-            counts: o.counts,
-            work: o.work,
+            warnings,
+            counts,
+            work,
             distance_nm,
             max_tws_kn,
             max_hs_m,
@@ -540,6 +660,40 @@ pub fn plan(
             forecast_ends_ms: ends,
         });
     }
-    out.draft = build_draft(trip, &out.legs, &out.points, n_legs);
+    // the draft may stray from the route by at most min(0.1 nm, half the
+    // least clearance asked for), and no chord of it may touch land or a
+    // circle
+    let least_clearance_nm = trip
+        .waypoints
+        .iter()
+        .filter_map(|w| match w {
+            Waypoint::Round { clearance_nm, .. } | Waypoint::Between { clearance_nm, .. } => {
+                Some(*clearance_nm)
+            }
+            _ => None,
+        })
+        .chain(
+            (settings.config.hazard.clearance_m > 0.0)
+                .then_some(settings.config.hazard.clearance_m / 1852.0),
+        )
+        .fold(f64::INFINITY, f64::min);
+    let tolerance_nm = (least_clearance_nm / 2.0).min(DRAFT_TOLERANCE_NM);
+    let checked = WithCircles {
+        inner: hazards,
+        circles: all_circles,
+    };
+    let options = CheckOptions {
+        min_depth_m: settings.config.hazard.min_depth_m,
+        clearance_m: settings.config.hazard.clearance_m,
+    };
+    out.draft = build_draft(
+        trip,
+        &out.legs,
+        &out.points,
+        n_legs,
+        &checked,
+        &options,
+        tolerance_nm,
+    );
     out
 }
