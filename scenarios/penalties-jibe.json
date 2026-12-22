@@ -1,0 +1,26 @@
+{
+ "name": "chaotic wind, 70 nm east: 45 s lost in every jibe; efficiencies below 1",
+ "start": {
+  "lat": 50.0,
+  "lon": -5.0
+ },
+ "end": {
+  "lat": 50.188673592,
+  "lon": -3.206551118
+ },
+ "departure_ms": 1798761600000,
+ "polar": "../testdata/polars/cruiser-35ft.pol",
+ "wind": "../testdata/wgrid/chaos.wgrid",
+ "settings": {
+  "delta_time_s": 3600,
+  "integrator": "newton",
+  "max_search_angle_deg": 120,
+  "by_deg": 5,
+  "tacking_time_s": 60,
+  "jibing_time_s": 45,
+  "upwind_efficiency": 0.95,
+  "downwind_efficiency": 0.9,
+  "night_efficiency": 0.9
+ },
+ "max_steps": 300
+}

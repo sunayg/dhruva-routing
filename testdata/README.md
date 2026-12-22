@@ -15,3 +15,6 @@ Each fixture, where it came from, and its licence.
 | polars/two-sail.xml, two-sail-*.contours | Written for this repo (a boat with the light racer for angles under 100° and the cruiser over 100°, both contour attributes on both polars; for the sail-plan-change golden case) | GPL-3.0-or-later |
 | a7/*.wgrid, a7/*.json | Written by `reference/make-a7-cases.py` (weather grids and the nine whole-run scenarios of Task A7) | GPL-3.0-or-later |
 | a7/*.ref.json.gz | The classic runner's answer for each scenario (`reference/run-a7-golden.sh`; output of weather_routing_pi v1.15.45.7, GPL-3.0-or-later, `gzip -9n`) | GPL-3.0-or-later |
+| polars/flat-7kn.pol | Written for this repo (7 kn at every angle 0–180 by 10 and every wind speed; the `power-7kn` golden scenario) | GPL-3.0-or-later |
+| wgrid/*.wgrid | Written by `tools/make-wgrid` (`cargo run -p make-wgrid -- testdata/wgrid`): uniform 6 m/s wind from the 8 compass points, veering, speed gradient, light-wind hole, steady 300° wind with a cross-current grid, chaotic wind and a northward-strengthening wind, for the golden scenarios in `scenarios/` | GPL-3.0-or-later |
+| ../golden/*.json.gz | The classic runner's answer for each scenario (`reference/run-golden.sh`; output of weather_routing_pi v1.15.45.7, GPL-3.0-or-later, `gzip -9n`; each file names the upstream commit, compiler and flags) | GPL-3.0-or-later |

@@ -1,0 +1,20 @@
+{
+ "name": "wind grows to the north; a 17 kn limit binds in the north only",
+ "start": {
+  "lat": 50.0,
+  "lon": -5.0
+ },
+ "end": {
+  "lat": 50.413709925,
+  "lon": -3.578644499
+ },
+ "departure_ms": 1798761600000,
+ "polar": "../testdata/polars/cruiser-35ft.pol",
+ "wind": "../testdata/wgrid/northly-gale.wgrid",
+ "settings": {
+  "delta_time_s": 3600,
+  "integrator": "newton",
+  "max_true_wind_kn": 17
+ },
+ "max_steps": 300
+}

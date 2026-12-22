@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/polar", "crates/isochrone", "crates/trip", "crates/golden"]
+members = ["crates/polar", "crates/isochrone", "crates/trip", "crates/golden", "tools/make-wgrid"]
 
 [workspace.package]
 edition = "2024"

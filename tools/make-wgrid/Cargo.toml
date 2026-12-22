@@ -1,0 +1,10 @@
+[package]
+name = "make-wgrid"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+isochrone = { path = "../../crates/isochrone" }
+libm = "0.2"

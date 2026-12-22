@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Regenerates golden/*.json[.gz]: the classic weather_routing_pi router
+# (reference/runner.cpp, upstream tag v1.15.45.7) run on every scenario in
+# scenarios/. Manual only. Needs nothing from outside this repo but the
+# upstream clone that reference/fetch-upstream.sh pins by commit.
+#
+# The image is pinned to the system the committed files were made on
+# (Ubuntu 26.04: GCC 15.2, wxBase 3.2.9). The compiler and flags are written
+# into every golden file ("provenance"). A different compiler can move the
+# last bits of a result; the tight bounds in crates/golden then say so.
+#
+# The package that provides wx-config and the wx 3.2 headers is
+# libwxgtk3.2-dev (it pulls in libwxbase3.2); the runner links wxBase only.
+name: Regenerate golden
+on:
+  workflow_dispatch:
+    inputs:
+      open_pr:
+        description: Open a pull request with the new golden files
+        type: boolean
+        default: true
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  regenerate:
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    timeout-minutes: 60
+    env:
+      DHRUVA_SCRATCH: /tmp/dhruva-scratch
+      CARGO_HOME: /tmp/cargo
+      RUSTUP_HOME: /tmp/rustup
+    steps:
+      - name: Install the build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential cmake python3 gzip \
+            libwxgtk3.2-dev wx3.2-headers zlib1g-dev libbz2-dev
+      - uses: actions/checkout@v4
+      - name: Fetch the pinned upstream
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          reference/fetch-upstream.sh
+      - name: Build the reference runner
+        run: |
+          cmake -S reference -B "$DHRUVA_SCRATCH/build"
+          cmake --build "$DHRUVA_SCRATCH/build" --target runner -j"$(nproc)"
+      - name: Run every scenario
+        env:
+          DHRUVA_RUNNER: /tmp/dhruva-scratch/build/runner
+        run: reference/run-golden.sh
+      - name: Install Rust
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "/tmp/cargo/bin" >> "$GITHUB_PATH"
+      - name: Compare the port with the new files
+        id: compare
+        continue-on-error: true
+        env:
+          DHRUVA_RUNNER: /tmp/dhruva-scratch/build/runner
+        run: cargo test -p golden
+      - uses: actions/upload-artifact@v4
+        with:
+          name: golden
+          path: golden/
+      - name: Open a pull request
+        if: ${{ inputs.open_pr }}
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: regenerate-golden
+          commit-message: "Golden: regenerate reference outputs"
+          title: "Golden: regenerate reference outputs"
+          body: |
+            Made by the `Regenerate golden` workflow from `scenarios/` with the
+            classic runner (see `provenance` in each file).
+
+            Comparison with the Rust port (`cargo test -p golden`): `${{ steps.compare.outcome }}`.
+            If it failed, read the job log before merging: a change here is a
+            change in what the port is held to.
+          add-paths: golden/

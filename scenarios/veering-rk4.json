@@ -1,0 +1,20 @@
+{
+ "name": "a wind that veers in place and time, 80 nm north-east, Runge-Kutta",
+ "start": {
+  "lat": 50.0,
+  "lon": -5.0
+ },
+ "end": {
+  "lat": 51.012871046,
+  "lon": -3.638668527
+ },
+ "departure_ms": 1798761600000,
+ "polar": "../testdata/polars/cruiser-35ft.pol",
+ "wind": "../testdata/wgrid/veering.wgrid",
+ "settings": {
+  "delta_time_s": 3600,
+  "integrator": "runge_kutta",
+  "by_deg": 5
+ },
+ "max_steps": 300
+}
