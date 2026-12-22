@@ -35,6 +35,26 @@ const MIN_STEP_S: f64 = 10.0;
 /// A speed to assume when a boat has no number to give, knots.
 const UNKNOWN_SPEED_KN: f64 = 30.0;
 
+/// The part of the boat's fastest speed that a whole passage is taken to
+/// average, for [`passage_floor_s`].
+const AVERAGE_OF_BOUND: f64 = 0.6;
+
+/// The shortest step a passage of `total_nm` may be held to, whatever the
+/// setting says: the passage's estimated time (at 0.6 of the fastest speed
+/// `v_kn`) over `isochrones`, whole seconds. A step this short makes more
+/// isochrones than that, each one denser, so the work grows with the cube
+/// of the count (design §7.2, `docs/perf-notes.md`); 0 if there is no
+/// estimate or no limit.
+pub(crate) fn passage_floor_s(total_nm: f64, v_kn: f64, isochrones: f64) -> f64 {
+    if !(total_nm.is_finite() && total_nm > 0.0 && v_kn.is_finite() && v_kn > 0.0) {
+        return 0.0;
+    }
+    if !(isochrones.is_finite() && isochrones >= 1.0) {
+        return 0.0;
+    }
+    floor(total_nm / (AVERAGE_OF_BOUND * v_kn) * 3600.0 / isochrones)
+}
+
 /// The settings and the distance grid of a run on `Step::FollowWater`.
 pub(crate) struct FollowWater {
     pub min_s: f64,
@@ -94,10 +114,19 @@ impl FollowWater {
         floor(dt.max(MIN_STEP_S))
     }
 
-    /// Is a place near enough to a hazard for the finer fan: less than two
-    /// longest steps' sailing at `v_kn`?
-    pub fn is_near(&self, at: LatLon, v_kn: f64) -> bool {
-        self.active && self.distance_nm(at) < 2.0 * self.max_s / 3600.0 * v_kn
+    /// Is a place near enough to a hazard for the finer fan: less than
+    /// `near_steps` of the step being sailed, at `v_kn`? Never wider than
+    /// two longest steps' sailing (the design's outer limit, which a
+    /// `near_steps` of infinity gives).
+    pub fn is_near(&self, at: LatLon, v_kn: f64, step_s: f64, near_steps: f64) -> bool {
+        let reach_s = (near_steps * step_s).min(2.0 * self.max_s);
+        // a step or a count that is not a number: the widest, never none
+        let reach_s = if reach_s.is_nan() {
+            2.0 * self.max_s
+        } else {
+            reach_s
+        };
+        self.active && self.distance_nm(at) < reach_s / 3600.0 * v_kn
     }
 }
 
@@ -412,6 +441,77 @@ mod tests {
         assert!(west.is_finite() && west <= 0.1 * 60.0 * 0.65, "{west}");
         // the middle is farther than the near ones
         assert!(fw.distance_nm(ll(50.25, -4.75)) > near);
+    }
+
+    #[test]
+    fn the_finer_fan_reaches_a_few_steps_not_two_longest_steps() {
+        // land in the west column only: a place `x` degrees east of it is
+        // about x · 38 nm from it at 50°N
+        let mut m = Mask::new(50.0, -5.0, 0.05, 120, 60).unwrap();
+        for r in 0..60 {
+            for c in 0..120 {
+                m.set(
+                    c,
+                    r,
+                    if c == 0 {
+                        crate::hazards::Cell::Land
+                    } else {
+                        crate::hazards::Cell::Open
+                    },
+                );
+            }
+        }
+        let fw = FollowWater {
+            min_s: 300.0,
+            max_s: 10_800.0,
+            active: true,
+            grid: Some(DistanceGrid::from_mask(&m)),
+        };
+        let at = ll(50.25, -4.5);
+        let d = fw.distance_nm(at);
+        assert!(d > 10.0 && d < 30.0, "{d} nm");
+        let v = 10.0;
+        // 5 min steps, 4 of them at 10 kn is 3.3 nm: not near
+        assert!(!fw.is_near(at, v, 300.0, 4.0));
+        // an hour's step: 40 nm: near
+        assert!(fw.is_near(at, v, 3600.0, 4.0));
+        // never wider than two longest steps (60 nm at 10 kn): infinity
+        // gives exactly that, as does a step that is not a number
+        assert!(fw.is_near(at, v, 300.0, f64::INFINITY));
+        assert!(fw.is_near(at, v, f64::NAN, 4.0));
+        // and a huge step is held to it
+        assert!(!fw.is_near(ll(51.5, -2.0), v, 1e9, 4.0));
+        // no active hazards: never near
+        let off = FollowWater {
+            active: false,
+            ..fw
+        };
+        assert!(!off.is_near(at, v, 3600.0, f64::INFINITY));
+    }
+
+    #[test]
+    fn the_shortest_step_floor_follows_the_passage_not_the_setting() {
+        // 40 nm at 7.3 kn: 9 h at 0.6 of the bound, over 200: 4.5 min,
+        // under the 5 min setting
+        let f = passage_floor_s(40.0, 7.3, 200.0);
+        assert!((f - 164.0).abs() < 60.0 || f < 300.0, "{f}");
+        // 300 nm: 68 h, over 200: 20 min
+        let f = passage_floor_s(300.0, 7.3, 200.0);
+        assert!((f - 1232.0).abs() < 2.0, "{f}");
+        assert_eq!(f, floor(f), "whole seconds");
+        // no estimate, no limit, nothing to go by: no floor
+        for (n, v, c) in [
+            (0.0, 7.3, 200.0),
+            (f64::NAN, 7.3, 200.0),
+            (300.0, 0.0, 200.0),
+            (300.0, f64::NAN, 200.0),
+            (300.0, f64::INFINITY, 200.0),
+            (300.0, 7.3, f64::INFINITY),
+            (300.0, 7.3, f64::NAN),
+            (300.0, 7.3, 0.0),
+        ] {
+            assert_eq!(passage_floor_s(n, v, c), 0.0, "{n} {v} {c}");
+        }
     }
 
     /// Counts what reaches it.

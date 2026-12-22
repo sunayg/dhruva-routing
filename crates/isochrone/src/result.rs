@@ -139,6 +139,10 @@ pub enum Warning {
     /// rings overlapping (`Reduced::truncated`). The front may be a little
     /// wrong at this step.
     MergeTruncated { step: u32 },
+    /// The shortest step was longer than the setting, so that a long
+    /// passage along a coast does not make too many isochrones
+    /// (`Request::step_floor_isochrones`). Seconds.
+    ShortestStepRaised { set_s: f64, used_s: f64 },
     /// An isochrone was thinned to the per-isochrone point cap.
     Thinned {
         step: u32,

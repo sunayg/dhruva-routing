@@ -647,7 +647,23 @@ impl<P: IsoPoint> Pool<P> {
 
     /// `IsoRoute::Count`: points in the ring (not its children).
     pub fn count(&self, route: RouteId) -> usize {
-        self.ring_points(route).len()
+        // as `ring_points(route).len()`, without making the list
+        let Some(s) = self.routes[route].skippoints else {
+            return 0;
+        };
+        let head = self.skips[s].point;
+        let mut p = head;
+        let mut n = 0;
+        for _ in 0..self.walk_cap() {
+            if self.pos[p].data.is_some() {
+                n += 1;
+            }
+            p = self.pos[p].next;
+            if p == head {
+                break;
+            }
+        }
+        n
     }
 
     /// `IsoRoute::UpdateStatistics`, children one level deep as upstream.
