@@ -60,6 +60,20 @@ impl IsoPoint for LatLon {
     }
 }
 
+/// What [`Pool::extract`] gives back.
+pub struct Extracted<P: IsoPoint> {
+    /// The fresh pool.
+    pub pool: Pool<P>,
+    /// The rings kept, in the order of the roots, as ids in `pool`.
+    pub routes: Vec<RouteId>,
+    /// Old point id to new point id, for every point that was kept.
+    pub pos_map: std::collections::HashMap<PosId, PosId>,
+    /// Points left out because their payload was gone.
+    pub dead_skipped: usize,
+    /// Rings left out because nothing was left of them.
+    pub rings_dropped: usize,
+}
+
 /// A point of a ring (index into the pool).
 pub type PosId = usize;
 /// A skip list entry (index into the pool).
@@ -513,7 +527,15 @@ impl<P: IsoPoint> Pool<P> {
     }
 
     /// The points of a ring in order, from the head of its skip list.
+    /// Points whose payload is gone (deleted) are left out.
     pub fn ring_points(&self, route: RouteId) -> Vec<PosId> {
+        let mut v = self.ring_points_all(route);
+        v.retain(|&p| self.pos[p].data.is_some());
+        v
+    }
+
+    /// Every node on the ring's `next` chain, dead ones too.
+    fn ring_points_all(&self, route: RouteId) -> Vec<PosId> {
         let mut out = Vec::new();
         let Some(s) = self.routes[route].skippoints else {
             return out;
@@ -952,67 +974,190 @@ impl<P: IsoPoint> Pool<P> {
     /// Move the rings you keep (with their children) into a fresh pool,
     /// in the same order, without the empty slots left by deletions.
     /// Payloads are cloned as they are (no `mark_copied`).
-    pub fn extract(&self, roots: &[RouteId]) -> (Pool<P>, Vec<RouteId>) {
-        let mut out = Pool::new();
-        let mut ids = Vec::new();
+    ///
+    /// `pos_map` says where every kept point went (old id to new id), so
+    /// a caller that holds point ids (parent links) can remap them. A
+    /// point whose payload is gone is skipped and counted, never the whole
+    /// ring.
+    pub fn extract(&self, roots: &[RouteId]) -> Extracted<P> {
+        let mut ex = Extracted {
+            pool: Pool::new(),
+            routes: Vec::new(),
+            pos_map: std::collections::HashMap::new(),
+            dead_skipped: 0,
+            rings_dropped: 0,
+        };
         for &r in roots {
-            if let Some(n) = self.extract_one(&mut out, r, None) {
-                ids.push(n);
+            if let Some(n) = self.extract_one(&mut ex, r, None) {
+                ex.routes.push(n);
             }
         }
-        (out, ids)
+        ex
     }
 
     fn extract_one(
         &self,
-        out: &mut Pool<P>,
+        ex: &mut Extracted<P>,
         r: RouteId,
         parent: Option<RouteId>,
     ) -> Option<RouteId> {
-        let pts = self.ring_points(r);
+        let all = self.ring_points_all(r);
+        if all.is_empty() {
+            return None;
+        }
+        let pts: Vec<PosId> = all
+            .iter()
+            .copied()
+            .filter(|&p| self.pos[p].data.is_some())
+            .collect();
+        let dead = all.len() - pts.len();
+        ex.dead_skipped += dead;
         if pts.is_empty() {
+            ex.rings_dropped += self.tree_rings(r);
             return None;
         }
         let sk = self.routes[r].skippoints?;
+        let out = &mut ex.pool;
         let first = out.pos.len();
         let n = pts.len();
         let mut map = std::collections::HashMap::new();
         for (i, &p) in pts.iter().enumerate() {
-            let data = self.pos[p].data.clone()?;
+            let Some(data) = self.pos[p].data.clone() else {
+                continue; // filtered above
+            };
             let id = out.alloc_pos(self.pos[p].lat, self.pos[p].lon, data);
             out.pos[id].prev = first + (i + n - 1) % n;
             out.pos[id].next = first + (i + 1) % n;
             map.insert(p, id);
         }
-        // the skip list, entry for entry
-        let mut first_s: Option<SkipId> = None;
-        let mut last_s: Option<SkipId> = None;
-        let mut s = sk;
-        for _ in 0..self.skips.len() + 2 {
-            let pid = *map.get(&self.skips[s].point)?;
-            let ns = out.alloc_skip(pid, self.skips[s].quadrant);
-            if let Some(l) = last_s {
-                out.skips[l].next = ns;
-                out.skips[ns].prev = l;
-            } else {
-                first_s = Some(ns);
+        // The skip list, entry for entry; if a dead point took part in it,
+        // build a new one on the points that are left.
+        let mut copied: Option<(SkipId, SkipId)> = None;
+        if dead == 0 {
+            let mut first_s: Option<SkipId> = None;
+            let mut last_s: Option<SkipId> = None;
+            let mut s = sk;
+            let mut whole = true;
+            for _ in 0..self.skips.len() + 2 {
+                let Some(&pid) = map.get(&self.skips[s].point) else {
+                    whole = false;
+                    break;
+                };
+                let ns = out.alloc_skip(pid, self.skips[s].quadrant);
+                if let Some(l) = last_s {
+                    out.skips[l].next = ns;
+                    out.skips[ns].prev = l;
+                } else {
+                    first_s = Some(ns);
+                }
+                last_s = Some(ns);
+                s = self.skips[s].next;
+                if s == sk {
+                    break;
+                }
             }
-            last_s = Some(ns);
-            s = self.skips[s].next;
-            if s == sk {
-                break;
+            if whole {
+                if let (Some(fs), Some(ls)) = (first_s, last_s) {
+                    out.skips[fs].prev = ls;
+                    out.skips[ls].next = fs;
+                    copied = Some((fs, ls));
+                }
             }
         }
-        let (fs, ls) = (first_s?, last_s?);
-        out.skips[fs].prev = ls;
-        out.skips[ls].next = fs;
+        let fs = match copied {
+            Some((fs, _)) => fs,
+            None => out.build_skip_list(first),
+        };
         let id = out.alloc_route(Some(fs), self.routes[r].direction);
         out.routes[id].parent = parent;
+        ex.pos_map.extend(map);
         for &c in &self.routes[r].children {
-            if let Some(cid) = self.extract_one(out, c, Some(id)) {
-                out.routes[id].children.push_back(cid);
+            if let Some(cid) = self.extract_one(ex, c, Some(id)) {
+                ex.pool.routes[id].children.push_back(cid);
             }
         }
         Some(id)
+    }
+
+    /// A ring and all rings below it.
+    fn tree_rings(&self, route: RouteId) -> usize {
+        let mut total = 0;
+        let mut stack = vec![route];
+        while let Some(r) = stack.pop() {
+            total += 1;
+            if total > self.routes.len() + 2 {
+                break;
+            }
+            stack.extend(self.routes[r].children.iter().copied());
+        }
+        total
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pool_with_ring() -> (Pool<LatLon>, RouteId) {
+        let mut pool: Pool<LatLon> = Pool::new();
+        let pts = [(0.0, 0.0), (0.0, 4.0), (4.0, 4.0), (4.0, 0.0), (2.0, 0.0)];
+        let v: Vec<LatLon> = pts
+            .iter()
+            .map(|&(x, y)| LatLon {
+                lat_deg: y,
+                lon_deg: x,
+            })
+            .collect();
+        let r = pool.add_ring(v, 1).unwrap();
+        (pool, r)
+    }
+
+    #[test]
+    fn ring_points_skips_dead_nodes() {
+        let (mut pool, r) = pool_with_ring();
+        let pts = pool.ring_points(r);
+        assert_eq!(pts.len(), 5);
+        pool.pos[pts[2]].data = None;
+        let after = pool.ring_points(r);
+        assert_eq!(after.len(), 4);
+        assert!(after.iter().all(|&p| pool.payload(p).is_some()));
+        assert_eq!(pool.count(r), 4);
+    }
+
+    #[test]
+    fn extract_skips_dead_payloads_and_counts_them() {
+        let (mut pool, r) = pool_with_ring();
+        let pts = pool.ring_points(r);
+        pool.pos[pts[1]].data = None;
+        let ex = pool.extract(&[r]);
+        assert_eq!(ex.routes.len(), 1, "the ring must not vanish");
+        assert_eq!(ex.dead_skipped, 1);
+        assert_eq!(ex.rings_dropped, 0);
+        assert_eq!(ex.pool.count(ex.routes[0]), 4);
+        assert!(ex.pool.skip_count(ex.routes[0]) >= 1);
+        assert!(!ex.pos_map.contains_key(&pts[1]));
+    }
+
+    #[test]
+    fn extract_drops_a_ring_with_nothing_left_and_says_so() {
+        let (mut pool, r) = pool_with_ring();
+        for p in pool.ring_points(r) {
+            pool.pos[p].data = None;
+        }
+        let ex = pool.extract(&[r]);
+        assert!(ex.routes.is_empty());
+        assert_eq!(ex.rings_dropped, 1);
+    }
+
+    #[test]
+    fn extract_maps_old_ids_to_new_ids() {
+        let (pool, r) = pool_with_ring();
+        let ex = pool.extract(&[r]);
+        let old = pool.ring_points(r);
+        let new = ex.pool.ring_points(ex.routes[0]);
+        assert_eq!(old.len(), ex.pos_map.len());
+        for (o, n) in old.iter().zip(&new) {
+            assert_eq!(ex.pos_map[o], *n);
+        }
     }
 }

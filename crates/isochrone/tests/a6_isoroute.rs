@@ -757,7 +757,8 @@ fn extract_moves_rings_into_a_fresh_pool() {
     let rl = island_circles(&mut pool);
     let red = pool.reduce_list(rl, true, &mut || false).unwrap();
     assert!(pool.live_points() < pool.count_slots());
-    let (fresh, ids) = pool.extract(&red.routes.iter().copied().collect::<Vec<_>>());
+    let ex = pool.extract(&red.routes.iter().copied().collect::<Vec<_>>());
+    let (fresh, ids) = (ex.pool, ex.routes);
     assert_eq!(ids.len(), 1);
     assert_eq!(fresh.ring_coords(ids[0]), pool.ring_coords(red.routes[0]));
     assert_eq!(fresh.skip_entries(ids[0]), pool.skip_entries(red.routes[0]));
