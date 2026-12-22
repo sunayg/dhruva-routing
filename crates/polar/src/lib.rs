@@ -27,6 +27,6 @@ mod util;
 
 pub use boat::Boat;
 pub use polar::{Polar, SpeedStatus};
-pub use power::{PowerProfile, angle_off_bow_deg};
+pub use power::{PowerProfile, WaveClass, angle_off_bow_deg, wave_class};
 pub use region::Region;
 pub use table::{MAX_INPUT_BYTES, ParseError, Table, TableKind};

@@ -48,6 +48,40 @@ pub fn angle_off_bow_deg(heading_deg: f64, from_deg: f64) -> f64 {
     d
 }
 
+/// How the waves meet the boat, by the angle between the heading and the
+/// direction they come from (the classes the profile's limits use).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaveClass {
+    /// Within 45° of the bow (45° included). Also used when the height is
+    /// known and the direction is not.
+    Head,
+    /// From 45° (not included) to 135° (included) off the bow.
+    Beam,
+    /// More than 135° off the bow.
+    Following,
+}
+
+/// The class of waves coming from `from_deg` (true) for a boat heading
+/// `heading_deg` (true). A direction that is not a number counts as head
+/// seas, as [`PowerProfile::speed_kn`] does. `None` for a heading or a
+/// direction that is infinite.
+pub fn wave_class(heading_deg: f64, from_deg: f64) -> Option<WaveClass> {
+    if !heading_deg.is_finite() || from_deg.is_infinite() {
+        return None;
+    }
+    if from_deg.is_nan() {
+        return Some(WaveClass::Head);
+    }
+    let a = angle_off_bow_deg(heading_deg, from_deg);
+    Some(if a <= 45.0 {
+        WaveClass::Head
+    } else if a <= 135.0 {
+        WaveClass::Beam
+    } else {
+        WaveClass::Following
+    })
+}
+
 impl PowerProfile {
     /// True if the profile has a wave table, so the speed falls in waves.
     /// If false, [`PowerProfile::speed_kn`] gives the cruise speed in any

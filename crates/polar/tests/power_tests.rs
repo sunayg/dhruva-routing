@@ -170,3 +170,21 @@ fn power_profile_says_whether_it_uses_waves_and_wind() {
     p.wind_table = Some(Table::parse("w.txt", "Tws\\ANGLE;0;180\n0;1;1\n30;0.8;1.0\n").unwrap());
     assert!(p.uses_wind());
 }
+
+#[test]
+fn wave_class_follows_the_limit_bands() {
+    use polar::{WaveClass, wave_class};
+    assert_eq!(wave_class(0.0, 0.0), Some(WaveClass::Head));
+    assert_eq!(wave_class(0.0, 45.0), Some(WaveClass::Head));
+    assert_eq!(wave_class(0.0, 315.0), Some(WaveClass::Head));
+    assert_eq!(wave_class(0.0, 45.5), Some(WaveClass::Beam));
+    assert_eq!(wave_class(0.0, 135.0), Some(WaveClass::Beam));
+    assert_eq!(wave_class(0.0, 135.5), Some(WaveClass::Following));
+    assert_eq!(wave_class(0.0, 180.0), Some(WaveClass::Following));
+    // heading and direction turn together
+    assert_eq!(wave_class(350.0, 20.0), Some(WaveClass::Head));
+    // a height with no direction counts as head seas, as the limits do
+    assert_eq!(wave_class(90.0, f64::NAN), Some(WaveClass::Head));
+    assert_eq!(wave_class(90.0, f64::INFINITY), None);
+    assert_eq!(wave_class(f64::NAN, 10.0), None);
+}

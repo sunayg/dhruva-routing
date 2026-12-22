@@ -11,11 +11,12 @@ use crate::{
     Draft, GateFailure, Leave, LegResult, PointKind, Settings, Side, Trip, TripControl,
     TripOutcome, TripPoint, TripStatus, TripWarning, Waypoint,
 };
+use isochrone::config::BoatModel;
 use isochrone::geo::{LatLon, gc_distance_nm};
 use isochrone::hazards::{CheckOptions, Hazards};
 use isochrone::propagate::Counts;
-use isochrone::result::{Control, Error, Finish, Isochrone, Progress, RoutePoint, Work};
-use isochrone::run::{Request, route};
+use isochrone::result::{Control, Error, Finish, Isochrone, Progress, RoutePoint, Warning, Work};
+use isochrone::run::{Request, fuel_warning, route};
 use isochrone::weather::{Coverage, Weather};
 
 /// The most waypoints a trip may have (a bound on the loops).
@@ -147,16 +148,25 @@ fn apply_crossing(route: &mut Vec<RoutePoint>, c: &Crossing) -> Option<i64> {
         route.truncate(segment + 2);
         return route.last().map(|p| p.time_ms);
     }
-    let next_fuel = route.get(segment + 1).and_then(|p| p.fuel_used_l);
     route.truncate(segment + 1);
     let prev = route.last_mut()?;
-    let mut fuel = None;
+    // the leg is cut at the crossing: its time and fuel are the part sailed
     if let Some(leg) = prev.leg.as_mut() {
-        leg.dt_s = (time_ms - prev.time_ms) as f64 / 1000.0;
+        let old_dt = leg.dt_s;
+        let new_dt = (time_ms - prev.time_ms) as f64 / 1000.0;
+        leg.dt_s = new_dt;
+        if let Some(f) = leg.fuel_l.as_mut() {
+            *f = if old_dt > 0.0 {
+                *f * new_dt / old_dt
+            } else {
+                0.0
+            };
+        }
     }
-    if let (Some(f0), Some(f1)) = (prev.fuel_used_l, next_fuel) {
-        fuel = Some(f0 + frac * (f1 - f0));
-    }
+    let fuel = match (prev.fuel_used_l, prev.leg.as_ref().and_then(|l| l.fuel_l)) {
+        (Some(f0), Some(f)) => Some(f0 + f),
+        _ => None,
+    };
     let depth = prev.depth + 1;
     route.push(RoutePoint {
         node: None,
@@ -200,6 +210,52 @@ fn thin_all(iso: &[Isochrone]) -> Vec<Isochrone> {
     iso.iter()
         .map(|i| thin_isochrone(i, MAX_ISOCHRONE_POINTS))
         .collect()
+}
+
+/// The fuel of a power boat's trip: the total over the legs routed, and
+/// the reserve warning counted over all of them (a stop does not refuel).
+fn add_fuel(out: &mut TripOutcome, boat: &BoatModel) {
+    let BoatModel::Power(profile) = boat else {
+        return;
+    };
+    // a burn that cannot be used gives no fuel figure (the legs' own
+    // warnings say so)
+    if !(profile.burn_l_h.is_finite() && profile.burn_l_h >= 0.0) {
+        return;
+    }
+    let total: f64 = out.legs.iter().filter_map(|l| l.fuel_l).sum();
+    out.fuel_total_l = Some(total);
+    let mut before = 0.0;
+    for l in &out.legs {
+        let leg_fuel = l.fuel_l.unwrap_or(0.0);
+        // the leg's route with the fuel of the legs before it added
+        let shifted: Vec<RoutePoint> = l
+            .route
+            .iter()
+            .cloned()
+            .map(|mut p| {
+                p.fuel_used_l = p.fuel_used_l.map(|f| f + before);
+                p
+            })
+            .collect();
+        if let Some(Warning::FuelBelowReserve {
+            usable_l,
+            at,
+            time_ms,
+            ..
+        }) = fuel_warning(profile, &shifted)
+        {
+            out.warnings.push(TripWarning::FuelBelowReserve {
+                leg: l.index,
+                needed_l: total,
+                usable_l,
+                at,
+                time_ms,
+            });
+            break;
+        }
+        before += leg_fuel;
+    }
 }
 
 fn empty_draft() -> Draft {
@@ -252,6 +308,7 @@ pub fn plan(
         legs: Vec::new(),
         not_routed: Vec::new(),
         warnings: Vec::new(),
+        fuel_total_l: None,
         gates: vec![None; n_way],
         points: Vec::new(),
         draft: empty_draft(),
@@ -490,9 +547,24 @@ pub fn plan(
                 round_from = route_pts.len().saturating_sub(1);
             }
             let skip = usize::from(si > 0);
+            // each stage is a run of its own: its fuel count starts at 0
+            let fuel_before = route_pts.last().and_then(|p| p.fuel_used_l).unwrap_or(0.0);
+            if si > 0 {
+                for p in &mut stage_route {
+                    if let Some(f) = p.fuel_used_l.as_mut() {
+                        *f += fuel_before;
+                    }
+                }
+            }
             route_pts.extend(stage_route.into_iter().skip(skip));
             iso.extend(thin_all(&o.isochrones));
-            warnings.extend(o.warnings);
+            // a stage's reserve warning counts that stage alone; the trip
+            // counts every leg from the start (below)
+            warnings.extend(
+                o.warnings
+                    .into_iter()
+                    .filter(|w| !matches!(w, Warning::FuelBelowReserve { .. })),
+            );
             counts.add(&o.counts);
             work.isochrones += o.work.isochrones;
             work.candidates += o.work.candidates;
@@ -539,6 +611,10 @@ pub fn plan(
         }
 
         let (distance_nm, max_tws_kn, max_hs_m) = route_figures(&route_pts);
+        let leg_fuel_l = route_pts.last().and_then(|p| p.fuel_used_l);
+        if warnings.contains(&Warning::WavesMissing) {
+            out.warnings.push(TripWarning::NoWaveForecast { leg: k });
+        }
         held_bytes = held_bytes
             .saturating_add(iso.iter().map(isochrone_bytes).sum::<u64>())
             .saturating_add(route_pts.len() as u64 * ROUTE_POINT_BYTES);
@@ -557,6 +633,7 @@ pub fn plan(
             distance_nm,
             max_tws_kn,
             max_hs_m,
+            fuel_l: leg_fuel_l,
         });
 
         if let Some(why) = gate_failure {
@@ -651,6 +728,7 @@ pub fn plan(
         t_ms = depart;
     }
 
+    add_fuel(&mut out, &settings.config.boat);
     if let (Some(first), Some(ends)) = (first_past, forecast_ends_ms)
         && first < n_legs
     {
@@ -695,5 +773,15 @@ pub fn plan(
         &options,
         tolerance_nm,
     );
+    if let Some(total) = out.fuel_total_l {
+        let warned = out.warnings.iter().find_map(|w| match w {
+            TripWarning::FuelBelowReserve {
+                needed_l, usable_l, ..
+            } => Some((*needed_l, *usable_l)),
+            _ => None,
+        });
+        let entry = crate::thin::fuel_note_entry(total, warned);
+        out.draft.note = crate::thin::draft_note(trip, &out.points, Some(&entry));
+    }
     out
 }
