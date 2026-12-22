@@ -21,7 +21,7 @@ use crate::budget::{
     WALK_POINT_BYTES, growth_bytes,
 };
 use crate::config::{BoatModel, Config, Step};
-use crate::follow_water::{FollowWater, MAX_BATCH, Masked, speed_bound_kn};
+use crate::follow_water::{FollowWater, MAX_BATCH, Masked, passage_floor_s, speed_bound_kn};
 use crate::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use crate::hazards::{CheckOptions, Hazards, MaskRequest, Segment};
 use crate::mask::{DistanceGrid, MAX_MASK_CELLS, Mask};
@@ -38,6 +38,18 @@ use crate::result::{
 };
 use crate::ring::{IsoPoint, Pool, RouteId, RouteList};
 use crate::weather::{Coverage, Weather};
+
+/// The default for [`Request::fine_reach_steps`]: the fine fan is used
+/// where a hazard is within four steps' sailing. Measured on a coastal
+/// run (`docs/perf-notes.md`): about the same route as the fine fan
+/// everywhere, in less than half the time.
+pub const FINE_REACH_STEPS: f64 = 4.0;
+
+/// The default for [`Request::step_floor_isochrones`]. A 40 nm coastal trip
+/// stays at the 5 min shortest step; a 300 nm passage along a coast gets
+/// about 20 min instead of 241 isochrones at 10 min and the budget gone at
+/// 5 min (`docs/perf-notes.md`).
+pub const STEP_FLOOR_ISOCHRONES: f64 = 200.0;
 
 /// What to route.
 #[derive(Clone, Debug)]
@@ -57,6 +69,17 @@ pub struct Request {
     /// The most isochrones to make, the start included. The classic code
     /// has no limit.
     pub max_steps: u32,
+    /// Where the step follows the water, the fan of headings is finer
+    /// within this many steps' sailing of a hazard (the step being sailed,
+    /// at the fastest the boat goes), never wider than two longest steps'
+    /// sailing. Not classic. `f64::INFINITY` is that outer limit.
+    pub fine_reach_steps: f64,
+    /// Where the step follows the water: about how many isochrones the
+    /// shortest step may make over the passage. A passage whose estimated
+    /// time over this is more than the shortest step gets that longer one
+    /// ([`Warning::ShortestStepRaised`]). Not classic.
+    /// `f64::INFINITY` keeps the setting whatever it costs.
+    pub step_floor_isochrones: f64,
 }
 
 impl Request {
@@ -71,6 +94,8 @@ impl Request {
             budget_bytes: 256 * 1024 * 1024,
             max_points: DEFAULT_MAX_POINTS,
             max_steps: 1000,
+            fine_reach_steps: FINE_REACH_STEPS,
+            step_floor_isochrones: STEP_FLOOR_ISOCHRONES,
         }
     }
 }
@@ -553,7 +578,7 @@ pub fn route(
             });
         }
     }
-    let water: Option<FollowWater> = match stepping {
+    let mut water: Option<FollowWater> = match stepping {
         Stepping::Water { min_s, max_s } => Some(FollowWater {
             min_s,
             max_s,
@@ -726,7 +751,22 @@ pub fn route(
             live.roots = vec![r];
             fronts.push(front_of(&live.pool, &live.roots, end_query));
             let mut iso = collect(&live.pool, &live.roots, time_ms, delta);
-            if let Some(w) = &water {
+            if let Some(w) = &mut water {
+                // a long passage along a coast must not make hundreds of
+                // short steps: raise the shortest one (never over the
+                // longest)
+                let v = speed_bound_kn(&cfg, weather, &iso, w.max_s);
+                let floor_s = passage_floor_s(total_nm, v, req.step_floor_isochrones);
+                if w.active && floor_s > w.min_s {
+                    let used_s = floor_s.min(w.max_s);
+                    if used_s > w.min_s {
+                        warnings.push(Warning::ShortestStepRaised {
+                            set_s: w.min_s,
+                            used_s,
+                        });
+                        w.min_s = used_s;
+                    }
+                }
                 delta = water_delta_s(w, &cfg, weather, &iso);
                 iso.delta_s = delta;
                 new_time_ms = new_time_ms.saturating_add((delta as i64).saturating_mul(1000));
@@ -835,9 +875,9 @@ pub fn route(
                         }
                     }
                     let point = nodes[id_us].position(&nodes);
-                    let fine = water
-                        .as_ref()
-                        .is_some_and(|w| w.is_near(point.at, step_v_kn));
+                    let fine = water.as_ref().is_some_and(|w| {
+                        w.is_near(point.at, step_v_kn, prev_delta_s, req.fine_reach_steps)
+                    });
                     let out = propagate_fan(
                         &point,
                         id_us,

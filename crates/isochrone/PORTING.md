@@ -677,9 +677,24 @@ changed: the A5, A6 and A7 goldens pass unchanged.
   `d = ∞` (no hazard in the mask, or `NoHazards`) gives `max_s`; hazards
   that are active with **no mask** give `d = 0`, so the shortest step and
   the finest fan.
-- **The finer fan**: a point with `d` under two longest steps' sailing
-  (`2 · max_s · v`) tries headings by at most 5° (`Config::fine_step_deg`),
-  for power boats too. `fan` in the memory count is the finer one.
+- **The finer fan**: a point with `d` under `Request::fine_reach_steps`
+  (default 4, `FINE_REACH_STEPS`) of the step being sailed, at `v`
+  (`fine_reach_steps · step · v`), and never over two longest steps'
+  sailing (`2 · max_s · v`, which `f64::INFINITY` gives), tries headings by
+  at most 5° (`Config::fine_step_deg`), for power boats too. `fan` in the
+  memory count is the finer one. (Dhruva's own; first version used the
+  two-longest-steps limit alone: on a 40 nm coastal run that made every
+  point "near", 2.2× the work for an arrival 0.01% earlier.)
+- **A longer shortest step for a long passage** (`passage_floor_s`): once the
+  first isochrone is made, the run estimates the passage's time
+  (`total_nm / (0.6 · v)`, `v` the fastest speed bound) and, if hazards are
+  active, holds the shortest step to at least that over
+  `Request::step_floor_isochrones` (default 200, `STEP_FLOOR_ISOCHRONES`),
+  never over the longest step. `Warning::ShortestStepRaised` says so. A step
+  that short makes more isochrones, each one denser, so the work grows
+  about with the cube of their number (300 nm along a coast: 5 min steps
+  ran out of the 256 MiB budget at isochrone 462 after 89 s). The 40 nm
+  coastal case (about 9 h) stays at 5 min.
 - **G17 (d), the safety depth**: `Hazards::safety_depth_m()` (default
   `None`). The depth a run asks for is the larger of that and
   `HazardSettings::min_depth_m` (an infinite, NaN or huge setting is held

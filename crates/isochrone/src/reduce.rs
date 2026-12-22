@@ -55,6 +55,10 @@ pub struct Thinned {
 impl<P: IsoPoint> Pool<P> {
     /// Points in a ring and all rings below it.
     pub(crate) fn tree_points(&self, route: RouteId) -> usize {
+        // most rings have no holes: no list to make
+        if self.routes[route].children.is_empty() {
+            return self.count(route);
+        }
         let mut total = 0;
         let mut stack = vec![route];
         let mut steps = 0;

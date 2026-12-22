@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Task A12 (design §7.2): the three timing cases, one at a time, on the
-//! host. `cargo run --release -p golden --example perf -- coastal|passage|ocean`
+//! host. `cargo run --release -p golden --example perf -- coastal|coast300|passage|ocean`
 //! prints the wall time and the Work counts. Only a guide: a budget tablet
 //! is about 6–12 times slower (see `docs/perf-notes.md`).
 
@@ -81,6 +81,51 @@ fn coastal_hazards() -> FakeHazards {
     .expect("geojson")
 }
 
+/// A long coast with three headlands, two islets and a shoal off it.
+fn long_coast_hazards() -> FakeHazards {
+    let poly = |props: &str, ring: String| {
+        format!(
+            r#"{{"type":"Feature","properties":{props},"geometry":{{"type":"Polygon","coordinates":[{ring}]}}}}"#
+        )
+    };
+    let land = r#"{"kind":"land"}"#;
+    let feats = [
+        poly(land, rect(45.0, -4.80, 52.0, -3.00)),   // the coast
+        poly(land, rect(47.00, -5.40, 47.30, -4.80)), // headlands
+        poly(land, rect(48.60, -5.60, 48.80, -4.80)),
+        poly(land, rect(50.20, -5.50, 50.50, -4.80)),
+        poly(land, rect(46.20, -5.70, 46.30, -5.50)), // islets
+        poly(land, rect(49.40, -5.90, 49.50, -5.70)),
+        poly(
+            r#"{"kind":"depth","drval1_m":3.0}"#,
+            rect(48.00, -6.20, 48.20, -5.90),
+        ),
+        poly(r#"{"kind":"coverage"}"#, rect(44.0, -12.0, 53.0, -2.0)),
+    ];
+    FakeHazards::from_geojson(&format!(
+        r#"{{"type":"FeatureCollection","features":[{}]}}"#,
+        feats.join(",")
+    ))
+    .expect("geojson")
+}
+
+/// The step and the points of the isochrones: median and most.
+fn iso_stats(isos: &[isochrone::result::Isochrone]) {
+    let mut pts: Vec<usize> = isos
+        .iter()
+        .map(|i| i.rings.iter().map(|r| r.points.len()).sum())
+        .collect();
+    pts.sort_unstable();
+    let mut steps: Vec<f64> = isos.iter().map(|i| i.delta_s).collect();
+    steps.sort_by(f64::total_cmp);
+    if let (Some(&p), Some(&q)) = (pts.get(pts.len() / 2), pts.last()) {
+        println!(
+            "points per isochrone: median {p}, most {q}; step median {:.0} s",
+            steps[steps.len() / 2]
+        );
+    }
+}
+
 fn main() {
     let case = std::env::args().nth(1).unwrap_or_default();
     let name = "cruiser-35ft.pol";
@@ -109,6 +154,18 @@ fn main() {
                     3.0,
                 )
             }
+            // 300 nm north along a coast with headlands, islets and a shoal
+            "coast300" => {
+                let s = ll(45.60, -5.95);
+                let e = ll(50.60, -5.95);
+                (
+                    s,
+                    e,
+                    wind([44.0, -12.0, 53.0, -2.0], 0.25, 96, 3),
+                    Box::new(long_coast_hazards()),
+                    3.0,
+                )
+            }
             // 300 nm in open water, three days
             "passage" => {
                 let s = ll(35.0, -40.0);
@@ -134,19 +191,54 @@ fn main() {
                 )
             }
             _ => {
-                eprintln!("usage: perf coastal|passage|ocean");
+                eprintln!("usage: perf coastal|coast300|passage|ocean [min_step_min]");
                 std::process::exit(2);
             }
         };
     cfg.step = Step::FollowWater {
-        min_s: 300.0,
+        min_s: 60.0
+            * std::env::args()
+                .nth(2)
+                .and_then(|a| a.parse::<f64>().ok())
+                .unwrap_or(5.0),
         max_s: max_h * 3600.0,
     };
     let dist = gc_inverse(start, end).1;
-    let req = Request::new(start, end, T0, cfg);
+    let mut req = Request::new(start, end, T0, cfg);
+    // `PERF_OLD=1`: the fine fan within two longest steps and no raised
+    // shortest step, as before the work in docs/perf-notes.md
+    if std::env::var("PERF_OLD").is_ok() {
+        req.fine_reach_steps = f64::INFINITY;
+        req.step_floor_isochrones = f64::INFINITY;
+    }
+    if let Some(n) = std::env::var("MAX_POINTS")
+        .ok()
+        .and_then(|x| x.parse().ok())
+    {
+        req.max_points = n;
+    }
     let t = Instant::now();
-    let out = route(&req, &w, hz.as_ref(), &mut NoControl).expect("a run");
+    let out = match route(&req, &w, hz.as_ref(), &mut NoControl) {
+        Ok(o) => o,
+        Err(isochrone::result::Error::TooBig {
+            step,
+            needed_bytes,
+            limit_bytes,
+            partial,
+        }) => {
+            iso_stats(&partial.isochrones);
+            println!(
+                "case {case}: out of memory budget at isochrone {step}: needs {} MiB, limit {} MiB, after {:.2} s",
+                needed_bytes >> 20,
+                limit_bytes >> 20,
+                t.elapsed().as_secs_f64()
+            );
+            return;
+        }
+        Err(e) => panic!("a run: {e:?}"),
+    };
     let secs = t.elapsed().as_secs_f64();
+    iso_stats(&out.isochrones);
     println!("case {case}: distance {dist:.0} nm, {:?}", out.finish);
     println!("wall {secs:.2} s");
     println!("work {:?}", out.work);
