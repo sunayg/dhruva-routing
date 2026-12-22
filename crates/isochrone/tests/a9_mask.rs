@@ -209,3 +209,102 @@ fn distance_is_a_lower_bound_and_zero_inside_a_hazard_cell() {
     let g2 = DistanceGrid::from_mask(&open_mask(10, 10));
     assert!(g2.distance_nm(ll(50.05, -4.95)).is_infinite());
 }
+
+// ------------------------------------------- the leg is a great circle ----
+//
+// The host's `check-segments` may follow the great circle or the straight
+// chord on the map (G17 does not say yet). A mask that clears a leg must be
+// right for either, so both must be open.
+
+mod against_the_fake {
+    use super::*;
+    use isochrone::fake_hazards::FakeHazards;
+    use isochrone::hazards::{CheckOptions, Hazards, MaskRequest, Segment, SegmentClass};
+
+    const OPTS: CheckOptions = CheckOptions {
+        min_depth_m: 0.0,
+        clearance_m: 0.0,
+    };
+
+    fn land_boxes(boxes: &[[f64; 4]]) -> FakeHazards {
+        let feats: Vec<String> = boxes
+            .iter()
+            .map(|b| {
+                format!(
+                    r#"{{"type":"Feature","properties":{{"kind":"land","source":"vector"}},"geometry":{{"type":"Polygon","coordinates":[[[{w},{s}],[{e},{s}],[{e},{n}],[{w},{n}],[{w},{s}]]]}}}}"#,
+                    s = b[0],
+                    w = b[1],
+                    n = b[2],
+                    e = b[3]
+                )
+            })
+            .collect();
+        FakeHazards::from_geojson(&format!(
+            r#"{{"type":"FeatureCollection","features":[{}]}}"#,
+            feats.join(",")
+        ))
+        .expect("geojson")
+    }
+
+    fn mask_of(hz: &FakeHazards, s: f64, w: f64, n: f64, e: f64, cell: f64) -> Mask {
+        hz.mask(&MaskRequest {
+            south_deg: s,
+            west_deg: w,
+            north_deg: n,
+            east_deg: e,
+            cell_deg: cell,
+            options: OPTS,
+        })
+        .expect("mask")
+    }
+
+    #[test]
+    fn land_under_the_chord_but_off_the_great_circle_is_not_cleared() {
+        // 70N, 10 degrees of longitude (205 nm): the great circle bows about
+        // 4 nm north of the chord, so a strip of land on the chord, a few
+        // cells wide, is clear of the great circle's cells
+        let hz = land_boxes(&[[69.995, 4.5, 70.005, 5.5]]);
+        let m = mask_of(&hz, 69.5, -1.0, 71.0, 11.0, 0.01);
+        let (a, b) = (ll(70.0, 0.0), ll(70.0, 10.0));
+        let fake = hz.check_segments(&[Segment { from: a, to: b }], &OPTS)[0];
+        assert_eq!(fake.class, SegmentClass::Land, "the chord crosses the land");
+        assert!(!m.segment_is_open(a, b), "the mask must not clear it");
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(200))]
+
+        /// Never "open" when the fake says the leg is not clear: long legs,
+        /// high latitudes, land in the way.
+        #[test]
+        fn open_never_overrules_the_fake(
+            lat in -70.0f64..70.0,
+            lon in -20.0f64..20.0,
+            len_nm in 20.0f64..200.0,
+            brg in 0.0f64..360.0,
+            seed in any::<u64>(),
+        ) {
+            let a = ll(lat, lon);
+            let b = isochrone::geo::gc_destination(a, brg, len_nm);
+            // blocks of land scattered along both the chord and the circle
+            let mut s = seed | 1;
+            let mut next = || { s ^= s << 13; s ^= s >> 7; s ^= s << 17; (s % 10_000) as f64 / 10_000.0 };
+            let mut boxes = Vec::new();
+            for _ in 0..6 {
+                let t = next();
+                let (clat, clon) = (a.lat_deg + t * (b.lat_deg - a.lat_deg) + (next() - 0.5) * 0.3,
+                                    a.lon_deg + t * (b.lon_deg - a.lon_deg) + (next() - 0.5) * 0.3);
+                let h = 0.01 + next() * 0.03;
+                boxes.push([clat - h, clon - h, clat + h, clon + h]);
+            }
+            let hz = land_boxes(&boxes);
+            let m = mask_of(&hz,
+                a.lat_deg.min(b.lat_deg) - 1.0, a.lon_deg.min(b.lon_deg) - 1.0,
+                a.lat_deg.max(b.lat_deg) + 1.0, a.lon_deg.max(b.lon_deg) + 1.0, 0.01);
+            let fake = hz.check_segments(&[Segment { from: a, to: b }], &OPTS)[0];
+            if fake.class != SegmentClass::Clear {
+                prop_assert!(!m.segment_is_open(a, b), "open, but the fake says {:?}", fake.class);
+            }
+        }
+    }
+}

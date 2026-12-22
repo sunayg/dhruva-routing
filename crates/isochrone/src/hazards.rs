@@ -107,7 +107,11 @@ pub trait Hazards {
         true
     }
 
-    /// One answer per segment, in order. A shorter or longer answer is
+    /// One answer per segment, in order. **A leg is a great circle** (the
+    /// engine's own `ll_gc_ll` path, design §6.1): the host must check it
+    /// as one, not as a straight line on the map. Until G17 says so, the
+    /// engine's mask filter also needs the straight chord to be open before
+    /// it skips this call. A shorter or longer answer is
     /// treated as a refusal by the engine (fail safe): the missing
     /// segments are rejected.
     fn check_segments(&self, segments: &[Segment], options: &CheckOptions) -> Vec<SegmentCheck>;

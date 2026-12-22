@@ -243,7 +243,8 @@ impl Mask {
     /// cannot vouch for: a cell that is not open, any part outside the
     /// mask, a number that is not one. A leg is walked cell by cell,
     /// every cell it touches (a corner counts), along the great circle in
-    /// pieces of at most 8 cells.
+    /// pieces of at most 8 cells **and** along the straight chord on the
+    /// map: until G17 says which the host follows, both must be open.
     pub fn segment_is_open(&self, from: LatLon, to: LatLon) -> bool {
         const PIECE_CELLS: f64 = 8.0;
         const MAX_PIECES: usize = 4096;
@@ -264,6 +265,11 @@ impl Mask {
         let len_cells = hypot(xe - x0, ye - y0);
         if len_cells <= PIECE_CELLS {
             return self.piece_is_open(x0, y0, xe, ye);
+        }
+        // The host may follow the chord or the great circle (G17 does not
+        // say): both must be open. The chord first, one straight piece.
+        if !self.piece_is_open(x0, y0, xe, ye) {
+            return false;
         }
         // along the great circle, in short pieces
         let (brg, dist_nm) = gc_inverse(from, to);
