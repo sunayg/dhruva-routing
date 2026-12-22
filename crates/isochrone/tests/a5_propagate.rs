@@ -244,11 +244,10 @@ fn golden(name: &str) -> &'static Golden {
 
 type Pick = fn(&Counts) -> u32;
 
-/// 5e-8° is 5 mm. The cruiser and racer polars differ from the classic by
-/// up to 7e-9°: the classic keeps polar speeds as `float`, the Rust polar
-/// reader keeps them as `f64` (a relative 1e-8 on a speed). The flat polar,
-/// whose speeds are exact in both, agrees to the last bit.
-const POS_TOL_DEG: f64 = 5e-8;
+/// Exact: the polar keeps its speeds as `f32` like the classic `float`, and
+/// both sides use the same expression order, so every child is the same
+/// double (checked with `-ffp-contract=off` on the C++ side).
+const POS_TOL_DEG: f64 = 0.0;
 
 fn same_angle(a: f64, b: f64) -> bool {
     (a.is_nan() && b.is_nan()) || (a - b).abs() < 1e-9
@@ -282,8 +281,8 @@ fn assert_matches_classic(name: &str, out: &PropagateOutcome) {
         .candidates
         .iter()
         .position(|c| {
-            (c.at.lat_deg - first[0]).abs() < POS_TOL_DEG
-                && (c.at.lon_deg - first[1]).abs() < POS_TOL_DEG
+            (c.at.lat_deg - first[0]).abs() <= POS_TOL_DEG
+                && (c.at.lon_deg - first[1]).abs() <= POS_TOL_DEG
                 && same_angle(c.parent_heading_deg, first[6])
         })
         .unwrap_or_else(|| panic!("{name}: first classic point not among the children"));
@@ -299,13 +298,13 @@ fn assert_matches_classic(name: &str, out: &PropagateOutcome) {
             );
         }
         assert!(
-            (got.at.lat_deg - want[0]).abs() < POS_TOL_DEG,
+            (got.at.lat_deg - want[0]).abs() <= POS_TOL_DEG,
             "{what}: lat {} vs {}",
             got.at.lat_deg,
             want[0]
         );
         assert!(
-            (got.at.lon_deg - want[1]).abs() < POS_TOL_DEG,
+            (got.at.lon_deg - want[1]).abs() <= POS_TOL_DEG,
             "{what}: lon {} vs {}",
             got.at.lon_deg,
             want[1]
