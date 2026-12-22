@@ -1,0 +1,30 @@
+ring A 1 8
+0 0
+1 -1
+2 4
+3 -5
+4 16
+5 -17
+6 36
+7 -37
+ring B 1 8
+1 1
+2 -2
+3 5
+4 -6
+5 17
+6 -18
+7 37
+8 -38
+child A B
+contains A 0.1 -0.2 1
+icount A 0.1 -0.2
+contains A 100.0 100.0 1
+icount A 100.0 100.0
+contains A 2.0 3.0 1
+icount A 2.0 3.0
+closest A 0 0
+closest A 10 10
+copy A C
+bounds A
+dump A

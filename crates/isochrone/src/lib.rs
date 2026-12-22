@@ -7,8 +7,11 @@
 mod boat_speed;
 pub mod config;
 pub mod geo;
+pub mod merge;
 pub mod position;
 pub mod propagate;
+pub mod reduce;
+pub mod ring;
 pub mod sun;
 pub mod weather;
 pub mod wgrid;
