@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Task A9 tests: the safety mask and the distance grid.
+
+use isochrone::geo::LatLon;
+use isochrone::hazards::Cell;
+use isochrone::mask::{DistanceGrid, MAX_MASK_CELLS, Mask, MaskError};
+use proptest::prelude::*;
+
+fn ll(lat_deg: f64, lon_deg: f64) -> LatLon {
+    LatLon { lat_deg, lon_deg }
+}
+
+#[test]
+fn mask_over_cap_refused_not_panic() {
+    // exactly the cap is fine
+    assert!(Mask::new(50.0, -5.0, 0.01, 2000, 2000).is_ok());
+    assert_eq!(MAX_MASK_CELLS, 4_000_000);
+    // one more row is not
+    assert!(matches!(
+        Mask::new(50.0, -5.0, 0.01, 2000, 2001),
+        Err(MaskError::TooManyCells { .. })
+    ));
+    // sizes that overflow a u32 product are refused, not wrapped
+    assert!(matches!(
+        Mask::new(50.0, -5.0, 0.01, u32::MAX, u32::MAX),
+        Err(MaskError::TooManyCells { .. })
+    ));
+    assert!(matches!(
+        Mask::from_packed(50.0, -5.0, 0.01, u32::MAX, 2, Vec::new()),
+        Err(MaskError::TooManyCells { .. })
+    ));
+    // no cells, a cell that is not a size, a place that is not a number
+    assert_eq!(Mask::new(50.0, -5.0, 0.01, 0, 5), Err(MaskError::NoCells));
+    for bad in [0.0, -0.01, f64::NAN, f64::INFINITY] {
+        assert_eq!(Mask::new(50.0, -5.0, bad, 4, 4), Err(MaskError::NotFinite));
+    }
+    assert_eq!(
+        Mask::new(f64::NAN, -5.0, 0.01, 4, 4),
+        Err(MaskError::NotFinite)
+    );
+    // bytes of the wrong length are refused: 4 x 4 cells need 4 bytes
+    assert!(matches!(
+        Mask::from_packed(50.0, -5.0, 0.01, 4, 4, vec![0; 3]),
+        Err(MaskError::WrongByteLength {
+            expected: 4,
+            got: 3
+        })
+    ));
+    assert!(Mask::from_packed(50.0, -5.0, 0.01, 4, 4, vec![0; 4]).is_ok());
+}
+
+#[test]
+fn a_new_mask_is_all_check_and_the_fourth_code_reads_as_check() {
+    let m = Mask::new(50.0, -5.0, 0.01, 3, 2).expect("mask");
+    for r in 0..2 {
+        for c in 0..3 {
+            assert_eq!(m.get(c, r), Some(Cell::Check));
+        }
+    }
+    assert_eq!(m.get(3, 0), None);
+    assert_eq!(m.get(0, 2), None);
+    // 2 bits a cell: 0 open, 1 land, 2 check, 3 (not used) is read as check
+    let m = Mask::from_packed(50.0, -5.0, 0.01, 4, 1, vec![0b11_10_01_00]).expect("mask");
+    assert_eq!(m.get(0, 0), Some(Cell::Open));
+    assert_eq!(m.get(1, 0), Some(Cell::Land));
+    assert_eq!(m.get(2, 0), Some(Cell::Check));
+    assert_eq!(m.get(3, 0), Some(Cell::Check));
+}
+
+fn open_mask(cols: u32, rows: u32) -> Mask {
+    let mut m = Mask::new(50.0, -5.0, 0.01, cols, rows).expect("mask");
+    for r in 0..rows {
+        for c in 0..cols {
+            m.set(c, r, Cell::Open);
+        }
+    }
+    m
+}
+
+#[test]
+fn a_segment_is_open_only_if_every_cell_it_touches_is_open() {
+    let mut m = open_mask(20, 20); // 50.00..50.20 N, 5.00..4.80 W
+    let a = ll(50.015, -4.985);
+    let b = ll(50.185, -4.815);
+    assert!(m.segment_is_open(a, b));
+    // a check cell on the diagonal
+    m.set(10, 10, Cell::Check);
+    assert!(!m.segment_is_open(a, b));
+    // a check cell well off the line does not matter
+    let mut m = open_mask(20, 20);
+    m.set(15, 2, Cell::Land);
+    assert!(m.segment_is_open(a, b));
+    // a segment that only grazes the corner of a cell counts as touching it:
+    // from the corner (50.05, -4.95) to the corner (50.10, -4.90)
+    let mut m = open_mask(20, 20);
+    m.set(5, 4, Cell::Check); // the cell north-west of the corner they pass
+    assert!(
+        !m.segment_is_open(ll(50.05, -4.95), ll(50.10, -4.90)),
+        "a corner graze was called open"
+    );
+    // on a line along a cell edge, both neighbours count
+    let mut m = open_mask(20, 20);
+    m.set(3, 4, Cell::Land);
+    assert!(!m.segment_is_open(ll(50.05, -4.99), ll(50.05, -4.93)));
+    // anything outside the mask is not open
+    assert!(!open_mask(20, 20).segment_is_open(ll(50.1, -4.9), ll(50.3, -4.9)));
+    assert!(!open_mask(20, 20).segment_is_open(ll(50.1, -4.9), ll(50.1, -4.0)));
+    // nor is a place that is not a number
+    assert!(!open_mask(20, 20).segment_is_open(ll(f64::NAN, -4.9), ll(50.1, -4.9)));
+}
+
+#[test]
+fn a_mask_over_the_antimeridian_is_read_across_it() {
+    // 20 columns from 179.90 E: 179.90 to 180.10 (= -179.90)
+    let mut m = Mask::new(10.0, 179.90, 0.01, 20, 5).expect("mask");
+    for r in 0..5 {
+        for c in 0..20 {
+            m.set(c, r, Cell::Open);
+        }
+    }
+    assert!(m.segment_is_open(ll(10.02, 179.92), ll(10.02, -179.92)));
+    m.set(11, 2, Cell::Land); // 180.01 E
+    assert!(!m.segment_is_open(ll(10.025, 179.92), ll(10.025, -179.92)));
+}
+
+/// Hazard cells and the brute-force distance to the nearest of them, in nm,
+/// centre to centre, with the grid's own cell sizes.
+fn brute(mask: &Mask, grid: &DistanceGrid) -> Vec<f64> {
+    let (cols, rows) = (mask.columns(), mask.rows());
+    let (dx, dy) = (grid.x_nm_per_cell(), grid.y_nm_per_cell());
+    let hazards: Vec<(u32, u32)> = (0..rows)
+        .flat_map(|r| (0..cols).map(move |c| (c, r)))
+        .filter(|&(c, r)| mask.get(c, r) != Some(Cell::Open))
+        .collect();
+    let mut out = Vec::new();
+    for r in 0..rows {
+        for c in 0..cols {
+            let d = hazards
+                .iter()
+                .map(|&(hc, hr)| {
+                    let x = (f64::from(c) - f64::from(hc)) * dx;
+                    let y = (f64::from(r) - f64::from(hr)) * dy;
+                    (x * x + y * y).sqrt()
+                })
+                .fold(f64::INFINITY, f64::min);
+            out.push(d);
+        }
+    }
+    out
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn distance_grid_matches_brute_force(
+        cols in 1u32..24,
+        rows in 1u32..24,
+        density in 0u32..40,
+        seed in any::<u64>(),
+        south in -70.0f64..70.0,
+        cell in prop::sample::select(vec![0.005f64, 0.01, 0.05]),
+    ) {
+        let mut m = Mask::new(south, 10.0, cell, cols, rows).unwrap();
+        let mut s = seed | 1;
+        for r in 0..rows {
+            for c in 0..cols {
+                s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+                let v = (s % 100) as u32;
+                let cell_value = if v < density { if v.is_multiple_of(2) { Cell::Land } else { Cell::Check } } else { Cell::Open };
+                m.set(c, r, cell_value);
+            }
+        }
+        let g = DistanceGrid::from_mask(&m);
+        let want = brute(&m, &g);
+        let mut i = 0;
+        for r in 0..rows {
+            for c in 0..cols {
+                let got = g.centre_distance_nm(c, r).unwrap();
+                let w = want[i];
+                i += 1;
+                if w.is_infinite() {
+                    prop_assert!(got.is_infinite(), "({c},{r}) got {got}");
+                } else {
+                    prop_assert!((got - w).abs() <= 1e-4 * w.max(1.0), "({c},{r}) got {got} want {w}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn distance_is_a_lower_bound_and_zero_inside_a_hazard_cell() {
+    let mut m = open_mask(40, 40);
+    m.set(20, 20, Cell::Land);
+    let g = DistanceGrid::from_mask(&m);
+    // in the land cell itself
+    assert_eq!(g.distance_nm(ll(50.205, -4.795)), 0.0);
+    // outside the mask: not known, so 0
+    assert_eq!(g.distance_nm(ll(49.0, -4.8)), 0.0);
+    // 10 cells west of it (0.10° of latitude is 6 nm, so about 4.6 nm of
+    // longitude at 50°N): never more than the true distance
+    let p = ll(50.205, -4.895);
+    let d = g.distance_nm(p);
+    let true_nm = isochrone::geo::gc_inverse(p, ll(50.205, -4.80)).1; // to the land cell's west edge is nearer
+    assert!(d > 0.0 && d <= true_nm, "{d} against {true_nm}");
+    // no hazard at all: nothing in the way
+    let g2 = DistanceGrid::from_mask(&open_mask(10, 10));
+    assert!(g2.distance_nm(ll(50.05, -4.95)).is_infinite());
+}

@@ -7,8 +7,12 @@
 mod boat_speed;
 pub mod budget;
 pub mod config;
+#[cfg(feature = "test-hazards")]
+pub mod fake_hazards;
+mod follow_water;
 pub mod geo;
 pub mod hazards;
+pub mod mask;
 pub mod merge;
 pub mod position;
 pub mod propagate;

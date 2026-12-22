@@ -96,19 +96,7 @@ pub struct MaskRequest {
     pub options: CheckOptions,
 }
 
-/// A coarse grid over the run's area, row 0 the south row, column 0 the
-/// west column. The mask only filters: it never decides that a segment hit
-/// land (design §6.3). Task A9 gives it its compact form; this is the plain
-/// one the trait needs.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Mask {
-    pub south_deg: f64,
-    pub west_deg: f64,
-    pub cell_deg: f64,
-    pub columns: u32,
-    pub rows: u32,
-    pub cells: Vec<Cell>,
-}
+pub use crate::mask::Mask;
 
 /// Who answers. `Sync`-free and `&self`, so a host call or a test fake
 /// can sit behind it.
@@ -127,6 +115,13 @@ pub trait Hazards {
     /// The safety mask over an area, or `None` if there is none (every
     /// segment is then checked).
     fn mask(&self, _request: &MaskRequest) -> Option<Mask> {
+        None
+    }
+
+    /// The chart's safety depth, metres at chart datum (G17 (d)): the
+    /// default for the depth a route needs, so the route check and the
+    /// safety contour on screen agree. `None`: the source has none.
+    fn safety_depth_m(&self) -> Option<f64> {
         None
     }
 }

@@ -533,3 +533,90 @@ classic's own statistics; points within 1.0e-10° (a few steps of the
 1.1e-7 s; arrival identical to the millisecond; route points within
 4e-11°; leg figures within 8.6e-7 (a time in seconds; angles and speeds
 1e-7 or better); route depths and tack and jibe flags identical.
+
+## A9: the safety mask, the distance grid, the step that follows the water
+
+Nothing here is from the classic plugin; no reference exists (design §9.4).
+Files: `mask.rs`, `follow_water.rs`, `fake_hazards.rs` (feature
+`test-hazards`), and the parts of `run.rs`, `propagate.rs`, `config.rs`
+named below. With `NoHazards` and `Step::Fixed` nothing a run does has
+changed: the A5, A6 and A7 goldens pass unchanged.
+
+- **`Mask`** (`mask.rs`): 2 bits a cell (0 open, 1 land, 2 check; the
+  unused code 3 reads as check), at most 4,000,000 cells. Built only by
+  `Mask::new` (every cell starts as check) or `Mask::from_packed`, which
+  refuse a size over the cap (a `u64` product, so no overflow), no cells, a
+  corner or cell that is not a number, and bytes of the wrong length. A
+  mask that exists is therefore valid.
+- **`Mask::segment_is_open`**: true only if every cell the leg touches is
+  open. The leg is cut along the great circle into pieces of at most 8
+  cells (at most 4,096 pieces); each piece is walked as a straight line in
+  cell units, **every cell it touches counts, a grazed corner or an edge
+  too** (a 1e-9 cell margin). Any part outside the mask, a number that is
+  not one, or a mask over the antimeridian that the leg leaves: not open.
+  Longitudes are read round to the first lap east of the mask's west
+  edge, so a mask may run past 180° east.
+- **The mask only filters** (`follow_water::Masked`, a wrapper round the
+  `Hazards`): a leg whose cells are all open is answered clear without a
+  call; the rest go on, in batches of at most 10,000. An answer of the
+  wrong length from the engine is passed on as a wrong length (an empty
+  list), never filled with clear: the caller refuses the whole call. The
+  run counts both (`Work::segments_asked`, `Work::segments_masked_open`).
+- **The final check of the route does not use the mask** (it goes to the
+  chart engine itself), so a bad mask can cost a detour never, but a
+  crossing only if the engine's own check agrees it is clear.
+- **`DistanceGrid::from_mask`**: an exact Euclidean distance transform
+  (Felzenszwalb and Huttenlocher, one pass along the rows, one along the
+  columns), 4 bytes a cell (16 MB at the cap, not 8). A cell is
+  `cell_deg · 60` nm high and as wide as at the highest latitude of the
+  grid, so a distance is never overstated. The stored number is centre to
+  centre; `distance_nm(at)` takes a cell's diagonal off it (so it is a
+  lower bound), and gives 0 outside the grid.
+- **The mask request** (`run.rs::mask_request`): the box of start and end
+  with a margin of half its size (at least 0.5°), cells of 1/100 of its
+  width held to 0.005°…0.05°, and made coarser if that would pass the
+  cap. The far edges are a quarter cell short of the last column and row,
+  so a host that rounds up gives exactly these cells.
+- **`Step::FollowWater { min_s, max_s }`**: once an isochrone is made, its
+  own points give *d* (the smallest `distance_nm` over them) and *v* (an
+  upper bound on the boat's speed: the polar's fastest cell in the wind of
+  up to 32 sampled points, plus the next column; the motor, `cruise_kn`
+  for a power boat, any efficiency above 1, cross-over bonus; plus the
+  strongest sampled current; the fastest cell of the whole table if the
+  wind is missing anywhere). The step to the next isochrone is
+  `0.5 · d / v`, held to `[min_s, max_s]`, **then no longer than the classic
+  start and end rule allows with `max_s` as its set step** (the classic
+  `DetermineDeltaTime` factor, 10% to 100% within 40 nm), never under 10 s,
+  whole seconds. The classic computes the step from the isochrone before
+  the newest; this one uses the newest, which is where the boat is.
+  `d = ∞` (no hazard in the mask, or `NoHazards`) gives `max_s`; hazards
+  that are active with **no mask** give `d = 0`, so the shortest step and
+  the finest fan.
+- **The finer fan**: a point with `d` under two longest steps' sailing
+  (`2 · max_s · v`) tries headings by at most 5° (`Config::fine_step_deg`),
+  for power boats too. `fan` in the memory count is the finer one.
+- **G17 (d), the safety depth**: `Hazards::safety_depth_m()` (default
+  `None`). The depth a run asks for is the larger of that and
+  `HazardSettings::min_depth_m`; it is stored in the run's own copy of the
+  config, so every `check_segments` call, the mask request and the final
+  check use it, and `RouteCheck::min_depth_m` says it.
+- **The final check** (`RouteCheck`, `Warning::RouteHitsHazard`): one batch
+  (or more at 10,000) for all legs of the route, whatever the mask said.
+  The first failing leg is named with the first point of it that fails
+  (`first_failure` of the answer, or the leg's start if the engine gave
+  none). Land and shallow fail it; unknown fails only with "avoid unknown",
+  otherwise the leg is marked `depth_unchecked` (this now includes the last
+  leg to the end). A wrong-length answer leaves `complete = false` and the
+  warning `HazardAnswerWrongLength`. The run does not change its `finish`
+  for a failure: the caller must not call the route checked.
+- **`FakeHazards`** (feature `test-hazards`, no dependency): exact
+  geometry in a flat frame round each leg. `first_failure` is the first
+  point from the leg's start where the **class reported** begins (a leg
+  over a shoal and then land names the land). Clearance applies to land and
+  point dangers, not depth areas. Base-map land is kept 2 nm off whatever
+  the clearance. Water outside every `coverage` polygon is unknown; a file
+  with none is charted everywhere. Its mask marks a cell open only if
+  nothing can touch it (clearance included) and it lies wholly inside one
+  coverage polygon.
+- **A7 tests changed for A9**: `step_follow_water_is_not_there_yet` is
+  gone (the step exists now).
