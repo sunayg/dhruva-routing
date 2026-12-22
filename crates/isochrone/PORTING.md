@@ -548,17 +548,16 @@ counts, route points within 1e-14°, equal route times and depths.
 
 ### Golden deviations (not bugs that were found)
 
-Five scenarios have a few points that are not equal to the classic. The
-tests hold them to what was recorded (`KNOWN` in `tests/golden.rs`) and
-fail if the scenario now agrees exactly (so the entry is deleted).
+Three scenarios have a few points that are not equal to the classic. The
+tests hold them to what was recorded (`KNOWN` in `tests/golden.rs`). The
+entry fails if the scenario now agrees exactly (delete it), and also if it
+is now more than twice as close as recorded ("tighten this KNOWN entry").
 
 | Scenario | First point off | Largest | Count differs from |
 |---|---|---|---|
-| `hole` | isochrone 31 | 1.4e-6° (0.14 nm Hausdorff later) | 39 (+4 points) |
-| `hole-rk4` | isochrone 30 | 5e-9° | never |
+| `hole` | isochrone 31 | 1.4e-6° (9e-5 nm Hausdorff) | never |
+| `hole-rk4` | isochrone 30 | 5e-9° (3e-7 nm Hausdorff) | never |
 | `motor` | isochrone 7 | 1.2e-6°, later 0.38° (0.2 nm Hausdorff) | 15 (−1 point) |
-| `uniform-sw` | isochrone 25 | 2.5e-2° at one point (1e-3 nm Hausdorff) | 26 (−1 point) |
-| `power-7kn` | none | all points equal; two extra points in the last isochrone (0.02 nm) | 26 (+2 points) |
 
 - **`hole`, `hole-rk4`, `motor` (cause shown for `motor`, isochrone 7).** One
   child differs by 1.2e-6° in latitude. The Rust and the classic course
@@ -573,18 +572,19 @@ fail if the scenario now agrees exactly (so the entry is deleted).
   differs in the last bit. Such courses are common in the scenarios because
   the grid winds are `f32` (a wind from 250° is 250.000001°) and headings are
   multiples of 5°. A later point is then a different point, and the merge
-  differs by a point or two.
-- **`uniform-sw`, `power-7kn`: cause not found.** The differences are in the
-  last three isochrones only, in one or two points (a classic point is kept
-  as a copy in the third-last isochrone where the Rust run has a different
-  point; or two points that Rust keeps and the classic merges away).
-  The earlier isochrones agree to 1e-10°. Both are consistent with a
-  near-degenerate decision (the intersection test's "too close to call", or
-  a tie among equal flat-polar distances) flipping on a last-bit difference,
-  but that was not shown. It is a candidate for a real porting difference in
-  the end game and should be looked at again before 1.0 (`power-7kn` and
-  `uniform-sw` are the scenarios to start from; the runner output with each
-  point's parent and heading is easy to produce).
+  differs by a point or two. The `atan2` difference is **kept on purpose**:
+  Rust uses `libm` so a wasm build gives the same bits as native; matching
+  glibc would break that.
+- **Fixed: the "first avoid" point (was `uniform-sw`, `power-7kn`).** When a
+  heading falls outside the search angle the classic adds one extra point
+  behind the lines (`Position.cpp:261-266`, 95% of the way back to the
+  parent) so the new front joins the old one. It is made with the copy
+  constructor and is **not** snapped to the 2e-11° grid; every real child
+  is. The port snapped every candidate in `run.rs`, so that one point moved
+  by up to the grid step and the last isochrones differed by a point or two
+  (up to 2.5e-2° after the merge). Only real children are snapped now. Both
+  scenarios agree with the classic to 1e-9° and their `KNOWN` entries are
+  gone.
 
 ### Upstream bugs kept, with a fix behind a setting
 

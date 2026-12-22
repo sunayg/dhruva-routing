@@ -48,6 +48,41 @@ fn motor_runs_in_the_calm_and_saves_time() {
     let with = sc.run().unwrap();
     let without = sc.run_with(|c| c.use_motor = false).unwrap();
     assert!(with.arrival_ms.unwrap() + 600_000 < without.arrival_ms.unwrap());
+    // the engine is on the best route itself, not only in some front
+    let used = isochrone::position::DataMask::MOTOR_USED.0;
+    assert!(
+        with.route.iter().any(|p| p.data_mask & used != 0),
+        "no point of the best route has the MOTOR_USED bit"
+    );
+    assert!(without.route.iter().all(|p| p.data_mask & used == 0));
+}
+
+#[test]
+fn every_rk4_scenario_uses_runge_kutta() {
+    use isochrone::config::Integrator;
+    let mut seen = 0;
+    for e in std::fs::read_dir(repo_root().join("scenarios")).unwrap() {
+        let p = e.unwrap().path();
+        let Some(id) = p.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
+            continue;
+        };
+        if !id.ends_with("-rk4") || p.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        seen += 1;
+        let sc = load(&id);
+        let mut integrator = None;
+        let with = sc
+            .run_with(|c| integrator = Some(c.integrator == Integrator::RungeKutta))
+            .unwrap();
+        assert_eq!(integrator, Some(true), "{id}: not configured as RK4");
+        let newton = sc.run_with(|c| c.integrator = Integrator::Newton).unwrap();
+        assert_ne!(
+            with.isochrones, newton.isochrones,
+            "{id}: RK4 gives the same fronts as Newton, so it tests nothing"
+        );
+    }
+    assert_eq!(seen, 5, "the five -rk4 scenarios");
 }
 
 #[test]

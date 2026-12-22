@@ -12,6 +12,10 @@
 #
 # The package that provides wx-config and the wx 3.2 headers is
 # libwxgtk3.2-dev (it pulls in libwxbase3.2); the runner links wxBase only.
+#
+# TODO before the repo goes public: pin every action (`actions/checkout`,
+# `actions/upload-artifact`, `peter-evans/create-pull-request`) by commit SHA
+# and the `ubuntu:26.04` image by digest, not by tag.
 name: Regenerate golden
 on:
   workflow_dispatch:
@@ -58,11 +62,13 @@ jobs:
           echo "/tmp/cargo/bin" >> "$GITHUB_PATH"
       - name: Compare the port with the new files
         id: compare
-        continue-on-error: true
+        # No continue-on-error: if the port no longer matches the new files
+        # the job fails and no pull request is opened.
         env:
           DHRUVA_RUNNER: /tmp/dhruva-scratch/build/runner
-        run: cargo test -p golden
+        run: cargo test --release -p golden
       - uses: actions/upload-artifact@v4
+        if: ${{ always() }}  # keep the files for a look even when the compare failed
         with:
           name: golden
           path: golden/
@@ -77,7 +83,7 @@ jobs:
             Made by the `Regenerate golden` workflow from `scenarios/` with the
             classic runner (see `provenance` in each file).
 
-            Comparison with the Rust port (`cargo test -p golden`): `${{ steps.compare.outcome }}`.
-            If it failed, read the job log before merging: a change here is a
-            change in what the port is held to.
+            Comparison with the Rust port (`cargo test --release -p golden`)
+            passed, or this job would have failed before this step. A change
+            here is still a change in what the port is held to: read the diff.
           add-paths: golden/

@@ -24,7 +24,10 @@ build="$(dirname "$runner")"
 commit="$(git -C "$here/upstream" rev-parse HEAD)"
 cxx_id="$(sed -n 's/^set(CMAKE_CXX_COMPILER_ID "\(.*\)")/\1/p' "$build"/CMakeFiles/*/CMakeCXXCompiler.cmake | head -1)"
 cxx_ver="$(sed -n 's/^set(CMAKE_CXX_COMPILER_VERSION "\(.*\)")/\1/p' "$build"/CMakeFiles/*/CMakeCXXCompiler.cmake | head -1)"
-flags="$(grep -m1 '^CXX_FLAGS' "$build/CMakeFiles/runner.dir/flags.make" | grep -oE -- '-(O[0-9s]|ffp-contract=[a-z]+|std=[a-z+0-9]+)' | tr '\n' ' ' | sed 's/ $//')"
+# every compile flag and define the runner was built with (the wx include
+# paths are machine paths and left out), and the link flag that matters
+fm="$build/CMakeFiles/runner.dir/flags.make"
+flags="$({ grep -m1 '^CXX_DEFINES' "$fm" | sed 's/^CXX_DEFINES = //'; grep -m1 '^CXX_FLAGS' "$fm" | sed -e 's/^CXX_FLAGS = //' -e 's/-I[^ ]*//g'; grep -oh -- '-Wl,--gc-sections' "$build/CMakeFiles/runner.dir/link.txt" | head -1; } | xargs echo)"
 wx="$(wx-config --version 2>/dev/null || echo unknown)"
 prov="\"provenance\": {\"upstream\": \"rgleason/weather_routing_pi v1.15.45.7\", \"upstream_commit\": \"$commit\", \"compiler\": \"$cxx_id $cxx_ver\", \"flags\": \"$flags\", \"wxBase\": \"$wx\", \"runner\": \"reference/runner.cpp\"},"
 

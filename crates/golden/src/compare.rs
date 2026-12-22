@@ -76,6 +76,10 @@ pub struct RefPoint {
     pub lon_deg: f64,
     pub time_ms: i64,
     pub depth: u32,
+    /// Running counts along the route, as the classic keeps them.
+    pub tacks: u32,
+    pub jibes: u32,
+    pub sail_plan_changes: u32,
 }
 
 /// What the classic runner printed for a scenario.
@@ -159,6 +163,9 @@ impl Reference {
                 lon_deg: p.f("lon"),
                 time_ms: p.f("time_ms") as i64,
                 depth: p.f("depth") as u32,
+                tacks: p.f("tacks") as u32,
+                jibes: p.f("jibes") as u32,
+                sail_plan_changes: p.f("spc") as u32,
             })
             .collect();
         let reached = j.get("reached_destination").bool_or(false);
@@ -394,6 +401,9 @@ pub struct Report {
     pub max_route_diff_deg: f64,
     pub route_time_diffs: usize,
     pub route_depth_diffs: usize,
+    /// Route points where the Rust flag and the classic's count step
+    /// disagree: tack, jibe, sail plan change.
+    pub route_event_diffs: [usize; 3],
     /// How many of the Rust isochrones have a hole.
     pub holes: usize,
 }
@@ -482,6 +492,12 @@ impl Report {
                         self.max_iso_hausdorff_nm, kn.max_hausdorff_nm
                     ));
                 }
+                if self.max_iso_hausdorff_nm * 2.0 < kn.max_hausdorff_nm {
+                    v.push(format!(
+                        "tighten this KNOWN entry: isochrone Hausdorff distance is {:e} nm, recorded bound {:e} nm is more than twice that",
+                        self.max_iso_hausdorff_nm, kn.max_hausdorff_nm
+                    ));
+                }
                 if self.structure_diff.is_none() && self.first_point_diff.is_none() {
                     v.push(
                         "this scenario now agrees point for point: remove its KNOWN entry".into(),
@@ -514,6 +530,15 @@ impl Report {
         }
         if self.route_time_diffs > 0 {
             v.push(format!("{} route times differ", self.route_time_diffs));
+        }
+        for (n, what) in self
+            .route_event_diffs
+            .iter()
+            .zip(["tack", "jibe", "sail plan change"])
+        {
+            if *n > 0 {
+                v.push(format!("{n} route points differ in the {what} flag"));
+            }
         }
         if self.route_depth_diffs > 0 {
             v.push(format!("{} route depths differ", self.route_depth_diffs));
@@ -597,6 +622,23 @@ pub fn compare(sc: &Scenario, out: &Outcome, r: &Reference) -> Report {
         }
         if m.depth != t.depth {
             rep.route_depth_diffs += 1;
+        }
+    }
+    // the classic counts along the route; a step of the count into a point is
+    // the Rust flag "the leg into this point ...". The first point has none.
+    for (i, (m, t)) in out.route.iter().zip(&r.route).enumerate() {
+        let (pt, pj, ps) = if i == 0 {
+            (0, 0, 0)
+        } else {
+            let q = &r.route[i - 1];
+            (q.tacks, q.jibes, q.sail_plan_changes)
+        };
+        let theirs = [t.tacks > pt, t.jibes > pj, t.sail_plan_changes > ps];
+        let mine = [m.tacked, m.jibed, m.sail_plan_changed];
+        for k in 0..3 {
+            if mine[k] != theirs[k] {
+                rep.route_event_diffs[k] += 1;
+            }
         }
     }
 

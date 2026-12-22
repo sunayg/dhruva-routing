@@ -16,32 +16,20 @@ const KNOWN: &[Known] = &[
     Known {
         id: "hole",
         point_diff_from: Some(31),
-        structure_diff_from: Some(39),
-        max_hausdorff_nm: 0.15,
+        structure_diff_from: None,
+        max_hausdorff_nm: 1.5e-4,
     },
     Known {
         id: "hole-rk4",
         point_diff_from: Some(30),
         structure_diff_from: None,
-        max_hausdorff_nm: 1e-6,
+        max_hausdorff_nm: 4e-7,
     },
     Known {
         id: "motor",
         point_diff_from: Some(7),
         structure_diff_from: Some(15),
         max_hausdorff_nm: 0.25,
-    },
-    Known {
-        id: "uniform-sw",
-        point_diff_from: Some(25),
-        structure_diff_from: Some(26),
-        max_hausdorff_nm: 2e-3,
-    },
-    Known {
-        id: "power-7kn",
-        point_diff_from: None,
-        structure_diff_from: Some(26),
-        max_hausdorff_nm: 3e-2,
     },
 ];
 

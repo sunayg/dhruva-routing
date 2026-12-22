@@ -77,6 +77,55 @@ fn bad_files() -> Vec<(&'static str, Vec<u8>)> {
             "too-many-columns",
             with(&|b| put(b, 48, &10_001u32.to_le_bytes(), 0)),
         ),
+        ("one-row", with(&|b| put(b, 52, &1u32.to_le_bytes(), 0))),
+        (
+            "too-many-rows",
+            with(&|b| put(b, 52, &10_001u32.to_le_bytes(), 0)),
+        ),
+        (
+            // 5001 x 5000 x 1 step x 2 components = 50_010_000 > 50_000_000,
+            // each factor inside its own cap
+            "over-the-50m-value-cap",
+            with(&|b| {
+                put(b, 48, &5_001u32.to_le_bytes(), 0);
+                put(b, 52, &5_000u32.to_le_bytes(), 0);
+                put(b, 56, &1u32.to_le_bytes(), 0)
+            }),
+        ),
+        (
+            "west-under-minus-180",
+            with(&|b| put(b, 24, &(-181.0f64).to_le_bytes(), 0)),
+        ),
+        (
+            "east-over-180",
+            with(&|b| put(b, 40, &181.0f64.to_le_bytes(), 0)),
+        ),
+        (
+            "south-under-minus-90",
+            with(&|b| put(b, 16, &(-91.0f64).to_le_bytes(), 0)),
+        ),
+        (
+            "south-equals-north",
+            with(&|b| put(b, 16, &51.0f64.to_le_bytes(), 0)),
+        ),
+        (
+            "west-equals-east",
+            with(&|b| put(b, 24, &(-4.0f64).to_le_bytes(), 0)),
+        ),
+        (
+            "times-decreasing",
+            with(&|b| {
+                let t = 1_798_761_600_000i64 + 7_200_000;
+                put(b, 60, &t.to_le_bytes(), 0)
+            }),
+        ),
+        (
+            "value-minus-infinite",
+            with(&|b| {
+                let n = b.len();
+                put(b, n - 4, &f32::NEG_INFINITY.to_le_bytes(), 0)
+            }),
+        ),
         ("no-steps", with(&|b| put(b, 56, &0u32.to_le_bytes(), 0))),
         (
             "too-many-steps",
