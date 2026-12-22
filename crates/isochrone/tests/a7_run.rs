@@ -882,3 +882,95 @@ fn a_wrong_length_answer_for_the_last_leg_is_refused_and_the_arrival_is_an_estim
     // nothing sails to the end: the route stops at the nearest point
     assert_ne!(out.route.last().map(|p| p.at), Some(end));
 }
+
+/// Cancels at the first question after `after_reports` reports, if that
+/// question is the `nth` since then.
+struct StopAtNthAsk {
+    after_reports: usize,
+    nth: u32,
+    reports: usize,
+    asks: u32,
+    last: Option<Progress>,
+    /// The `candidates` of the report the stop followed.
+    candidates_at_stop: u64,
+}
+impl Control for StopAtNthAsk {
+    fn cancelled(&mut self) -> bool {
+        if self.reports < self.after_reports {
+            return false;
+        }
+        self.asks += 1;
+        if self.asks == self.nth {
+            self.candidates_at_stop = self.last.map_or(0, |p| p.candidates);
+            return true;
+        }
+        false
+    }
+    fn progress(&mut self, p: &Progress) {
+        self.reports += 1;
+        self.last = Some(*p);
+    }
+}
+
+#[test]
+fn a_question_in_the_middle_of_a_step_stops_it_at_once() {
+    // a wide fan: a step reports (and asks) every 2,000 headings. Stop at
+    // the first ask right after a report: no heading is tried after it.
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 150.0);
+    let w = uniform_wind(6.0, 90.0, 80);
+    let mut cfg = config(start, end);
+    cfg.by_deg = 3.0;
+    let mut mid = None;
+    // find a report inside a step: a second report with the same step
+    let mut seen = Recorder::default();
+    let _ = route(&request(start, end, cfg.clone()), &w, &NoHazards, &mut seen);
+    for (i, pair) in seen.progress.windows(2).enumerate() {
+        if pair[0].step == pair[1].step {
+            mid = Some(i + 1); // after this many reports the next ask follows a mid-step one
+            break;
+        }
+    }
+    let after_reports = mid.expect("a report inside a step");
+    let mut ctl = StopAtNthAsk {
+        after_reports,
+        nth: 1,
+        reports: 0,
+        asks: 0,
+        last: None,
+        candidates_at_stop: 0,
+    };
+    let r = route(&request(start, end, cfg), &w, &NoHazards, &mut ctl);
+    let Err(Error::Cancelled(partial)) = r else {
+        panic!("expected Cancelled");
+    };
+    assert_eq!(
+        partial.work.candidates, ctl.candidates_at_stop,
+        "headings were tried after the stop"
+    );
+}
+
+#[test]
+fn the_merge_asks_whether_to_stop_before_each_attempt() {
+    // a narrow fan: nothing is asked inside a step but the merge. After the
+    // 4th report the first ask is the top of the next step and the second
+    // is the merge's: stopping there leaves 4 isochrones, not 5.
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 120.0);
+    let w = uniform_wind(6.0, 90.0, 60);
+    let mut cfg = config(start, end);
+    cfg.by_deg = 30.0;
+    let mut ctl = StopAtNthAsk {
+        after_reports: 4,
+        nth: 2,
+        reports: 0,
+        asks: 0,
+        last: None,
+        candidates_at_stop: 0,
+    };
+    let r = route(&request(start, end, cfg), &w, &NoHazards, &mut ctl);
+    let Err(Error::Cancelled(partial)) = r else {
+        panic!("expected Cancelled");
+    };
+    assert_eq!(partial.isochrones.len(), 4);
+}

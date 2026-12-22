@@ -1509,4 +1509,25 @@ mod tests {
         assert_eq!(closest_in_front(&fronts), Some(2));
         assert_eq!(closest_in_front(&[]), None);
     }
+
+    #[test]
+    fn a_pool_that_must_grow_counts_the_new_arrays_beside_the_old() {
+        let mut pool: Pool<Pt> = Pool::new();
+        let ring = pts(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], 0);
+        pool.add_ring(ring, 1).unwrap();
+        let s = pool.slots();
+        // fill the arrays to their capacity, then ask for one more point
+        let room = s.pos_cap - s.pos_len;
+        let add = room + 1;
+        let g = pool_growth(&pool, add, 0);
+        assert!(
+            g >= (s.pos_cap as u64 * 2) * POS_NODE_BYTES,
+            "growth {g} does not hold the doubled position array"
+        );
+        // with room in every array, nothing
+        let room_all = (s.pos_cap - s.pos_len)
+            .min(s.skip_cap - s.skip_len)
+            .min(s.route_cap - s.route_len);
+        assert_eq!(pool_growth(&pool, room_all.min(1), 0), 0);
+    }
 }

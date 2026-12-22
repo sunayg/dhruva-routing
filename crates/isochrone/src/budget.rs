@@ -77,3 +77,20 @@ impl Budget {
         bytes <= self.limit
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_growing_vec_counts_its_new_allocation() {
+        // room: nothing extra
+        assert_eq!(growth_bytes(8, 4, 4, 10), 0);
+        // full: doubles, and that whole new block is the transient
+        assert_eq!(growth_bytes(8, 8, 1, 10), 16 * 10);
+        // a big add: the need, not the doubling
+        assert_eq!(growth_bytes(8, 8, 100, 10), 108 * 10);
+        // an empty Vec gets at least four
+        assert_eq!(growth_bytes(0, 0, 1, 10), 4 * 10);
+    }
+}

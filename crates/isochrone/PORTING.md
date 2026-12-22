@@ -502,7 +502,10 @@ are in the files; licence GPL-3.0-or-later.
   and wasm stop at the same step; a test checks each is at least the host
   size. `tests/a7_memory.rs` has a counting allocator: over many budgets
   the heap stayed at 0.45–0.70 of the limit when `TooBig` came and at 0.70
-  of the count when the run finished; the test allows 1.25. `TooBig` keeps
+  of the count when the run finished; the test allows 1.25. That test cannot tell the growth and second-pool
+  terms from nothing (the constants leave 1.4 to 2x of room), so
+  `budget::tests` and `run::tests::a_pool_that_must_grow…` pin those terms.
+  `TooBig` keeps
   the isochrones made (`Error::TooBig { partial, .. }`), as `Cancelled`.
 - Hazards in a step: `land`, `shallow` … count **headings**; a point left
   with fewer than three children adds one to `fewer_than_three` (a count of

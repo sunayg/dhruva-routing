@@ -144,6 +144,12 @@ fn the_heap_stays_within_the_count() {
                     finished += 1;
                     let est = out.work.peak_bytes;
                     let limit = budget / 10 * 8;
+                    if std::env::var("A7_REPORT").is_ok() {
+                        eprintln!(
+                            "ok  by {by_deg} budget {budget}: peak/est {:.3}",
+                            peak as f64 / est as f64
+                        );
+                    }
                     assert!(
                         est <= limit,
                         "by {by_deg}: estimate {est} over limit {limit}"
@@ -165,6 +171,12 @@ fn the_heap_stays_within_the_count() {
                     ..
                 }) => {
                     trips += 1;
+                    if std::env::var("A7_REPORT").is_ok() {
+                        eprintln!(
+                            "big by {by_deg} budget {budget}: peak/limit {:.3}",
+                            peak as f64 / limit_bytes as f64
+                        );
+                    }
                     assert!(needed_bytes > limit_bytes);
                     assert!(
                         peak as f64 <= SLACK * limit_bytes as f64,
