@@ -28,7 +28,22 @@ steps ≤ 2,000; columns × rows × steps × components ≤ 200,000,000. The fil
 length must match exactly. Spacing is `(north − south) / (rows − 1)` and
 `(east − west) / (columns − 1)`.
 
-Interpolation (both sides): bilinear in space between the four
-surrounding grid points, linear in time between the two surrounding steps;
-u and v are interpolated separately. Outside the grid or the time range,
-or if any of the corners used is NaN: no value.
+Interpolation (both sides) follows the classic weather routing plugin
+(v1.15.45.7), not plain bilinear. See `crates/isochrone/PORTING.md` for the
+upstream functions and lines.
+
+- **Space:** the weight between two grid points is `(3 − 2d)·d²` where
+  `d` is the fraction of the way (`GribRecord.cpp:1007`).
+- **Wind and current:** speed (`sqrt(u² + v²)`) is blended linearly and the
+  angle (`atan2(u, v)`) with wrap-around, not u and v separately
+  (`GribRecord::getInterpolatedValues`, `GribRecord.cpp:1079`). All four
+  corners of u and of v must have data.
+- **Wave height and direction:** blended linearly as plain numbers; three
+  corners with data are enough (`GribRecord::getInterpolatedValue`,
+  `GribRecord.cpp:948`), fewer give no value.
+- **Time:** linear between the two surrounding steps, point by point; if
+  either step has no data at a point, that point has none
+  (`GribRecord::InterpolatedRecord`, `GribRecord.cpp:588`). Wave direction
+  is blended as an angle. At exactly a step time, that step alone is used.
+- Outside the grid or the time range (the last step itself is inside): no
+  value.
