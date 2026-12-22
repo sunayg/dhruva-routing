@@ -28,3 +28,8 @@ them. Design-level choices are in the dhruva-nav design
 | 2026-12-23 | A5 | Polar speeds stored as `f32`, as the classic `float`, removing the 7e-9° per-step gap | Exact parity is cheap here |
 | 2026-12-23 | A5 | Error numbers follow the classic: `NoValidAngles` is 15 (`PROPAGATION_ANGLE_ERROR`; 14 is cyclone); our `PowerLimit` is 16. Power: a known wave height with no direction counts as head seas and keeps every limit; no wave forecast sets `DataMask::WAVES_MISSING`; missing wind refuses a power point only if the profile has a wind table or wind limit | Review of A5 |
 | 2026-12-23 | A5 | Golden tolerance for propagate is exact (polar stored as f32); 39 classic cases | Bit-identical parity |
+| 2026-12-23 | A6 | The classic `ReduceList` can loop forever on some inputs with inverted regions (two saved as tests); ours stops on a work budget and sets `Reduced::truncated`, shown as a warning | Never hang |
+| 2026-12-23 | A6 | Classic merge joins existing vertices without adding crossing points (two overlapping squares → area 8, not 7) and can drop a spike's tip; kept | Parity |
+| 2026-12-23 | A6 | The per-isochrone cap (default 5,000 points) thins by index, never below 8 points; not classic | Memory budget |
+| 2026-12-23 | A6 | Rings use continuous longitude; no antimeridian handling, as the classic. A route crossing 180° must unwrap longitudes in A7 | Parity; stated in PORTING.md |
+| 2026-12-23 | A6 | Golden tests compare point ids as well as coordinates, bitwise; 47 + 40 hole cases equal to the C++, 21,000 + 300 fuzz scripts equal | Payload identity matters to A7 parent links |
