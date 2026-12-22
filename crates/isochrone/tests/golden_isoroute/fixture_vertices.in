@@ -1,0 +1,38 @@
+ring A 1 8
+0 0
+1 -1
+2 4
+3 -5
+4 16
+5 -17
+6 36
+7 -37
+ring B 1 8
+1 1
+2 -2
+3 5
+4 -6
+5 17
+6 -18
+7 37
+8 -38
+child A B
+icount A 0 0
+icount A 1 -1
+icount A 2 4
+icount A 3 -5
+icount A 4 16
+icount A 5 -17
+icount A 6 36
+icount A 7 -37
+icount A 0.5 -0.5
+icount A 1.5 1.5
+icount A 2.5 -0.5
+icount A 3.5 5.5
+icount A 4.5 -0.5
+icount A 5.5 9.5
+icount A 6.5 -0.5
+icount A 3.5 -18.5
+contains A 0.5 -0.5 1
+contains A 1.5 1.5 1
+contains A 1.0 2.0 1

@@ -5,5 +5,8 @@
 //! and hand over bytes, and time comes in as UTC milliseconds.
 
 pub mod geo;
+pub mod merge;
+pub mod reduce;
+pub mod ring;
 pub mod weather;
 pub mod wgrid;

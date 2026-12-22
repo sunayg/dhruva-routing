@@ -1,0 +1,26 @@
+input dir=1 n=4 skips=3 children=0
+ p 0 10
+ p 0 0
+ p 10 0
+ p 10 10
+ s 0 2
+ s 2 3
+ s 3 0
+input dir=1 n=4 skips=3 children=0
+ p 3 5
+ p 3 3
+ p 5 3
+ p 5 5
+ s 0 2
+ s 2 3
+ s 3 0
+merge 1
+list 1
+route dir=1 n=4 skips=3 children=0
+ p 10 10
+ p 0 10
+ p 0 0
+ p 10 0
+ s 0 0
+ s 1 2
+ s 3 3

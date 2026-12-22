@@ -86,3 +86,166 @@ commit. All trigonometry is from the `libm` crate; there is no `mul_add`.
 (`g++ -O2 -ffp-contract=off`, glibc libm); they agree with the Rust port to
 better than 1e-10°. Last-bit differences between glibc and `libm` are
 expected and are why the tests have a tolerance.
+
+## Task A6: isochrone merging (`ring.rs`, `merge.rs`, `reduce.rs`)
+
+Upstream: `src/IsoRoute.cpp`, `include/IsoRoute.h`, the skip-list parts of
+`src/Position.cpp` (`BuildSkipList`, `ComputeQuadrantFast`,
+`SkipPosition::{Copy,Remove}`, `DeletePoints`) and `RouteMap::ReduceList`
+(`src/RouteMap.cpp:247`).
+
+| Upstream | Rust | Notes |
+|---|---|---|
+| `IsoRoute` | `ring::RouteId` into a `ring::Pool<P>` | skip list head, direction, parent, children (`VecDeque`) |
+| `Position` (ring links) | pool node with `prev`/`next` indices | `P: IsoPoint` rides along; lat/lon read once at entry |
+| `SkipPosition` | pool skip node | `point`, `quadrant`, `prev`, `next` |
+| `IsoRouteList` (`std::list`) | `ring::RouteList` = `VecDeque<RouteId>` | |
+| `IsoRoute::IsoRoute(SkipPosition*, dir)` | `Pool::add_ring`, `new_route` | `add_ring` also builds the skip list; ends with `minimize_lat` |
+| copy constructor, `SkipPosition::Copy` | `Pool::copy_route` | children are not copied (upstream either); the new points get `mark_copied` |
+| `Normalize` | `Pool::normalize` (`normalize_ring`, `normalize_pair`) | see below |
+| `Merge` | `Pool::merge`, `merge_level`, `merge_into` | |
+| `FixSkipList`, `UpdateEnd`, `SwapSegments`, `InsertSkipPosition` | private in `merge.rs` | |
+| `TestIntersectionXY` | `merge::test_intersection_xy` | exact order of operations; `da = ax² + bx²` is upstream's (looks like a typo), kept |
+| `COMPUTE_MIN_MAX`, `COMPUTE_STATE`, `UPDATE_STATE` | `compute_min_max`, `compute_state`, `update_state` | the macro is a `switch` with fall-through and `goto`s into other cases; every case is written out and tested against the macro for every state and place (`updtable`) |
+| `IntersectionCount`, `Contains`, `CompletelyContained`, `ContainsRoute`, `ClosestPosition`, `FindIsoRouteBounds`, `MinimizeLat`, `RemovePosition`, `SkipCount`, `Count`, `UpdateStatistics`, `ResetDrawnFlag` | same names in snake case on `Pool` | |
+| `IsoChron::Contains`, `IsoChron::ClosestPosition` | `chron_contains`, `chron_closest_position` | over any list of ring ids |
+| `RouteMap::ReduceList` | `Pool::reduce_list` | same list order (see below) |
+| `IsoRoute::ReduceClosePoints` | `Pool::reduce_close_points` | |
+| (new) per-isochrone cap | `Pool::thin_to_max_points` | not classic; see below |
+
+Not ported, left to Tasks A5/A7: `IsoRoute::Propagate`, `PropagateToEnd`,
+`IsoChron::PropagateIntoList` (they call `Position::Propagate`), the
+`IsoChron` constructor (grib bookkeeping), `Print`, `PrintSkip` (stdout).
+The upstream tests that call those are not ported either.
+
+### What the payload is
+
+`IsoPoint` has `lat_deg`, `lon_deg` and two hooks that default to nothing:
+`mark_copied` (the copy constructor `Position(const Position*)` sets
+`copied`) and `set_drawn` (`ResetDrawnFlag` clears `drawn`). The merge code
+never reads or writes `propagated`, `parent` or anything else; it moves
+points between rings without touching them, so A7's `Position` keeps its
+parent index. `geo::LatLon` implements it for tests.
+
+The classic `Position` constructor rounds latitude and longitude to a grid
+of 2e-11° (`EPSILON * round(x / EPSILON)`). That belongs to A5's `Position`;
+nothing here rounds. The golden tests round their inputs the same way.
+
+### Where the C++ relies on pointer identity or on list order
+
+1. **`route1 == route2`** in `Normalize` means "normalising one ring". After
+   a merge the code sets `route2 = route1` and carries on in the same call.
+   Ids are compared the same way, in one index space (one pool).
+2. **`s == s->next`, `spend->prev == spend->next`** (fewer than 3 skip
+   entries), `sr->next->next == sr`, `ss == sp`, `sq == sr`: all index
+   compares on the skip ring.
+3. **`UpdateEnd(spend, sr)`** walks the skip ring from `sr` looking for the
+   same entry: index compare.
+4. **`p == points` in `RemovePosition`**: the removed point is the head.
+5. **`delete route2` while `route1->children` holds it** (the upstream test
+   fixture does this: it passes a ring and its own child to `Normalize`).
+   In C++ that is a dangling pointer. Our test passes a copy that is
+   nobody's child. A ring that is freed stays a `live == false` slot.
+6. **Deleted nodes are never reused**: indices stay unique for the life of
+   the pool. The C++ frees and may reuse an address, so a stale pointer
+   can even compare equal to a new one; here a stale id still points at
+   the (empty) slot. Use `Pool::extract` to move the rings you keep into a
+   fresh pool.
+7. **`MinimizeLat` picks the first minimum** (strict `<`), walking the skip
+   list from the current head. **`FindIsoRouteBounds` picks the last skip
+   point at the maximum latitude** and moves the head there. It does that
+   to both rings on every `Merge`, even when `Merge` then returns false.
+8. **List order of `ReduceList`**: first ring tried against each of the
+   others in order; the result of a merge goes to the back of the list;
+   rings that did not merge go back behind it in their old order. Kept with
+   a `VecDeque` (`pop_front`, `push_back`, `append` for `splice`).
+9. **Order of children and siblings** from `Normalize`: sub-loops are
+   pushed to the end of `rl` in the order the recursion returns them;
+   children are pushed to the end of `route1->children`. Merging appends
+   `route2`'s children after `route1`'s. Same.
+10. **The hole-masking loop in `Merge`** (`childrenmask`, `mergedchildren`)
+    pops from the front and appends to the back; kept as it is, including
+    the `goto remerge_children` that skips `delete r1` when a mask merged.
+11. **Skip list start**: `ReduceClosePoints` rebuilds the skip list from the
+    last point it kept and does not minimise latitude, so the head of a
+    reduced ring is not its lowest point. Contains and the rest do not care.
+
+### The `goto`s in `Normalize`
+
+`reset`, `startnormalizing`, `skip`, `done`, `skipmerge`, `skippr` (and
+`skipp`, `skipr`, `startingp`, `startingr`) are labelled loops and blocks
+with the same names in comments. The working variables (`s`, `sx`, `sy`,
+`state`, `rend`, ...) live at the top of the loop body like the C++
+variables: at `done:` the C++ computes `state` from `sx`/`sy` that may not
+belong to the current `s`. That is kept, because the results depend on it.
+
+### Changes from upstream, and why
+
+- **Work budget on every loop.** The classic code trusts its lists. Here
+  every walk round a ring stops at the number of nodes in the pool, and
+  `Normalize` spends from a budget (`3,000,000 + 20·n²` steps for `n`
+  points) at every pass of its loops. When it runs out, one ring that was
+  being normalised goes on as it stands (the result list gets it); two rings
+  not yet joined stay as they were (`merge` says `Unmerged`).
+- **`ReduceList` has two budgets** (attempts `64·n² + 10,000`, total
+  `Normalize` work `2·10⁸ + 40·points²`). On some inputs the classic
+  `ReduceList` never ends: merge gives two rings, the two merge back, and
+  so on (`tests/golden_isoroute/endless_reduce*.loop`: the C++ is killed
+  after 10 s). The port stops, puts everything left in the result and sets
+  `Reduced::truncated`. A7 should treat that as a warning.
+- **`exit(1)` on two inverted rings** is a refusal: `Unmerged`.
+- **`RemovePosition` freed the rest of the ring** when it empties the skip
+  list; the C++ leaks it.
+- **Refused at entry:** NaN or infinite coordinates, fewer than 3 points, a
+  direction other than ±1 (`RingError`). The classic code never builds such
+  a ring (`Position::Propagate` drops fewer than 3 points).
+- **Debug `printf`s** ("grandchild detected", "both have children", "cannot
+  merge two inverted routes", "sp == ss.. this is bad", "degenerate case
+  not handled properly") are dropped. The harness prints them, and the
+  golden comparison skips those lines.
+- **`TestAbort`** is a closure given to `reduce_list`. On abort every ring
+  the reduction held is freed and the result is `Err(Aborted)`.
+- **`ResetDrawnFlag`** is there but only calls the payload hook.
+
+### What the merge really does (so nobody expects more)
+
+The classic union joins existing vertices: where two segments cross it
+swaps their tails (`p→s` and `r→q`); it does not insert the crossing point.
+Two squares `[0,2]²` and `[1,3]²` give a 6-point ring of area 8, not 7.
+It is an over-approximation at each crossing, and with jagged outlines it
+can lose a spike's tip (the C++ does: see `stars_*` and the property test,
+which therefore uses smooth blobs for the "every input point is kept" half).
+One `merge` of two big overlapping rings returns two rings (the outline and
+the overlap); `ReduceList` merges those again and the overlap is absorbed.
+Holes (inverted regions) only come out of the second round, when a sub-loop
+is normalised at level 1 (six circles round an island do it; two crescents
+do not: the hole there comes out as a normal ring and is absorbed).
+Direction 1 is **clockwise** with longitude to the right and latitude up;
+the other winding makes `Normalize` swap the wrong crossings and gives odd
+rings (`squares_wrong_winding`).
+
+### The per-isochrone cap (not classic)
+
+`Pool::thin_to_max_points(routes, max_points)` (`DEFAULT_MAX_POINTS` =
+5,000), for A7 to call after `reduce_close_points`. If the rings of the
+list and their holes hold more points than that together, each ring keeps
+`n·max/total` of its points (at least 8, or all if it has fewer), at indices
+`⌊i·n/k⌋` from the ring's head: gaps of `⌊n/k⌋` or `⌈n/k⌉` points. The skip
+list is rebuilt, the ring starts at its lowest point again.
+
+### Checks
+
+- `tests/golden_isoroute/*.in` + `.out`: 47 scripts run through the classic
+  code (`reference/isoroute_harness.cpp`, built by
+  `reference/build-isoroute-harness.sh`, regenerated by
+  `reference/run-isoroute-golden.sh`). The Rust port must print the same
+  rings: same points in the same order, same skip lists, same bits.
+- `updtable.out`: the `UPDATE_STATE` macro for 9 states × 4 quadrants × 25
+  positions. `inttable.out`: 65,536 integer segment pairs plus near-miss
+  and near-touching cases for `TestIntersectionXY`.
+- A wider run, not in the normal test run: `DHRUVA_A6_FUZZ=<dir> cargo test
+  -p isochrone --test a6_golden -- --ignored fuzz`. At the time of the
+  port: 21,000 random scripts (pairs, reductions of 3 to 8 rings, 4 to 300
+  points, some on a coarse grid so points touch, wrong windings,
+  self-crossing rings, inverted regions on and off), all equal to the C++
+  bit for bit.

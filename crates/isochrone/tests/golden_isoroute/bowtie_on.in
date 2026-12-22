@@ -1,0 +1,6 @@
+ring A 1 4
+0 0
+2 2
+0 2
+2 0
+normalize A 1

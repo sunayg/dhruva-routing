@@ -7,3 +7,6 @@ publish = false
 
 [dependencies]
 libm = "0.2"
+
+[dev-dependencies]
+proptest = "1"
