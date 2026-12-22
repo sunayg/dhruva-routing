@@ -707,3 +707,34 @@ changed: the A5, A6 and A7 goldens pass unchanged.
   only if both are).
 - **A7 tests changed for A9**: `step_follow_water_is_not_there_yet` is
   gone (the step exists now).
+
+## A11: power boats end to end (`run.rs`, `result.rs`; no classic twin)
+
+Nothing here is ported from weather_routing_pi: it has no power boat. The
+design is §5.2; the tests are `tests/a11_power.rs` (and `trip/tests/power.rs`).
+
+- **Fuel.** `Leg::fuel_l` is `burn_l_h × dt_s / 3600`: hours under way times
+  the profile's burn. The profile has one burn (at cruise speed), so it is
+  used as fixed whatever speed waves leave; if a profile ever gives burn by
+  speed, `leg_data` is the one place to read it. `RoutePoint::fuel_used_l` is
+  the fuel used **before** the point (the start is 0, the end point is the
+  total). It used to include the leg leaving the point (an off-by-one found
+  here; no test covered it).
+- **Reserve warning.** `Warning::FuelBelowReserve` (from `run::fuel_warning`)
+  when the fuel used passes `tank_l − reserve_l` (≥ 0). It names the leg
+  (the route point it leaves), the place and the time the reserve is
+  reached on it (linear in fuel along the leg), the fuel the route needs and
+  the fuel above the reserve; `Warning::text()` gives the design's words.
+  No tank (`tank_l` 0 or not a number) means no warning. A run that did not
+  reach the end counts the part it has.
+- **Waves in the result.** `Leg::hs_m` is the height at the point;
+  `Leg::wave_class` is `Head` (≤ 45° off the bow), `Beam` (≤ 135°) or
+  `Following`, by the course through the water. A height with no direction
+  is `Head`, as for the limits. `None` with no waves.
+- **No wave forecast.** `Warning::WavesMissing` from
+  `DataMask::WAVES_MISSING` (A5), with `result::WAVES_MISSING_TEXT`. A
+  profile with no wave table and no wave limit is not told.
+- **The speed on a leg is the speed at its start** (as the classic, and as
+  `propagate`). A patch of rough sea narrower than one step can be jumped
+  over. The wave tests use 20 min steps (about 7 nm) and patches of 12 nm or
+  more for this reason.

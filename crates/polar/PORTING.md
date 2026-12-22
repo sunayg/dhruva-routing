@@ -115,3 +115,10 @@ our own polars from a separate Python script that follows the C++ line by
 line. They were **not** produced by running the upstream program (it needs
 wxWidgets). When real upstream output for one of our polars exists
 (`reference/`), check these against it.
+
+## A11: wave class
+
+`wave_class(heading_deg, from_deg)` (new, no classic twin) names the band the
+limits use: head (≤ 45° off the bow), beam (≤ 135°), following. A direction
+that is NaN is head seas, as in `PowerProfile::speed_kn`. The engine puts it
+on each leg of a power route (`isochrone::result::Leg::wave_class`).

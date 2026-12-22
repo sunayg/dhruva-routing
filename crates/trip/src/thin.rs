@@ -374,6 +374,20 @@ fn named_point(
     Some((kind, p.name.clone(), note))
 }
 
+/// Adds the fuel to the note: the reserve warning (design §5.2) if there is
+/// one, else the fuel used. Whole entries only, at most 300 characters.
+pub fn add_fuel_note(note: &mut String, total_l: f64, warned: Option<(f64, f64)>) {
+    let entry = match warned {
+        Some((needed_l, usable_l)) => {
+            format!(" {}", isochrone::result::fuel_text(needed_l, usable_l))
+        }
+        None => format!(" Fuel {total_l:.0} L."),
+    };
+    if note.chars().count() + entry.chars().count() <= NOTE_MAX_CHARS {
+        note.push_str(&entry);
+    }
+}
+
 /// The plugin's note: at most 300 characters, whole entries only.
 fn draft_note(trip: &Trip, points: &[TripPoint]) -> String {
     let mut note = format!("Leaves {}.", format_time(trip.departure_ms));

@@ -20,7 +20,7 @@ use crate::budget::{
 };
 use crate::config::{BoatModel, Config, Step};
 use crate::follow_water::{FollowWater, MAX_BATCH, Masked, speed_bound_kn};
-use crate::geo::{LatLon, gc_distance_nm, gc_inverse};
+use crate::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use crate::hazards::{CheckOptions, Hazards, MaskRequest, Segment};
 use crate::mask::{DistanceGrid, MAX_MASK_CELLS, Mask};
 
@@ -1134,6 +1134,11 @@ pub fn route(
             });
         }
     }
+    if let BoatModel::Power(p) = &cfg.boat
+        && let Some(w) = fuel_warning(p, &route_pts)
+    {
+        warnings.push(w);
+    }
     work.segments_asked = masked.asked.get();
     work.segments_masked_open = masked.cleared.get();
     let unchecked = route_pts.iter().filter(|p| p.depth_unchecked).count() as u32;
@@ -1149,6 +1154,52 @@ pub fn route(
         counts,
         work,
         route_check,
+    })
+}
+
+/// The reserve warning (design §5.2): the route burns more than the tank
+/// less the reserve. The warning names where on the route the fuel left
+/// falls below the reserve. `None` when no tank is given, or the fuel
+/// is enough.
+pub fn fuel_warning(p: &polar::PowerProfile, route: &[RoutePoint]) -> Option<Warning> {
+    if !(p.tank_l.is_finite() && p.tank_l > 0.0) {
+        return None;
+    }
+    let reserve = if p.reserve_l.is_finite() {
+        p.reserve_l.max(0.0)
+    } else {
+        0.0
+    };
+    let usable_l = (p.tank_l - reserve).max(0.0);
+    let needed_l = route.last().and_then(|r| r.fuel_used_l)?;
+    if needed_l <= usable_l {
+        return None;
+    }
+    // the first leg that ends with the reserve gone
+    let j = route
+        .windows(2)
+        .position(|w| w[1].fuel_used_l.is_some_and(|f| f > usable_l))?;
+    let (a, b) = (&route[j], &route[j + 1]);
+    let f0 = a.fuel_used_l.unwrap_or(0.0);
+    let f1 = b.fuel_used_l.unwrap_or(f0);
+    let frac = if f1 > f0 {
+        ((usable_l - f0) / (f1 - f0)).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let (bearing, dist) = gc_inverse(a.at, b.at);
+    let at = if frac >= 1.0 {
+        b.at
+    } else {
+        gc_destination(a.at, bearing, dist * frac)
+    };
+    let time_ms = a.time_ms + ((b.time_ms - a.time_ms) as f64 * frac).round() as i64;
+    Some(Warning::FuelBelowReserve {
+        needed_l,
+        usable_l,
+        leg: j as u32,
+        at,
+        time_ms,
     })
 }
 
@@ -1429,8 +1480,10 @@ fn best_route(
             };
             leg_data(cfg, weather, node.at, next.at, iso.time_ms, dt_s)
         });
-        if let (Some(l), BoatModel::Power(p)) = (&leg, &cfg.boat) {
-            fuel += p.burn_l_h * l.dt_s / 3600.0;
+        // fuel used up to this point: the leg that leaves it is not in it
+        let fuel_here = fuel;
+        if let Some(f) = leg.as_ref().and_then(|l| l.fuel_l) {
+            fuel += f;
         }
         out.push(RoutePoint {
             node: node_ids.get(j).copied().flatten(),
@@ -1438,7 +1491,7 @@ fn best_route(
             time_ms,
             at: node.at,
             leg,
-            fuel_used_l: matches!(cfg.boat, BoatModel::Power(_)).then_some(fuel),
+            fuel_used_l: matches!(cfg.boat, BoatModel::Power(_)).then_some(fuel_here),
             tacked: node.tacked,
             jibed: node.jibed,
             sail_plan_changed: node.sail_plan_changed,
@@ -1508,10 +1561,17 @@ fn leg_data(
         dist * (3600.0 / dt_s)
     };
     let (ctw, stw) = ground_to_water_frame(cog, sog, wd.current_dir_deg, wd.current_speed_kn);
-    let hs = weather
-        .waves(at, t_ms)
-        .map(|w| w.hs_m)
-        .filter(|h| h.is_finite());
+    let sea = weather.waves(at, t_ms).filter(|w| w.hs_m.is_finite());
+    let hs = sea.map(|w| w.hs_m);
+    // power boats: how the waves meet the heading, and the fuel burned
+    // (hours under way times the profile's burn, fixed as the speed falls)
+    let (wave_class, fuel_l) = match &cfg.boat {
+        BoatModel::Power(p) => (
+            sea.and_then(|w| polar::wave_class(ctw, w.dir_from_deg)),
+            Some(p.burn_l_h * dt_s / 3600.0),
+        ),
+        BoatModel::Sail(_) => (None, None),
+    };
     Some(Leg {
         cog_deg: cog,
         sog_kn: sog,
@@ -1523,6 +1583,8 @@ fn leg_data(
         current_kn: wd.current_speed_kn,
         current_dir_deg: wd.current_dir_deg,
         hs_m: hs,
+        wave_class,
+        fuel_l,
         dt_s,
     })
 }

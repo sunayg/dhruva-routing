@@ -60,6 +60,13 @@ pub struct Leg {
     pub current_dir_deg: f64,
     /// Significant wave height at the point, metres, if the weather has it.
     pub hs_m: Option<f64>,
+    /// How those waves meet the boat on this leg's heading (power boats
+    /// with a wave height at the point; a height with no direction counts
+    /// as head seas). `None` when there are no waves.
+    pub wave_class: Option<polar::WaveClass>,
+    /// Fuel burned on this leg, litres: power boats only (hours under way
+    /// times the profile's burn).
+    pub fuel_l: Option<f64>,
     /// Seconds from this point to the next.
     pub dt_s: f64,
 }
@@ -144,6 +151,19 @@ pub enum Warning {
     NonFinitePositions { step: u32, dropped: u32 },
     /// A power boat's profile uses waves and the forecast has none.
     WavesMissing,
+    /// A power boat's route burns more than the tank less the reserve
+    /// (planning advice, never an alarm; design §5.2). `needed_l` is the
+    /// fuel the whole route burns, `usable_l` the tank less the reserve
+    /// (never below 0). `leg` is the number of the route point the leg
+    /// leaves where the fuel left falls below the reserve, and `at` and
+    /// `time_ms` the place and time on that leg where it does.
+    FuelBelowReserve {
+        needed_l: f64,
+        usable_l: f64,
+        leg: u32,
+        at: LatLon,
+        time_ms: i64,
+    },
     /// The last leg to the end point could not be worked out (the classic
     /// says so with no number): the arrival time is the end of the step it
     /// was in, and the route stops at the nearest point of the last front.
@@ -161,6 +181,30 @@ pub enum Warning {
         class: SegmentClass,
         at: LatLon,
     },
+}
+
+/// What a run without a wave forecast says (design §5.2).
+pub const WAVES_MISSING_TEXT: &str =
+    "No wave forecast: speed not reduced for waves, wave limits not checked";
+
+/// "This route needs 410 L; you have 380 L above your reserve." (design
+/// §5.2), litres to the whole litre.
+pub fn fuel_text(needed_l: f64, usable_l: f64) -> String {
+    format!("This route needs {needed_l:.0} L; you have {usable_l:.0} L above your reserve.")
+}
+
+impl Warning {
+    /// The words for the person, for the warnings that have fixed words
+    /// (design §5.2); `None` for the others.
+    pub fn text(&self) -> Option<String> {
+        match self {
+            Warning::WavesMissing => Some(WAVES_MISSING_TEXT.to_string()),
+            Warning::FuelBelowReserve {
+                needed_l, usable_l, ..
+            } => Some(fuel_text(*needed_l, *usable_l)),
+            _ => None,
+        }
+    }
 }
 
 /// How much work a run did (design §7.4). Deterministic: the same request

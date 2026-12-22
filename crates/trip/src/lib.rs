@@ -183,6 +183,21 @@ pub enum TripWarning {
     NightArrival { name: String, time_ms: i64 },
     /// A departure from the start or a stop is in the dark.
     NightDeparture { name: String, time_ms: i64 },
+    /// A power boat's trip burns more than the tank less the reserve,
+    /// counted over all legs from the start (a stop does not refuel).
+    /// `leg` is the leg in which the fuel left falls below the reserve,
+    /// and `at` and `time_ms` the place and time. Planning advice only.
+    FuelBelowReserve {
+        leg: usize,
+        needed_l: f64,
+        usable_l: f64,
+        at: LatLon,
+        time_ms: i64,
+    },
+    /// A power boat's profile uses waves and the forecast of `leg` has
+    /// none: speed was not reduced for waves and wave limits were not
+    /// checked (`isochrone::result::WAVES_MISSING_TEXT`).
+    NoWaveForecast { leg: usize },
     /// Legs `first_leg..=last_leg` are past the end of the forecast.
     LegsPastForecast {
         first_leg: usize,
@@ -215,6 +230,8 @@ pub struct LegResult {
     pub distance_nm: f64,
     pub max_tws_kn: f64,
     pub max_hs_m: Option<f64>,
+    /// Fuel burned on this leg, litres (power boats; stays burn none).
+    pub fuel_l: Option<f64>,
 }
 
 /// What a named point of the trip is.
@@ -275,6 +292,8 @@ pub struct TripOutcome {
     /// Legs not routed (past the forecast, or after a leg that stopped).
     pub not_routed: Vec<usize>,
     pub warnings: Vec<TripWarning>,
+    /// Fuel burned over the legs routed, litres (power boats).
+    pub fuel_total_l: Option<f64>,
     /// The gate of each waypoint (`None` for a stop, a pass-through, or a
     /// gate that could not be made).
     pub gates: Vec<Option<Gate>>,
