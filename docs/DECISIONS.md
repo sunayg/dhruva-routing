@@ -14,3 +14,8 @@ them. Design-level choices are in the dhruva-nav design
 | 2026-12-23 | A3 | No whole-world grids; a `.wgrid` cannot cross 180° in v1 | Not needed for tests; the field store splits grids at 180° |
 | 2026-12-23 | A2 | Reference runner: the classic files build unpatched against wxBase and OpenCPN's `opencpn-libs` at 823c5d8 (upstream's own submodule pin); GSHHS land, waypoints and plugin messages stubbed | Spike gate passed; the vendor engine fallback is not needed |
 | 2026-12-23 | A2 | Weather into the classic code: GribRecords built in memory per time asked, u and v linear in time between `.wgrid` steps, classic spatial interpolation unchanged. The Rust side does the same (linear in time per grid point, u and v) | Both sides blend the same way |
+| 2026-12-23 | A4 | The classic `warn_zeros` quirk is kept: the first `0` cell of a polar is read as blank, later ones as real zeros | Parity with the classic reader |
+| 2026-12-23 | A4 | A boat file with no cross-over contours uses the `FastestPolar` rule directly (wind 0–40 kn), not the classic self-built contours. Golden boat files always carry explicit contours, so the comparison is not affected | Smaller port; porting the contour builder can come later |
+| 2026-12-23 | A4 | The polar estimation loop repeats only while a cell gets a number, with a cap on passes | The classic loop can hang when a fill gives NaN |
+| 2026-12-23 | A4 | Wind tables for power boats use a `Tws\ANGLE` header (our own, like `Hs\ANGLE`) | No classic format exists for them |
+| 2026-12-23 | Process | From A5 on, parallel helpers each work in their own git worktree and branch under `.worktrees/`, merged into main after review | Two helpers in one folder overwrote a file in A2/A4 |
