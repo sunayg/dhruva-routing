@@ -58,9 +58,19 @@ write_grid(
     range(0, 25, 3))
 # 4. wind from the north, for the "can't point inside 45 degrees" run
 write_grid("north.wgrid", 1, lambda c, la, lo, h: (0.0, -6.0)[c], range(0, 25, 3))
+# 5. the spike's wind, but a forecast of 6 hours only
+write_grid("spike_short.wgrid", 1, lambda c, la, lo, h: (6.0, 0.0)[c], range(0, 7, 3))
+# 6. a wind that turns by up to 100 degrees over a degree or so of latitude
+#    and longitude and over the day: fronts fold over and leave inverted
+#    regions (one in isochrone 9 of the "inverted" run)
+write_grid(
+    "chaos.wgrid", 1,
+    lambda c, la, lo, h: uv_from(
+        7.0, 270.0 + 100.0 * math.sin(5.0 * (lo + 5.0) + 0.3 * h) * math.cos(5.0 * (la - 50.0)))[c],
+    range(0, 25, 3))
 
 
-def scenario(name, desc, end, polar, wind, settings, current=None, steps=300):
+def scenario(name, desc, end, polar, wind, settings, current=None, steps=300, isochrones=None):
     sc = {
         "name": desc,
         "start": {"lat": 50.0, "lon": -5.0},
@@ -73,6 +83,10 @@ def scenario(name, desc, end, polar, wind, settings, current=None, steps=300):
     }
     if current:
         sc["current"] = current
+    if isochrones:
+        # the runner counts the turns of its loop (some only fetch weather);
+        # the Rust engine counts isochrones, the start included
+        sc["max_isochrones"] = isochrones
     with open(os.path.join(out, name + ".json"), "w") as f:
         json.dump(sc, f, indent=1)
         f.write("\n")
@@ -100,4 +114,25 @@ scenario("current", "a cross current, a cruiser polar, 70 nm east, 1 h, Runge-Ku
 scenario("upwind45", "wind from the north, 60 nm north, no angle under 45, 1 h",
          gc_dest(50.0, -5.0, 0.0, 60.0), "flat-6kn.pol", "north.wgrid",
          {"delta_time_s": 3600, "integrator": "newton", "from_deg": 45, "to_deg": 180,
-          "by_deg": 15, "max_diverted_course_deg": 180})
+          "by_deg": 15, "max_diverted_course_deg": 180,
+          "tacking_time_s": 90, "jibing_time_s": 60})
+scenario("inverted", "chaotic wind, a cruiser polar, 70 nm east, inverted regions on (a hole in isochrone 9)",
+         gc_dest(50.0, -5.0, 90.0, 70.0), "cruiser-35ft.pol", "chaos.wgrid",
+         {"delta_time_s": 3600, "integrator": "newton", "inverted_regions": True,
+          "max_search_angle_deg": 120, "by_deg": 5})
+# the same run stopped by its step limit while the front has the hole: the
+# route goes to the nearest point of a front with an inverted region
+scenario("inverted_stop", "the inverted run, stopped at isochrone 9 (which has the hole)",
+         gc_dest(50.0, -5.0, 90.0, 70.0), "cruiser-35ft.pol", "chaos.wgrid",
+         {"delta_time_s": 3600, "integrator": "newton", "inverted_regions": True,
+          "max_search_angle_deg": 120, "by_deg": 5}, steps=10, isochrones=10)
+scenario("maneuvers", "chaotic wind, a cruiser polar, 70 nm east with a minute lost in every tack and jibe",
+         gc_dest(50.0, -5.0, 90.0, 70.0), "cruiser-35ft.pol", "chaos.wgrid",
+         {"delta_time_s": 3600, "integrator": "newton", "max_search_angle_deg": 120,
+          "by_deg": 5, "tacking_time_s": 60, "jibing_time_s": 45})
+scenario("blocked", "wind over the 5 kn limit: nothing can move, 60 nm east",
+         gc_dest(50.0, -5.0, 90.0, 60.0), "flat-6kn.pol", "spike.wgrid",
+         {"delta_time_s": 3600, "integrator": "newton", "max_true_wind_kn": 5})
+scenario("forecast_ended", "60 nm east at 6 kn needs 10 h; the forecast has 6",
+         gc_dest(50.0, -5.0, 90.0, 60.0), "flat-6kn.pol", "spike_short.wgrid",
+         {"delta_time_s": 3600, "integrator": "newton"})

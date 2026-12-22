@@ -3,18 +3,19 @@
 // Task A7: whole runs against the classic C++ (`reference/runner.cpp`, the
 // weather_routing_pi v1.15.45.7 router built without OpenCPN).
 //
-// `testdata/a7/NAME.json` is a scenario, `NAME.ref.json` what the runner
-// printed for it (regenerate with `reference/make-a7-cases.py` and the
-// runner; see `reference/README.md`). Each test runs the same scenario with
-// the Rust engine and compares isochrone by isochrone, and the best route
-// point by point.
+// `testdata/a7/NAME.json` is a scenario, `NAME.ref.json.gz` what the runner
+// printed for it (regenerate with `reference/run-a7-golden.sh`; see
+// `reference/README.md`). Each test runs the same scenario with the Rust
+// engine and compares isochrone by isochrone (ring and point counts, every
+// point), the statistics the classic keeps, and the best route point by
+// point (place, time, leg figures, depth, tacks and jibes).
 
 mod support;
 
 use isochrone::config::{BoatModel, Config, Integrator};
 use isochrone::geo::LatLon;
 use isochrone::hazards::NoHazards;
-use isochrone::result::{Finish, NoControl, Outcome};
+use isochrone::result::{BlockReason, Finish, NoControl, Outcome, Warning};
 use isochrone::run::{Request, route};
 use isochrone::weather::GridWeather;
 use isochrone::wgrid::Grid;
@@ -28,6 +29,17 @@ fn testdata() -> PathBuf {
 
 fn read(path: &std::path::Path) -> Vec<u8> {
     std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// What the classic runner printed, un-gzipped.
+fn read_ref(name: &str) -> J {
+    use std::io::Read;
+    let path = testdata().join("a7").join(format!("{name}.ref.json.gz"));
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(read(&path).as_slice())
+        .read_to_string(&mut text)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    parse(&text)
 }
 
 /// The scenario as the runner reads it, run by the Rust engine.
@@ -60,6 +72,7 @@ fn run_scenario(name: &str) -> (J, Outcome) {
     cfg.tacking_time_s = d("tacking_time_s", 0.0);
     cfg.jibing_time_s = d("jibing_time_s", 0.0);
     cfg.sail_plan_change_time_s = d("sail_plan_change_time_s", 0.0);
+    cfg.max_true_wind_kn = d("max_true_wind_kn", 50.0);
     cfg.optimize_tacking = st.get("optimize_tacking").bool_or(false);
     cfg.inverted_regions = st.get("inverted_regions").bool_or(false);
 
@@ -81,7 +94,13 @@ fn run_scenario(name: &str) -> (J, Outcome) {
         cfg,
     );
     req.max_points = 1_000_000;
-    req.max_steps = sc.f("max_steps") as u32;
+    // the runner counts turns of its loop, some of which only fetch weather;
+    // a scenario that stops early says how many isochrones that is
+    req.max_steps = if sc.has("max_isochrones") {
+        sc.f("max_isochrones") as u32
+    } else {
+        sc.f("max_steps") as u32
+    };
     let out = route(&req, &w, &NoHazards, &mut NoControl).expect("a run");
     (sc, out)
 }
@@ -101,6 +120,12 @@ struct Report {
     route_len: (usize, usize),
     max_route_diff_deg: f64,
     route_time_diffs: usize,
+    /// Route points whose depth, or tacked or jibed flag, differ.
+    route_depth_diffs: usize,
+    route_flag_diffs: usize,
+    /// The classic's statistics against ours: isochrones, rings, holes,
+    /// points.
+    stats: ([u64; 4], [u64; 4]),
     /// Largest differences of the leg figures: cog, sog, ctw, stw, tws, twd,
     /// twa, current speed, current direction, dt.
     max_leg_diff: [f64; 10],
@@ -119,8 +144,7 @@ fn angle_diff(a: f64, b: f64) -> f64 {
 
 fn compare(name: &str) -> Report {
     let (_, out) = run_scenario(name);
-    let ref_path = testdata().join("a7").join(format!("{name}.ref.json"));
-    let r = parse(&String::from_utf8(read(&ref_path)).unwrap());
+    let r = read_ref(name);
     let mut rep = Report::default();
     let r_isos = r.get("isochrones").arr();
     rep.isochrones = (out.isochrones.len(), r_isos.len());
@@ -171,11 +195,47 @@ fn compare(name: &str) -> Report {
             rep.structure_diff = Some(format!("isochrone {k}: {w}"));
         }
     }
+    let st = r.get("statistics");
+    let holes: u64 = out
+        .isochrones
+        .iter()
+        .flat_map(|i| i.rings.iter())
+        .filter(|r| r.inverted)
+        .count() as u64;
+    let rings: u64 = out.isochrones.iter().map(|i| i.rings.len() as u64).sum();
+    let points: u64 = out
+        .isochrones
+        .iter()
+        .flat_map(|i| i.rings.iter())
+        .map(|r| r.points.len() as u64)
+        .sum();
+    rep.stats = (
+        [out.isochrones.len() as u64, rings, holes, points],
+        [
+            st.f("isochrones") as u64,
+            st.f("routes") as u64,
+            st.f("inverted_routes") as u64,
+            st.f("positions") as u64,
+        ],
+    );
     let ref_arrival = r.f("arrival_ms") as i64;
     rep.arrival_diff_ms = out.arrival_ms.unwrap_or(-1) - ref_arrival;
     let r_route = r.get("route").arr();
     rep.route_len = (out.route.len(), r_route.len());
+    let mut prev_counts: Option<(f64, f64)> = None;
     for (mine, theirs) in out.route.iter().zip(r_route) {
+        // the classic keeps counters, not flags: a flag is a counter that
+        // went up since the point before
+        let (tacks, jibes) = (theirs.f("tacks"), theirs.f("jibes"));
+        if let Some((pt, pj)) = prev_counts
+            && (mine.tacked != (tacks > pt) || mine.jibed != (jibes > pj))
+        {
+            rep.route_flag_diffs += 1;
+        }
+        prev_counts = Some((tacks, jibes));
+        if f64::from(mine.depth) != theirs.f("depth") {
+            rep.route_depth_diffs += 1;
+        }
         let dd = (mine.at.lat_deg - theirs.f("lat"))
             .abs()
             .max((mine.at.lon_deg - theirs.f("lon")).abs());
@@ -212,11 +272,13 @@ fn compare(name: &str) -> Report {
 }
 
 /// Achieved against the classic C++ (g++ -O2 -ffp-contract=off, glibc libm)
-/// on the three scenarios: isochrone points within 8e-11° (one or two steps
-/// of the 2e-11° snap: `libm` and glibc differ in the last bit now and then),
-/// step lengths within 9e-7 s, the arrival to the millisecond, the route
-/// within 4e-11° and its figures within 1e-6. These limits sit one order of
-/// magnitude above that.
+/// on the nine scenarios: isochrone points within 1.0e-10° (a few steps of
+/// the 2e-11° snap: `libm` and glibc differ in the last bit now and then),
+/// step lengths within 1.1e-7 s, the arrival to the millisecond, the route
+/// within 4e-11° and its leg figures within 8.6e-7 (the longest, a time in
+/// seconds). Point, ring and isochrone counts, the classic's statistics,
+/// route depths and tack and jibe flags agree exactly. The limits below
+/// sit one to two orders of magnitude above that.
 const POINT_TOL_DEG: f64 = 1e-9;
 const DELTA_TOL_S: f64 = 1e-5;
 const LEG_TOL: f64 = 1e-5;
@@ -242,6 +304,9 @@ fn assert_matches_classic(name: &str) {
     assert_eq!(rep.route_len.0, rep.route_len.1, "{name}: route length");
     assert!(rep.max_route_diff_deg <= POINT_TOL_DEG, "{name}: {rep:?}");
     assert_eq!(rep.route_time_diffs, 0, "{name}: route times");
+    assert_eq!(rep.route_depth_diffs, 0, "{name}: route depths");
+    assert_eq!(rep.route_flag_diffs, 0, "{name}: tacked or jibed flags");
+    assert_eq!(rep.stats.0, rep.stats.1, "{name}: statistics");
     for (i, d) in rep.max_leg_diff.iter().enumerate() {
         assert!(*d <= LEG_TOL, "{name}: leg figure {i} is {d} off: {rep:?}");
     }
@@ -264,14 +329,107 @@ fn veering_wind_matches_the_classic() {
     // route stops at the nearest point: both sides agree on that too
     let (_, out) = run_scenario("veering");
     assert_eq!(out.finish, Finish::Reached);
-    assert!(
-        out.warnings
-            .contains(&isochrone::result::Warning::ArrivalEstimated)
-    );
+    assert!(out.warnings.contains(&Warning::ArrivalEstimated));
     assert_matches_classic("veering");
 }
 
 #[test]
 fn cross_current_with_runge_kutta_matches_the_classic() {
     assert_matches_classic("current");
+}
+
+#[test]
+fn upwind_tacking_matches_the_classic() {
+    // no angle under 45 degrees to the wind, 90 s lost in a tack and 60 s
+    // in a jibe: the route tacks, and the penalties show in the times
+    let (_, out) = run_scenario("upwind45");
+    assert_eq!(out.finish, Finish::Reached);
+    assert!(out.route.iter().filter(|p| p.tacked).count() >= 2);
+    assert_matches_classic("upwind45");
+}
+
+#[test]
+fn tacks_and_jibes_with_penalties_match_the_classic() {
+    let (_, out) = run_scenario("maneuvers");
+    assert_eq!(out.finish, Finish::Reached);
+    assert!(out.route.iter().any(|p| p.jibed), "no jibe on the route");
+    assert_matches_classic("maneuvers");
+}
+
+#[test]
+fn inverted_regions_match_the_classic() {
+    // an isochrone of this run has a hole; the points of every ring, and
+    // which rings are holes, agree
+    let (_, out) = run_scenario("inverted");
+    assert_eq!(out.finish, Finish::Reached);
+    let holes: usize = out
+        .isochrones
+        .iter()
+        .flat_map(|i| i.rings.iter())
+        .filter(|r| r.inverted)
+        .count();
+    assert_eq!(holes, 1, "the scenario is meant to have one hole");
+    assert_matches_classic("inverted");
+}
+
+#[test]
+fn the_nearest_point_of_a_front_with_a_hole_matches_the_classic() {
+    // stopped at the isochrone that has the hole: the route runs to the
+    // nearest point of that front
+    let (_, out) = run_scenario("inverted_stop");
+    assert_eq!(out.finish, Finish::StepLimit { max_steps: 10 });
+    assert!(
+        out.isochrones
+            .last()
+            .unwrap()
+            .rings
+            .iter()
+            .any(|r| r.inverted)
+    );
+    assert!(out.arrival_ms.is_none());
+    assert_matches_classic("inverted_stop");
+}
+
+#[test]
+fn a_forecast_that_ends_matches_the_classic() {
+    let (_, out) = run_scenario("forecast_ended");
+    assert!(
+        matches!(out.finish, Finish::ForecastEnded { .. }),
+        "{:?}",
+        out.finish
+    );
+    assert_matches_classic("forecast_ended");
+}
+
+#[test]
+fn a_blocked_run_matches_the_classic() {
+    let (_, out) = run_scenario("blocked");
+    let Finish::Blocked { step, reason, .. } = out.finish else {
+        panic!("{:?}", out.finish);
+    };
+    assert_eq!((step, reason), (1, BlockReason::NoPointCouldMove));
+    assert_eq!(out.isochrones.len(), 1);
+    assert_matches_classic("blocked");
+}
+
+/// Prints how far each scenario is from the classic (`A7_REPORT=1`, with
+/// `--nocapture`): where the tolerances above come from.
+#[test]
+fn report_how_close_each_scenario_is() {
+    if std::env::var("A7_REPORT").is_err() {
+        return;
+    }
+    for name in [
+        "spike",
+        "veering",
+        "current",
+        "upwind45",
+        "maneuvers",
+        "inverted",
+        "inverted_stop",
+        "forecast_ended",
+        "blocked",
+    ] {
+        eprintln!("{name}: {:?}", compare(name));
+    }
 }

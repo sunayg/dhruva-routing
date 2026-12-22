@@ -60,6 +60,17 @@ impl IsoPoint for LatLon {
     }
 }
 
+/// Lengths and capacities of a pool's arrays ([`Pool::slots`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolSlots {
+    pub pos_len: usize,
+    pub pos_cap: usize,
+    pub skip_len: usize,
+    pub skip_cap: usize,
+    pub route_len: usize,
+    pub route_cap: usize,
+}
+
 /// What [`Pool::extract`] gives back.
 pub struct Extracted<P: IsoPoint> {
     /// The fresh pool.
@@ -521,6 +532,20 @@ impl<P: IsoPoint> Pool<P> {
     /// Points in use over the whole pool.
     pub fn live_points(&self) -> usize {
         self.live_points
+    }
+
+    /// How many slots the pool's three arrays hold and have room for: the
+    /// memory the pool takes is the capacity, not the length (a `Vec`
+    /// grows by doubling).
+    pub fn slots(&self) -> PoolSlots {
+        PoolSlots {
+            pos_len: self.pos.len(),
+            pos_cap: self.pos.capacity(),
+            skip_len: self.skips.len(),
+            skip_cap: self.skips.capacity(),
+            route_len: self.routes.len(),
+            route_cap: self.routes.capacity(),
+        }
     }
 
     /// Point slots in the pool, deleted ones included (compare with
@@ -1008,6 +1033,15 @@ impl<P: IsoPoint> Pool<P> {
             dead_skipped: 0,
             rings_dropped: 0,
         };
+        // Room for what is kept, asked for once and exactly: no doubling
+        // slack, and the caller can count the bytes (`budget.rs`). The skip
+        // lists are at most the live entries of this pool.
+        let points: usize = roots.iter().map(|&r| self.tree_points(r)).sum();
+        let rings: usize = roots.iter().map(|&r| self.tree_rings(r)).sum();
+        let skips = self.skips.iter().filter(|s| s.live).count();
+        ex.pool.pos.reserve_exact(points);
+        ex.pool.skips.reserve_exact(skips.min(points));
+        ex.pool.routes.reserve_exact(rings);
         for &r in roots {
             if let Some(n) = self.extract_one(&mut ex, r, None) {
                 ex.routes.push(n);

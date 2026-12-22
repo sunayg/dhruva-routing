@@ -1,0 +1,19 @@
+{
+ "name": "60 nm east at 6 kn needs 10 h; the forecast has 6",
+ "start": {
+  "lat": 50.0,
+  "lon": -5.0
+ },
+ "end": {
+  "lat": 49.98961538496801,
+  "lon": -3.4455483933215345
+ },
+ "departure_ms": 1798761600000,
+ "polar": "../polars/flat-6kn.pol",
+ "wind": "spike_short.wgrid",
+ "settings": {
+  "delta_time_s": 3600,
+  "integrator": "newton"
+ },
+ "max_steps": 300
+}

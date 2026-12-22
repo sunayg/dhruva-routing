@@ -17,7 +17,9 @@
   "from_deg": 45,
   "to_deg": 180,
   "by_deg": 15,
-  "max_diverted_course_deg": 180
+  "max_diverted_course_deg": 180,
+  "tacking_time_s": 90,
+  "jibing_time_s": 60
  },
  "max_steps": 300
 }

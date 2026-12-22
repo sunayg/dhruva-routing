@@ -69,6 +69,10 @@ pub struct RoutePoint {
     /// The number in the run's route tree (see [`Ring::nodes`]); `None` for
     /// the end point itself, which is not in any isochrone.
     pub node: Option<u32>,
+    /// How many isochrones lie between the start and this point (the start
+    /// is 0, the end point is one more than the point before it). The point
+    /// is on the isochrone of this number (or a copy of it in a later one).
+    pub depth: u32,
     pub time_ms: i64,
     pub at: LatLon,
     /// The leg to the next point; `None` at the last point.
@@ -97,10 +101,27 @@ pub enum Finish {
     /// the time with no forecast. The route is to that nearest point.
     ForecastEnded { short_by_nm: f64, at_ms: i64 },
     /// No point could move on at isochrone number `step` (the first one is
-    /// the start, number 0). `reasons` counts why, over that step. The
-    /// route is to the nearest point of the last front. Also what a run
-    /// that used up its step limit says (with [`Warning::StepLimit`]).
-    Blocked { step: u32, reasons: Counts },
+    /// the start, number 0). `reasons` counts why, over that step, and
+    /// `reason` says what kind of block it was. The route is to the nearest
+    /// point of the last front.
+    Blocked {
+        step: u32,
+        reasons: Counts,
+        reason: BlockReason,
+    },
+    /// The run made `max_steps` isochrones and the front still did not hold
+    /// the end. The route is to the nearest point of the last front.
+    StepLimit { max_steps: u32 },
+}
+
+/// What kind of block ended a run with [`Finish::Blocked`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockReason {
+    /// Every point was refused (see the counts).
+    NoPointCouldMove,
+    /// The departure time is before the first step of the forecast, so
+    /// there is no weather to start from.
+    DepartureBeforeForecast,
 }
 
 /// Something the person should be told, that is not a failure.
@@ -120,17 +141,16 @@ pub enum Warning {
     DepthNotChecked { legs: u32 },
     /// Candidates with a position that is not a number were dropped.
     NonFinitePositions { step: u32, dropped: u32 },
-    /// The step limit was reached before the end.
-    StepLimit { max_steps: u32 },
     /// A power boat's profile uses waves and the forecast has none.
     WavesMissing,
     /// The last leg to the end point could not be worked out (the classic
     /// says so with no number): the arrival time is the end of the step it
     /// was in, and the route stops at the nearest point of the last front.
     ArrivalEstimated,
-    /// The safety check answered with the wrong number of results at this
-    /// step; the segments left without an answer were rejected.
-    HazardAnswerShort { step: u32 },
+    /// The safety check answered with a different number of results than
+    /// segments asked about (at this step, or `step` = the last isochrone
+    /// for the last leg to the end). The whole batch was refused.
+    HazardAnswerWrongLength { step: u32 },
 }
 
 /// How much work a run did (design §7.4). Deterministic: the same request
@@ -145,6 +165,10 @@ pub struct Work {
     /// Points handed to the merge (the copies of the old front and the new
     /// ones), all steps together.
     pub points_merged: u64,
+    /// The most the run counted itself holding at any of its checks, bytes
+    /// (design §7.3): what the heap may reach, by the fixed figures of
+    /// `budget.rs`. Deterministic, like the other counts.
+    pub peak_bytes: u64,
 }
 
 /// A finished run.
@@ -184,6 +208,9 @@ pub enum Error {
         needed_bytes: u64,
         /// What it may hold (80% of the budget), bytes.
         limit_bytes: u64,
+        /// The isochrones made before it stopped (the caller may show
+        /// them, as for a cancelled run).
+        partial: Box<Partial>,
     },
     /// The request cannot be run: a number is not finite, or a setting is
     /// not there yet.
@@ -198,6 +225,7 @@ impl core::fmt::Display for Error {
                 step,
                 needed_bytes,
                 limit_bytes,
+                ..
             } => write!(
                 f,
                 "route too big at isochrone {step}: {needed_bytes} bytes needed, \

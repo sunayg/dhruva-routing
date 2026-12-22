@@ -13,3 +13,5 @@ Each fixture, where it came from, and its licence.
 | polars/flat-6kn.pol.bz2 | `bzip2 -9` of flat-6kn.pol (tests the `.bz2` reader) | GPL-3.0-or-later |
 | a5/*.wgrid | Written by `reference/make-a5-wgrids.py` (tiny uniform, veering and current grids for the propagate tests, and uniform wind at 170°E, 160°W, 180°, 70°N in June) | GPL-3.0-or-later |
 | polars/two-sail.xml, two-sail-*.contours | Written for this repo (a boat with the light racer for angles under 100° and the cruiser over 100°, both contour attributes on both polars; for the sail-plan-change golden case) | GPL-3.0-or-later |
+| a7/*.wgrid, a7/*.json | Written by `reference/make-a7-cases.py` (weather grids and the nine whole-run scenarios of Task A7) | GPL-3.0-or-later |
+| a7/*.ref.json.gz | The classic runner's answer for each scenario (`reference/run-a7-golden.sh`; output of weather_routing_pi v1.15.45.7, GPL-3.0-or-later, `gzip -9n`) | GPL-3.0-or-later |

@@ -166,19 +166,47 @@ cmake --build <build dir> --target propagate-harness
 
 ## Whole-run references (Task A7)
 
-`make-a7-cases.py DIR` writes four scenarios and their weather into
-`testdata/a7/` (`spike`, `veering`, `current`, `upwind45`). Their
-`NAME.ref.json` is the runner's output:
+`make-a7-cases.py DIR` writes the scenarios and their weather into
+`testdata/a7/` (`spike`, `veering`, `current`, `upwind45`, `maneuvers`,
+`inverted`, `inverted_stop`, `forecast_ended`, `blocked`). Their
+`NAME.ref.json.gz` is the runner's output, gzipped (`gzip -9n`). One
+command does all of it:
 
 ```sh
-python3 -I reference/make-a7-cases.py testdata/a7
 ln -s <upstream> reference/upstream; ln -s <opencpn-libs> reference/opencpn-libs
 cmake -S reference -B <build dir> && cmake --build <build dir> --target runner
-(cd testdata/a7 && for n in spike veering current upwind45; do
-   <build dir>/runner $n.json $n.ref.json 2>/dev/null; done)
+DHRUVA_A7_RUNNER=<build dir>/runner reference/run-a7-golden.sh testdata/a7
 ```
 
-`crates/isochrone/tests/a7_golden.rs` compares spike, veering and current
-(the `upwind45` reference is there for A8; it takes 4 s in the classic).
-The runner truncates the arrival to whole milliseconds, as the plugin does
-(`wxTimeSpan::Milliseconds(1000 * mindt)`); it used to round.
+`crates/isochrone/tests/a7_golden.rs` compares all nine. The runner
+truncates the arrival to whole milliseconds, as the plugin does
+(`wxTimeSpan::Milliseconds(1000 * mindt)`); it used to round. A scenario
+can carry `max_steps` (the runner's loop turns, some of which only fetch
+weather) and `max_isochrones` (what the Rust engine stops at).
+
+Per route point the runner also prints `depth` (its place in the chain of
+parents), and the classic's counters `tacks`, `jibes` and `spc`; the test
+turns a counter that went up into a `tacked` or `jibed` flag.
+
+### The runner's `UpdateDestination` is a reimplementation
+
+`RouteMapOverlay::UpdateDestination` (`RouteMapOverlay.cpp:1682`) needs the
+whole plugin (`RouteMapOverlay` is a GUI class with locks and a thread), so
+`runner.cpp` does the same work in `main`. It was checked line by line
+against upstream:
+
+- **Same:** the second-last isochrone, each of its routes through the real
+  `IsoRoute::PropagateToEnd` with `time`, `UsedDeltaTime`, `grib` of that
+  isochrone; the `mindt`, `minH`, `endp`, tack, jibe and data-mask results;
+  the arrival `time + Milliseconds(1000 * mindt)`, truncated; the upper
+  bound `time + 1000 * (int64)delta` when `mindt` is infinite; the fallback
+  to `ClosestPosition` when it is; the route as the chain of parents of
+  `endp` plus the end point.
+- **Different, on purpose:** upstream sets `isochrone->delta = mindt` (so a
+  later `GetPlotData` takes the last leg's time from the isochrone); the
+  runner passes `mindt` to `GetPlotData` itself. Upstream builds the end as
+  `new Position(..., endp->polar, endp->tacks + mintacked, ...)`; the runner
+  prints those counters. Upstream does it only when `ReachedDestination()`
+  and falls back to `ClosestPosition` with fewer than two isochrones; the
+  runner too.
+- `RouteMap::ClosestPosition` itself is the real one (`RunnerMap::Closest`).

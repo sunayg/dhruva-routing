@@ -843,6 +843,9 @@ struct Fixed {
 }
 
 impl Weather for Fixed {
+    fn covers(&self, _: i64, _: bool) -> isochrone::weather::Coverage {
+        isochrone::weather::Coverage::Covered
+    }
     fn wind(&self, _: LatLon, _: i64) -> Option<(f64, f64)> {
         None // not used: propagate asks for the polar form
     }

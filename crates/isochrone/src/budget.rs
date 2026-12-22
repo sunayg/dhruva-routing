@@ -13,16 +13,44 @@ pub const LIMIT_NUM: u64 = 8;
 pub const LIMIT_DEN: u64 = 10;
 
 /// Bytes a stored isochrone point takes: its coordinates and its node id.
-pub const STORED_POINT_BYTES: u64 = 32;
-/// Bytes a point of the live ring pool takes (point node and skip entry).
-pub const POOL_POINT_BYTES: u64 = 128;
+pub const STORED_POINT_BYTES: u64 = 24;
+/// Bytes a slot of the ring pool takes: a point, a skip entry, a ring.
+pub const POS_NODE_BYTES: u64 = 72;
+pub const SKIP_NODE_BYTES: u64 = 40;
+pub const ROUTE_NODE_BYTES: u64 = 96;
 /// Bytes a node of the route tree takes (a point and how it was reached).
 pub const NODE_BYTES: u64 = 96;
-/// Bytes one ring takes besides its points.
+/// Bytes one stored ring takes besides its points.
 pub const RING_BYTES: u64 = 128;
-/// What a candidate costs while a step is being built: a pool point, its
-/// node, and the working copy.
-pub const CANDIDATE_BYTES: u64 = POOL_POINT_BYTES + NODE_BYTES + 32;
+/// What one heading costs while a point's fan is being built: the
+/// candidate `Position`, its tree `Node`, the ring point, and the tuple the
+/// ring is made from.
+pub const HEADING_TEMP_BYTES: u64 = 320;
+/// What one point costs while `extract` makes the second pool and its two
+/// tables of old-to-new ids, and the step's list of point ids and ring
+/// walks: on top of the pool slots themselves.
+pub const EXTRACT_TEMP_BYTES: u64 = 240;
+/// What walking a ring of the live front costs per point (the list of its
+/// points, the list of rings).
+pub const WALK_POINT_BYTES: u64 = 16;
+/// What one isochrone costs in the run's list of them, and its `Front`.
+pub const ISO_BYTES: u64 = 96;
+/// What one point of the second-last isochrone costs while the last leg to
+/// the end is worked out: a candidate, its segment, the answer to it.
+pub const LAST_LEG_POINT_BYTES: u64 = 320;
+
+/// What a `Vec` of `len` items with room for `cap` takes, in addition to
+/// what it holds, at the moment it grows to take `add` more: the new
+/// allocation, while the old one is still there (a reallocation may copy).
+/// Zero when there is room.
+pub fn growth_bytes(cap: usize, len: usize, add: usize, item_bytes: u64) -> u64 {
+    let need = len.saturating_add(add);
+    if need <= cap {
+        return 0;
+    }
+    let new_cap = need.max(cap.saturating_mul(2)).max(4);
+    (new_cap as u64).saturating_mul(item_bytes)
+}
 
 /// How much a run may hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

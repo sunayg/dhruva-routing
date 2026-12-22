@@ -444,6 +444,7 @@ int main(int argc, char** argv) {
   RouteMapConfiguration rc = map.GetConfiguration();
   Position* dest = nullptr;
   double end_mindt = NAN;
+  bool end_tacked = false, end_jibed = false, end_spc = false;
   int64_t end_ms = -1;
   size_t dest_parent_iso = 0;
   if (reached && origin.size() >= 2) {
@@ -456,6 +457,7 @@ int main(int argc, char** argv) {
     Position* endp = nullptr;
     bool tacked = false, jibed = false, spc = false;
     DataMask mask = DataMask::NONE;
+    // (what UpdateDestination hands to `new Position(...)`)
     for (auto it = iso->routes.begin(); it != iso->routes.end(); ++it) {
       rc.grib = iso->m_Grib;
       rc.grib_is_data_deficient = iso->m_Grib_is_data_deficient;
@@ -467,6 +469,9 @@ int main(int argc, char** argv) {
     // and wxTimeSpan(0, 0, delta) both take a wxLongLong made from a double.
     if (!std::isinf(mindt) && endp) {
       dest = endp;  // the parent of the arrival; the arrival itself is the end
+      end_tacked = tacked;
+      end_jibed = jibed;
+      end_spc = spc;
       end_mindt = mindt;
       end_ms = to_ms(iso->time) + (int64_t)(mindt * 1000.0);
     } else {
@@ -596,16 +601,21 @@ int main(int argc, char** argv) {
     }
     fprintf(o,
             "%s\n  {\"time_ms\": %lld, \"lat\": %.17g, \"lon\": %.17g, "
+            "\"depth\": %zu, \"tacks\": %d, \"jibes\": %d, \"spc\": %d, "
             "\"leg\": %s}",
-            fr ? "" : ",", (long long)t, p->lat, p->lon, leg.c_str());
+            fr ? "" : ",", (long long)t, p->lat, p->lon, i, p->tacks, p->jibes,
+            p->sail_plan_changes, leg.c_str());
     fr = false;
   }
   // `dest` is the parent of the arrival: the arrival is the end point itself
   if (dest)
     fprintf(o,
             "%s\n  {\"time_ms\": %lld, \"lat\": %.17g, \"lon\": %.17g, "
+            "\"depth\": %zu, \"tacks\": %d, \"jibes\": %d, \"spc\": %d, "
             "\"leg\": null}",
-            fr ? "" : ",", (long long)end_ms, rc.EndLat, rc.EndLon);
+            fr ? "" : ",", (long long)end_ms, rc.EndLat, rc.EndLon,
+            chain.size(), dest->tacks + (int)end_tacked,
+            dest->jibes + (int)end_jibed, dest->sail_plan_changes + (int)end_spc);
   fputs("\n ]\n}\n", o);
   fclose(o);
 

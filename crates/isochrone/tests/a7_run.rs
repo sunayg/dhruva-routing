@@ -7,12 +7,16 @@
 use isochrone::config::{BoatModel, Config, Integrator};
 use isochrone::geo::{LatLon, gc_destination, gc_inverse};
 use isochrone::hazards::{CheckOptions, Hazards, NoHazards, Segment, SegmentCheck, SegmentClass};
-use isochrone::result::{Control, Error, Finish, NoControl, Outcome, Progress, Warning};
+use isochrone::result::{
+    BlockReason, Control, Error, Finish, NoControl, Outcome, Progress, Warning,
+};
 use isochrone::run::{Request, route};
 use isochrone::weather::GridWeather;
 use isochrone::wgrid::{Grid, Quantity};
 use polar::{Boat, Polar};
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 const T0: i64 = 1_798_761_600_000; // 2027-01-01T00:00:00Z
 const HOUR_MS: i64 = 3_600_000;
@@ -195,7 +199,7 @@ fn blocked_reports_reasons() {
     let mut cfg = config(start, end);
     cfg.max_true_wind_kn = 5.0;
     let out = run_ok(&request(start, end, cfg), &w);
-    let Finish::Blocked { step, reasons } = out.finish else {
+    let Finish::Blocked { step, reasons, .. } = out.finish else {
         panic!("finish {:?}", out.finish);
     };
     assert_eq!(step, 1);
@@ -278,6 +282,7 @@ fn budget_stops_with_too_big_not_panic() {
         step,
         needed_bytes,
         limit_bytes,
+        ..
     }) = route(&req, &w, &NoHazards, &mut NoControl)
     else {
         panic!("expected TooBig");
@@ -499,7 +504,7 @@ fn a_short_hazard_answer_rejects_the_segments_it_left_out() {
     assert!(
         out.warnings
             .iter()
-            .any(|w| matches!(w, Warning::HazardAnswerShort { .. }))
+            .any(|w| matches!(w, Warning::HazardAnswerWrongLength { .. }))
     );
 }
 
@@ -518,4 +523,362 @@ fn step_follow_water_is_not_there_yet() {
         panic!("expected Unsupported");
     };
     assert!(why.contains("A9"), "{why}");
+}
+
+// ------------------------------------------------- review fixes (A7) ----
+
+/// A current that is the same everywhere, for `hours + 1` steps.
+fn uniform_current(u_ms: f32, v_ms: f32, hours: usize) -> Grid {
+    let (cols, rows) = (41u32, 41u32);
+    let steps = hours + 1;
+    let mut values = Vec::new();
+    for _ in 0..steps {
+        values.extend(std::iter::repeat_n(u_ms, (cols * rows) as usize));
+        values.extend(std::iter::repeat_n(v_ms, (cols * rows) as usize));
+    }
+    let times = (0..steps as i64).map(|h| T0 + h * HOUR_MS).collect();
+    Grid::new(
+        Quantity::Current,
+        [47.0, -9.0, 53.0, 0.0],
+        cols,
+        rows,
+        times,
+        values,
+    )
+    .expect("grid")
+}
+
+#[test]
+fn too_big_keeps_the_partial_isochrones() {
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 120.0);
+    let w = uniform_wind(6.0, 90.0, 60);
+    let mut req = request(start, end, config(start, end));
+    req.budget_bytes = 400_000;
+    let r = route(&req, &w, &NoHazards, &mut NoControl);
+    let Err(Error::TooBig { step, partial, .. }) = r else {
+        panic!("expected TooBig, got {:?}", r.map(|o| o.finish));
+    };
+    assert!(step > 1);
+    assert!(
+        partial.isochrones.len() >= step as usize,
+        "{}",
+        partial.isochrones.len()
+    );
+    assert_eq!(partial.isochrones[0].time_ms, T0);
+    assert_eq!(partial.work.isochrones as usize, partial.isochrones.len());
+    assert!(partial.work.candidates > 0);
+    // even a first fan that does not fit leaves the start behind
+    req.budget_bytes = 10_000;
+    let Err(Error::TooBig { partial, .. }) = route(&req, &w, &NoHazards, &mut NoControl) else {
+        panic!("expected TooBig");
+    };
+    assert!(partial.isochrones.len() <= 1);
+}
+
+#[test]
+fn a_step_limit_is_its_own_finish() {
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 60.0);
+    let w = uniform_wind(6.0, 90.0, 60);
+    let mut req = request(start, end, config(start, end));
+    req.max_steps = 3;
+    let out = run_ok(&req, &w);
+    assert_eq!(out.finish, Finish::StepLimit { max_steps: 3 });
+    assert_eq!(out.isochrones.len(), 3);
+    assert!(out.arrival_ms.is_none());
+    assert!(out.route.len() >= 2, "a route to the nearest point");
+    assert!(
+        out.warnings.is_empty(),
+        "the finish says it, not a warning: {:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn a_departure_before_the_forecast_is_blocked_not_forecast_ended() {
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 60.0);
+    let w = uniform_wind(6.0, 90.0, 60);
+    let mut req = request(start, end, config(start, end));
+    req.departure_ms = T0 - 2 * HOUR_MS;
+    let out = run_ok(&req, &w);
+    let Finish::Blocked { step, reason, .. } = out.finish else {
+        panic!("finish {:?}", out.finish);
+    };
+    assert_eq!(reason, BlockReason::DepartureBeforeForecast);
+    assert_eq!(step, 1);
+    assert_eq!(out.isochrones.len(), 1);
+    assert!(out.arrival_ms.is_none());
+    // after the forecast is still "ended"
+    req.departure_ms = T0 + 100 * HOUR_MS;
+    let out = run_ok(&req, &w);
+    assert!(
+        matches!(out.finish, Finish::ForecastEnded { .. }),
+        "{:?}",
+        out.finish
+    );
+}
+
+#[test]
+fn a_current_forecast_that_ends_early_stops_a_run_that_uses_currents() {
+    // 60 nm is 10 h: the wind has 40 h, the current 3 h
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 60.0);
+    let w = uniform_wind(6.0, 90.0, 40)
+        .with_current(uniform_current(0.0, 0.0, 3))
+        .expect("current");
+    let mut cfg = config(start, end);
+    cfg.currents = true;
+    let out = run_ok(&request(start, end, cfg.clone()), &w);
+    let Finish::ForecastEnded { at_ms, .. } = out.finish else {
+        panic!("finish {:?}", out.finish);
+    };
+    assert!(
+        at_ms > T0 + 3 * HOUR_MS && at_ms < T0 + 6 * HOUR_MS,
+        "{at_ms}"
+    );
+    // with the current switched off the grid is not asked
+    cfg.currents = false;
+    let out = run_ok(&request(start, end, cfg), &w);
+    assert_eq!(out.finish, Finish::Reached);
+}
+
+/// Answers `extra` results more (or fewer, when negative) than it is asked
+/// about, all clear.
+struct WrongLength {
+    extra: isize,
+}
+impl Hazards for WrongLength {
+    fn check_segments(&self, segments: &[Segment], _o: &CheckOptions) -> Vec<SegmentCheck> {
+        let n = (segments.len() as isize + self.extra).max(0) as usize;
+        vec![SegmentCheck::CLEAR; n]
+    }
+}
+
+#[test]
+fn a_hazard_answer_of_the_wrong_length_is_refused_as_a_whole() {
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 60.0);
+    let w = uniform_wind(6.0, 90.0, 60);
+    for extra in [1isize, -1] {
+        let out = route(
+            &request(start, end, config(start, end)),
+            &w,
+            &WrongLength { extra },
+            &mut NoControl,
+        )
+        .expect("a run");
+        assert!(
+            matches!(out.finish, Finish::Blocked { step: 1, .. }),
+            "extra {extra}: {:?}",
+            out.finish
+        );
+        assert!(
+            out.counts.hazard_no_answer >= 3,
+            "extra {extra}: {:?}",
+            out.counts
+        );
+        assert_eq!(out.counts.land, 0);
+        assert!(
+            out.warnings
+                .contains(&Warning::HazardAnswerWrongLength { step: 1 })
+        );
+    }
+}
+
+/// What the run told the control, and what the hazards were asked.
+#[derive(Default)]
+struct Phase {
+    /// Sizes of the batches that held a leg ending at the end point: only
+    /// the search for the last leg asks for those.
+    end_batches: RefCell<Vec<usize>>,
+    reports: Cell<usize>,
+}
+struct PhaseControl {
+    phase: Rc<Phase>,
+    cancel_after_reports: Option<usize>,
+}
+impl Control for PhaseControl {
+    fn cancelled(&mut self) -> bool {
+        self.cancel_after_reports
+            .is_some_and(|n| self.phase.reports.get() >= n)
+    }
+    fn progress(&mut self, _p: &Progress) {
+        self.phase.reports.set(self.phase.reports.get() + 1);
+    }
+}
+struct PhaseHazards {
+    phase: Rc<Phase>,
+    end: LatLon,
+}
+impl Hazards for PhaseHazards {
+    fn check_segments(&self, segments: &[Segment], _o: &CheckOptions) -> Vec<SegmentCheck> {
+        if segments.iter().any(|s| s.to == self.end) {
+            self.phase.end_batches.borrow_mut().push(segments.len());
+        }
+        vec![SegmentCheck::CLEAR; segments.len()]
+    }
+}
+
+fn last_leg_scenario() -> (LatLon, LatLon, GridWeather, Config) {
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 60.0);
+    let w = uniform_wind(6.0, 90.0, 60);
+    let cfg = config(start, end);
+    (start, end, w, cfg)
+}
+
+#[test]
+fn the_last_leg_asks_the_hazards_in_one_batch() {
+    let (start, end, w, cfg) = last_leg_scenario();
+    let req = request(start, end, cfg);
+    let phase = Rc::new(Phase::default());
+    let mut ctl = PhaseControl {
+        phase: phase.clone(),
+        cancel_after_reports: None,
+    };
+    let hz = PhaseHazards {
+        phase: phase.clone(),
+        end,
+    };
+    let out = route(&req, &w, &hz, &mut ctl).expect("a run");
+    assert_eq!(out.finish, Finish::Reached);
+    let batches = phase.end_batches.borrow();
+    assert_eq!(batches.len(), 1, "one call for the last leg: {batches:?}");
+    assert!(batches[0] > 1, "{batches:?}");
+}
+
+#[test]
+fn the_search_for_the_last_leg_can_be_cancelled() {
+    let (start, end, w, cfg) = last_leg_scenario();
+    let req = request(start, end, cfg);
+    // count the reports of a whole run
+    let phase = Rc::new(Phase::default());
+    let mut ctl = PhaseControl {
+        phase: phase.clone(),
+        cancel_after_reports: None,
+    };
+    let full = route(&req, &w, &NoHazards, &mut ctl).expect("a run");
+    let reports = phase.reports.get();
+    // stop right after the last report: only the last leg is left to do
+    let phase = Rc::new(Phase::default());
+    let mut ctl = PhaseControl {
+        phase,
+        cancel_after_reports: Some(reports),
+    };
+    let r = route(&req, &w, &NoHazards, &mut ctl);
+    let Err(Error::Cancelled(partial)) = r else {
+        panic!("expected Cancelled, got {:?}", r.map(|o| o.finish));
+    };
+    assert_eq!(partial.isochrones.len(), full.isochrones.len());
+}
+
+#[test]
+fn land_is_counted_per_heading_and_the_dropped_point_once() {
+    // The classic has no count of its own for land: a refused heading is
+    // skipped, and a point left with fewer than three children gets
+    // `PROPAGATION_ANGLE_ERROR`. So: `land` per heading, and
+    // `fewer_than_three` once per point.
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 60.0);
+    let w = uniform_wind(6.0, 90.0, 60);
+    let everything = Wall {
+        south: 40.0,
+        north: 60.0,
+        west: -20.0,
+        east: 10.0,
+        class: SegmentClass::Land,
+    };
+    let out = route(
+        &request(start, end, config(start, end)),
+        &w,
+        &everything,
+        &mut NoControl,
+    )
+    .expect("a run");
+    let Finish::Blocked { reasons, .. } = out.finish else {
+        panic!("finish {:?}", out.finish);
+    };
+    assert!(reasons.land >= 3);
+    assert_eq!(reasons.fewer_than_three, 1);
+    assert_eq!(
+        reasons.total(),
+        reasons.land + reasons.max_diverted_course + 1,
+        "{reasons:?}"
+    );
+}
+
+/// Wind from the west at 6 m/s (the classic cannot sail an end to the north).
+#[test]
+fn exact_arrival_reaches_an_end_the_classic_cannot_sail_to() {
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 60.0);
+    let w = uniform_wind(6.0, 270.0, 40);
+    let dist_nm = gc_inverse(start, end).1;
+    let expect_h = dist_nm / 6.0;
+    // classic: the last leg cannot be solved, the arrival is a step end
+    let classic = run_ok(&request(start, end, config(start, end)), &w);
+    assert_eq!(classic.finish, Finish::Reached);
+    assert!(classic.warnings.contains(&Warning::ArrivalEstimated));
+    // exact: sailed leg by leg, no estimate
+    let mut cfg = config(start, end);
+    cfg.exact_arrival = true;
+    let exact = run_ok(&request(start, end, cfg), &w);
+    assert_eq!(exact.finish, Finish::Reached);
+    assert!(
+        !exact.warnings.contains(&Warning::ArrivalEstimated),
+        "{:?}",
+        exact.warnings
+    );
+    let got_h = hours(exact.arrival_ms.expect("arrival") - T0);
+    assert!(
+        (got_h - expect_h).abs() / expect_h < 0.001,
+        "arrival {got_h} h, great circle {expect_h} h"
+    );
+    assert!(classic.arrival_ms > exact.arrival_ms);
+    // the route ends at the end point
+    let last = exact.route.last().expect("route");
+    assert!((last.at.lat_deg - end.lat_deg).abs() < 1e-9);
+    assert_eq!(last.time_ms, exact.arrival_ms.unwrap());
+}
+
+#[test]
+fn route_defaults_have_the_exact_arrival_and_the_classic_does_not() {
+    assert!(!Config::new(flat_boat()).exact_arrival);
+    assert!(Config::new_route_defaults(flat_boat()).exact_arrival);
+}
+
+/// Answers every batch that holds a leg to the end point with nothing, and
+/// every other batch with all clear.
+struct NothingForTheLastLeg {
+    end: LatLon,
+}
+impl Hazards for NothingForTheLastLeg {
+    fn check_segments(&self, segments: &[Segment], _o: &CheckOptions) -> Vec<SegmentCheck> {
+        if segments.iter().any(|s| s.to == self.end) {
+            Vec::new()
+        } else {
+            vec![SegmentCheck::CLEAR; segments.len()]
+        }
+    }
+}
+
+#[test]
+fn a_wrong_length_answer_for_the_last_leg_is_refused_and_the_arrival_is_an_estimate() {
+    let (start, end, w, cfg) = last_leg_scenario();
+    let req = request(start, end, cfg);
+    let out = route(&req, &w, &NothingForTheLastLeg { end }, &mut NoControl).expect("a run");
+    assert_eq!(out.finish, Finish::Reached);
+    let last = out.isochrones.len() as u32 - 1;
+    assert!(
+        out.warnings
+            .contains(&Warning::HazardAnswerWrongLength { step: last }),
+        "{:?}",
+        out.warnings
+    );
+    assert!(out.warnings.contains(&Warning::ArrivalEstimated));
+    assert!(out.counts.hazard_no_answer >= 1, "{:?}", out.counts);
+    // nothing sails to the end: the route stops at the nearest point
+    assert_ne!(out.route.last().map(|p| p.at), Some(end));
 }

@@ -86,8 +86,9 @@ pub enum BoatModel {
 /// Defaults ([`Config::new`]) are the ones the classic plugin starts with
 /// (`WeatherRouting::DefaultConfiguration` and the XML loader). Design
 /// §3.2 asks for a few different ones (max diverted course 120°, true wind
-/// angles 40…160 by 10): [`Config::new_route_defaults`] has those; they are
-/// not the classic's, and the golden tests use the classic's.
+/// angles 40…160 by 10, and the exact last leg): [`Config::new_route_defaults`]
+/// has those; they are not the classic's, and the golden tests use the
+/// classic's.
 #[derive(Clone, Debug)]
 pub struct Config {
     /// Start of the passage (`StartLat`, `StartLon`). Set with
@@ -116,6 +117,15 @@ pub struct Config {
     /// VMG angles the polar sails the VMG angle and gives the speed made
     /// good on the asked course (the "optimal angles" of the panel).
     pub optimize_tacking: bool,
+    /// How the last leg to the end point is solved. `false` (the classic,
+    /// [`Config::new`]): `RoutePoint::PropagateToPoint` never updates its
+    /// course over ground, so it only finds the heading when the end is
+    /// within 180° counter-clockwise of the wind-from direction; for any
+    /// other end the arrival falls back to the end of the step (up to a
+    /// step too late, `Warning::ArrivalEstimated`). `true`
+    /// ([`Config::new_route_defaults`]): the heading is solved properly,
+    /// course over ground and current included.
+    pub exact_arrival: bool,
     /// Power boats try true headings all round (0°, step, 2·step …) instead
     /// of angles to the wind (design §5.2: every 10°; 5° near hazards).
     pub power_heading_step_deg: f64,
@@ -195,6 +205,7 @@ impl Config {
             to_deg: 180.0,
             by_deg: 5.0,
             optimize_tacking: false,
+            exact_arrival: false,
             power_heading_step_deg: 10.0,
             max_diverted_course_deg: 90.0,
             max_course_angle_deg: 180.0,
@@ -231,6 +242,7 @@ impl Config {
             to_deg: 160.0,
             by_deg: 10.0,
             max_diverted_course_deg: 120.0,
+            exact_arrival: true,
             ..Config::new(boat)
         }
     }

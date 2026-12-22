@@ -13,19 +13,25 @@
 use std::collections::VecDeque;
 
 use crate::boat_speed::{Ctx, ground_to_water_frame, heading_resolve, read_weather};
-use crate::budget::{Budget, NODE_BYTES, POOL_POINT_BYTES, RING_BYTES, STORED_POINT_BYTES};
+use crate::budget::{
+    Budget, EXTRACT_TEMP_BYTES, HEADING_TEMP_BYTES, ISO_BYTES, LAST_LEG_POINT_BYTES, NODE_BYTES,
+    POS_NODE_BYTES, RING_BYTES, ROUTE_NODE_BYTES, SKIP_NODE_BYTES, STORED_POINT_BYTES,
+    WALK_POINT_BYTES, growth_bytes,
+};
 use crate::config::{BoatModel, Config, Step};
 use crate::geo::{LatLon, gc_distance_nm, gc_inverse};
-use crate::hazards::Hazards;
+use crate::hazards::{CheckOptions, Hazards, Segment};
 use crate::position::{DataMask, Position, PropagationError};
-use crate::propagate::{Counts, propagate_to_end, propagate_with_hazards};
+use crate::propagate::{
+    Counts, propagate_to_end, propagate_with_hazards, verdict, wrapped_segment,
+};
 use crate::reduce::{DEFAULT_MAX_POINTS, ReduceError};
 use crate::result::{
-    Control, Error, Finish, Isochrone, Leg, Outcome, Partial, Progress, Ring, RoutePoint, Warning,
-    Work,
+    BlockReason, Control, Error, Finish, Isochrone, Leg, Outcome, Partial, Progress, Ring,
+    RoutePoint, Warning, Work,
 };
 use crate::ring::{IsoPoint, Pool, RouteId, RouteList};
-use crate::weather::Weather;
+use crate::weather::{Coverage, Weather};
 
 /// What to route.
 #[derive(Clone, Debug)]
@@ -219,6 +225,7 @@ fn collect(pool: &Pool<Pt>, roots: &[RouteId], time_ms: i64, delta_s: f64) -> Is
             stack.push((c, Some(idx)));
         }
     }
+    rings.shrink_to_fit();
     Isochrone {
         time_ms,
         delta_s,
@@ -226,8 +233,23 @@ fn collect(pool: &Pool<Pt>, roots: &[RouteId], time_ms: i64, delta_s: f64) -> Is
     }
 }
 
-fn stored_points(iso: &Isochrone) -> u64 {
-    iso.rings.iter().map(|r| r.points.len() as u64).sum()
+/// What a stored isochrone takes: its arrays by capacity.
+fn iso_bytes(iso: &Isochrone) -> u64 {
+    iso.rings.capacity() as u64 * RING_BYTES
+        + iso
+            .rings
+            .iter()
+            .map(|r| r.points.capacity().max(r.nodes.capacity()) as u64 * STORED_POINT_BYTES)
+            .sum::<u64>()
+}
+
+/// What a ring pool takes: its arrays by capacity (a `Vec` that grew by
+/// doubling holds room it does not use).
+fn pool_bytes(pool: &Pool<Pt>) -> u64 {
+    let s = pool.slots();
+    s.pos_cap as u64 * POS_NODE_BYTES
+        + s.skip_cap as u64 * SKIP_NODE_BYTES
+        + s.route_cap as u64 * ROUTE_NODE_BYTES
 }
 
 /// `RouteMap::DetermineDeltaTime`: the step for the next isochrone, from the
@@ -274,39 +296,60 @@ fn determine_delta_s(newest: Option<&Isochrone>, set_s: f64, cfg: &Config) -> f6
     if d < 10.0 { 10.0 } else { d }
 }
 
-/// The point of the isochrone nearest to `at` by squared difference in
-/// degrees, as the classic `IsoRoute::ClosestPosition` measures it: the node
-/// and that squared distance. The first one wins a tie.
-fn closest_node(iso: &Isochrone, at: LatLon) -> Option<(u32, f64)> {
-    let mut best: Option<(u32, f64)> = None;
-    for ring in &iso.rings {
-        for (p, &id) in ring.points.iter().zip(&ring.nodes) {
-            let dlat = at.lat_deg - p.lat_deg;
-            let dlon = at.lon_deg - p.lon_deg;
-            let d = dlat * dlat + dlon * dlon;
-            if best.is_none_or(|(_, bd)| d < bd) {
-                best = Some((id, d));
-            }
+/// What the run keeps of each isochrone for the nearest-point search, made
+/// while the ring pool of that isochrone is alive (the classic walks the
+/// skip lists of the rings, so ties are broken as it breaks them).
+#[derive(Clone, Copy, Debug)]
+struct Front {
+    /// `IsoChron::ClosestPosition` to the end: the node and its squared
+    /// distance in degrees. Holes (inverted regions) are searched too: the
+    /// classic `IsoRoute::ClosestPosition` goes through its children.
+    closest: Option<(u32, f64)>,
+    /// `IsoChron::Contains` the end point.
+    contains: bool,
+}
+
+/// The front of a pool: its nearest point to `end` and whether it holds it.
+fn front_of(pool: &Pool<Pt>, roots: &[RouteId], end: LatLon) -> Front {
+    let closest = pool
+        .chron_closest_position(roots, end.lat_deg, end.lon_deg)
+        .and_then(|(p, d)| pool.payload(p).map(|pt| (pt.id, d)));
+    let ringed: Vec<RouteId> = roots
+        .iter()
+        .copied()
+        .filter(|&r| pool.count(r) >= 3)
+        .collect();
+    Front {
+        closest,
+        contains: pool.chron_contains(&ringed, end.lat_deg, end.lon_deg),
+    }
+}
+
+/// `RouteMap::ClosestPosition` (with no time asked for): from the newest
+/// isochrone back, the nearest point; it goes on to an older isochrone only
+/// while the isochrone it just looked at holds the end point, and takes an
+/// older point on a tie (`dist <= mindist`).
+fn closest_in_front(fronts: &[Front]) -> Option<u32> {
+    let mut best: Option<u32> = None;
+    let mut mindist = f64::INFINITY;
+    for f in fronts.iter().rev() {
+        let (pos, dist) = f
+            .closest
+            .map_or((None, f64::INFINITY), |(n, d)| (Some(n), d));
+        if dist > mindist {
+            break;
+        }
+        if let Some(n) = pos
+            && dist <= mindist
+        {
+            best = Some(n);
+            mindist = dist;
+        }
+        if !f.contains {
+            break;
         }
     }
     best
-}
-
-/// `RouteMap::ClosestPosition`: the nearest point of the newest isochrone
-/// and, while the isochrone holds the end point (`reached`), of the one
-/// before it: a point of the old front that the new front swallowed can be
-/// nearer (`dist <= mindist` picks the older one on a tie too).
-fn closest_in_front(isos: &[Isochrone], at: LatLon, reached: bool) -> Option<u32> {
-    let (newest, rest) = isos.split_last()?;
-    let (mut node, mindist) = closest_node(newest, at)?;
-    if reached
-        && let Some(older) = rest.last()
-        && let Some((n, d)) = closest_node(older, at)
-        && d <= mindist
-    {
-        node = n;
-    }
-    Some(node)
 }
 
 fn nearest_nm(iso: &Isochrone, end: LatLon) -> f64 {
@@ -317,21 +360,12 @@ fn nearest_nm(iso: &Isochrone, end: LatLon) -> f64 {
         .fold(f64::INFINITY, |a, b| if b < a { b } else { a })
 }
 
-/// Bytes the run holds (design §7.3).
-struct Held {
-    nodes: usize,
-    stored_points: u64,
-    rings: u64,
-    live_points: usize,
-}
-
-impl Held {
-    fn bytes(&self) -> u64 {
-        (self.nodes as u64) * NODE_BYTES
-            + self.stored_points * STORED_POINT_BYTES
-            + self.rings * RING_BYTES
-            + (self.live_points as u64) * POOL_POINT_BYTES
-    }
+/// What a pool of `fan` more points needs in the moment it grows.
+fn pool_growth(pool: &Pool<Pt>, add_points: usize, add_rings: usize) -> u64 {
+    let s = pool.slots();
+    growth_bytes(s.pos_cap, s.pos_len, add_points, POS_NODE_BYTES)
+        + growth_bytes(s.skip_cap, s.skip_len, add_points, SKIP_NODE_BYTES)
+        + growth_bytes(s.route_cap, s.route_len, add_rings, ROUTE_NODE_BYTES)
 }
 
 #[cfg(test)]
@@ -402,6 +436,7 @@ pub fn route(
 
     let mut nodes: Vec<Node> = Vec::new();
     let mut isos: Vec<Isochrone> = Vec::new();
+    let mut fronts: Vec<Front> = Vec::new();
     let mut live = Live {
         pool: Pool::new(),
         roots: Vec::new(),
@@ -410,19 +445,21 @@ pub fn route(
     let mut work = Work::default();
     let mut counts = Counts::default();
     let mut warnings: Vec<Warning> = Vec::new();
+    // bytes of the stored isochrones (by capacity), and the most the run
+    // has counted itself holding at any check
     let mut stored: u64 = 0;
-    let mut ring_count: u64 = 0;
+    let mut peak: u64 = 0;
     let mut last_report: u64 = 0;
     let mut waves_missing = false;
 
+    // What the run holds now, by capacity: the route tree, the stored
+    // isochrones and the list of them, and `$pool`.
     macro_rules! held {
-        ($live_points:expr) => {
-            Held {
-                nodes: nodes.len(),
-                stored_points: stored,
-                rings: ring_count,
-                live_points: $live_points,
-            }
+        ($pool:expr) => {
+            nodes.capacity() as u64 * NODE_BYTES
+                + stored
+                + isos.capacity() as u64 * ISO_BYTES
+                + pool_bytes($pool)
         };
     }
     macro_rules! cancelled {
@@ -432,6 +469,33 @@ pub fn route(
                 work,
             }))
         };
+    }
+
+    macro_rules! too_big {
+        ($step:expr, $needed:expr) => {
+            Error::TooBig {
+                step: $step,
+                needed_bytes: $needed,
+                limit_bytes: budget.limit(),
+                partial: Box::new(Partial {
+                    isochrones: std::mem::take(&mut isos),
+                    work,
+                }),
+            }
+        };
+    }
+
+    // Stop before the run holds more than it may: `$needed` is what it
+    // would hold at the worst moment of what comes next.
+    macro_rules! check {
+        ($step:expr, $needed:expr) => {{
+            let needed: u64 = $needed;
+            peak = peak.max(needed);
+            work.peak_bytes = peak;
+            if !budget.allows(needed) {
+                return Err(too_big!($step, needed));
+            }
+        }};
     }
 
     let finish_step =
@@ -453,14 +517,11 @@ pub fn route(
         };
 
     let finish: Finish;
-    let mut step_limit_hit = false;
     loop {
         let k = isos.len() as u32;
         if k >= req.max_steps {
-            step_limit_hit = true;
-            finish = Finish::Blocked {
-                step: k,
-                reasons: Counts::default(),
+            finish = Finish::StepLimit {
+                max_steps: req.max_steps,
             };
             break;
         }
@@ -474,14 +535,19 @@ pub fn route(
             let delta = determine_delta_s(None, set_step_s, &cfg);
             new_time_ms = new_time_ms.saturating_add((delta as i64).saturating_mul(1000));
             let start = Position::start(cfg.start);
-            let needed = held!(1).bytes() + NODE_BYTES + POOL_POINT_BYTES + STORED_POINT_BYTES;
-            if !budget.allows(needed) {
-                return Err(Error::TooBig {
-                    step: 0,
-                    needed_bytes: needed,
-                    limit_bytes: budget.limit(),
-                });
-            }
+            check!(
+                0,
+                held!(&live.pool)
+                    + growth_bytes(nodes.capacity(), nodes.len(), 1, NODE_BYTES)
+                    + pool_growth(&live.pool, 1, 1)
+                    + NODE_BYTES
+                    + POS_NODE_BYTES
+                    + SKIP_NODE_BYTES
+                    + ROUTE_NODE_BYTES
+                    + RING_BYTES
+                    + STORED_POINT_BYTES
+                    + ISO_BYTES
+            );
             nodes.push(Node::from_position(&start, 0));
             let r = live.pool.add_single_point_ring(Pt {
                 lat: start.at.lat_deg,
@@ -490,9 +556,9 @@ pub fn route(
             });
             live.pool.reduce_close_points(r);
             live.roots = vec![r];
+            fronts.push(front_of(&live.pool, &live.roots, end_query));
             let iso = collect(&live.pool, &live.roots, time_ms, delta);
-            stored += stored_points(&iso);
-            ring_count += iso.rings.len() as u64;
+            stored += iso_bytes(&iso);
             isos.push(iso);
             work.isochrones = 1;
             finish_step(0, &isos, &work, &mut last_report, ctl);
@@ -502,14 +568,27 @@ pub fn route(
         // ---- every later one: the newest front steps ----
         let prev_time_ms = isos[k as usize - 1].time_ms;
         let prev_delta_s = isos[k as usize - 1].delta_s;
-        if !weather.covers(prev_time_ms) {
-            // the classic: "Isochrone exceeds GRIB data range"
-            let nm = nearest_nm(&isos[k as usize - 1], cfg.end);
-            finish = Finish::ForecastEnded {
-                short_by_nm: nm,
-                at_ms: prev_time_ms,
-            };
-            break;
+        match weather.covers(prev_time_ms, cfg.currents) {
+            Coverage::Covered => {}
+            Coverage::Before => {
+                // nothing to start from: the forecast begins after the
+                // departure
+                finish = Finish::Blocked {
+                    step: k,
+                    reasons: Counts::default(),
+                    reason: BlockReason::DepartureBeforeForecast,
+                };
+                break;
+            }
+            Coverage::After => {
+                // the classic: "Isochrone exceeds GRIB data range"
+                let nm = nearest_nm(&isos[k as usize - 1], cfg.end);
+                finish = Finish::ForecastEnded {
+                    short_by_nm: nm,
+                    at_ms: prev_time_ms,
+                };
+                break;
+            }
         }
         let time_ms = new_time_ms;
         let delta_s = determine_delta_s(isos.last(), set_step_s, &cfg);
@@ -522,12 +601,12 @@ pub fn route(
             pool.fuel_cap = MERGE_FUEL_CAP.with(|c| c.get());
         }
         let roots = std::mem::take(&mut live.roots);
-        let old_points = pool.live_points();
+        // walking the old front makes lists of its points
+        let walk_bytes = pool.live_points() as u64 * WALK_POINT_BYTES;
         let mut routelist: RouteList = VecDeque::new();
         let mut step_counts = Counts::default();
-        let mut new_children: usize = 0;
         let mut dropped_nonfinite: u32 = 0;
-        let mut answer_short = false;
+        let mut answer_wrong_length = false;
 
         // `IsoChron::PropagateIntoList`, over the routes of the newest front
         for &route in &roots {
@@ -549,15 +628,14 @@ pub fn route(
                     }
                     // never allocate past the limit: what this point's fan
                     // could add
-                    let could_add = held!(old_points + new_children).bytes()
-                        + fan * (NODE_BYTES + POOL_POINT_BYTES);
-                    if !budget.allows(could_add) {
-                        return Err(Error::TooBig {
-                            step: k,
-                            needed_bytes: could_add,
-                            limit_bytes: budget.limit(),
-                        });
-                    }
+                    check!(
+                        k,
+                        held!(&pool)
+                            + growth_bytes(nodes.capacity(), nodes.len(), fan as usize, NODE_BYTES)
+                            + pool_growth(&pool, fan as usize, 1)
+                            + fan * HEADING_TEMP_BYTES
+                            + walk_bytes
+                    );
                     // progress and cancel every 2,000 headings
                     if work.candidates - last_report + fan > 2000 {
                         finish_step(k, &isos, &work, &mut last_report, ctl);
@@ -580,7 +658,7 @@ pub fn route(
                     work.candidates += u64::from(out.headings_tried);
                     step_counts.add(&out.rejections);
                     waves_missing |= out.waves_missing;
-                    answer_short |= out.hazard_answer_short;
+                    answer_wrong_length |= out.hazard_answer_wrong_length;
                     if out.candidates.is_empty() {
                         continue;
                     }
@@ -618,7 +696,6 @@ pub fn route(
                         });
                         nodes.push(n);
                     }
-                    new_children += pts.len();
                     if let Ok(nr) = pool.add_ring(pts, 1) {
                         routelist.push_back(nr);
                         ring_propagated = true;
@@ -648,8 +725,8 @@ pub fn route(
                 dropped: dropped_nonfinite,
             });
         }
-        if answer_short {
-            warnings.push(Warning::HazardAnswerShort { step: k });
+        if answer_wrong_length {
+            warnings.push(Warning::HazardAnswerWrongLength { step: k });
         }
 
         if routelist.is_empty() {
@@ -657,8 +734,27 @@ pub fn route(
             finish = Finish::Blocked {
                 step: k,
                 reasons: step_counts,
+                reason: BlockReason::NoPointCouldMove,
             };
             break;
+        }
+
+        // Merging takes new skip entries (the pool never reuses a slot), and
+        // so do the skip lists that `reduce_close_points` and the cap
+        // build again: allow one more for every point.
+        {
+            let s = pool.slots();
+            check!(
+                k,
+                held!(&pool)
+                    + growth_bytes(s.skip_cap, s.skip_len, pool.live_points(), SKIP_NODE_BYTES)
+                    + growth_bytes(
+                        s.route_cap,
+                        s.route_len,
+                        routelist.len() + 8,
+                        ROUTE_NODE_BYTES
+                    )
+            );
         }
 
         // `RouteMap::ReduceList`, `ReduceClosePoints`, then the cap
@@ -686,6 +782,15 @@ pub fn route(
             });
         }
         let merged: Vec<RouteId> = reduced.routes.iter().copied().collect();
+        // `extract` makes the second pool while this one is still there,
+        // and the step then lists the points and stores the isochrone
+        check!(
+            k,
+            held!(&pool)
+                + pool.live_points() as u64
+                    * (POS_NODE_BYTES + SKIP_NODE_BYTES + EXTRACT_TEMP_BYTES + STORED_POINT_BYTES)
+                + merged.len() as u64 * (ROUTE_NODE_BYTES + RING_BYTES)
+        );
         let ex = pool.extract(&merged);
         drop(pool);
         let mut pool = ex.pool;
@@ -734,51 +839,68 @@ pub fn route(
         }
 
         let iso = collect(&pool, &roots, time_ms, delta_s);
-        stored += stored_points(&iso);
-        ring_count += iso.rings.len() as u64;
-        let live_points = pool.live_points();
+        stored += iso_bytes(&iso);
         isos.push(iso);
         work.isochrones += 1;
         // the front holds the end: the route has arrived
-        let ringed: Vec<RouteId> = roots
-            .iter()
-            .copied()
-            .filter(|&r| pool.count(r) >= 3)
-            .collect();
-        let contains = pool.chron_contains(&ringed, end_query.lat_deg, end_query.lon_deg);
-        let after = held!(live_points).bytes();
+        let front = front_of(&pool, &roots, end_query);
+        fronts.push(front);
+        let contains = front.contains;
+        let after = held!(&pool);
         live = Live { pool, roots };
-        if !budget.allows(after) {
-            return Err(Error::TooBig {
-                step: k,
-                needed_bytes: after,
-                limit_bytes: budget.limit(),
-            });
-        }
+        check!(k, after);
         finish_step(k, &isos, &work, &mut last_report, ctl);
         if contains {
             finish = Finish::Reached;
             break;
         }
     }
-    if step_limit_hit {
-        warnings.push(Warning::StepLimit {
-            max_steps: req.max_steps,
-        });
-    }
     if waves_missing {
         warnings.push(Warning::WavesMissing);
     }
 
+    // the last leg looks at every point of the second-last isochrone
+    let last_leg_points: u64 = if matches!(finish, Finish::Reached) && isos.len() >= 2 {
+        isos[isos.len() - 2]
+            .rings
+            .iter()
+            .map(|r| r.points.len() as u64)
+            .sum()
+    } else {
+        0
+    };
+    check!(
+        (isos.len() as u32).saturating_sub(1),
+        held!(&live.pool) + last_leg_points * LAST_LEG_POINT_BYTES
+    );
+
     // ---- the best route ----
-    let (route_pts, arrival_ms, estimated) = best_route(
+    let best = match best_route(
         &cfg,
         weather,
         hazards,
+        ctl,
         &nodes,
         &isos,
+        &fronts,
         matches!(finish, Finish::Reached),
-    );
+    ) {
+        Ok(b) => b,
+        Err(Stopped) => return Err(cancelled!()),
+    };
+    let BestRoute {
+        route: route_pts,
+        arrival_ms,
+        estimated,
+        wrong_length,
+        no_answer,
+    } = best;
+    if wrong_length {
+        warnings.push(Warning::HazardAnswerWrongLength {
+            step: (isos.len() as u32).saturating_sub(1),
+        });
+        counts.hazard_no_answer = counts.hazard_no_answer.saturating_add(no_answer);
+    }
     if estimated {
         warnings.push(Warning::ArrivalEstimated);
     }
@@ -801,17 +923,22 @@ pub fn route(
 /// end (when the front holds it), or to the nearest point of the newest
 /// front. Returns the route, the arrival time and whether the arrival is an
 /// estimate (the last leg could not be worked out).
+#[allow(clippy::too_many_arguments)]
 fn best_route(
     cfg: &Config,
     weather: &dyn Weather,
     hazards: &dyn Hazards,
+    ctl: &mut dyn Control,
     nodes: &[Node],
     isos: &[Isochrone],
+    fronts: &[Front],
     reached: bool,
-) -> (Vec<RoutePoint>, Option<i64>, bool) {
+) -> Result<BestRoute, Stopped> {
     if isos.is_empty() {
-        return (Vec::new(), None, false);
+        return Ok(BestRoute::default());
     }
+    let mut wrong_length = false;
+    let mut no_answer = 0u32;
     let end_at = Position::snap(cfg.end);
     // the chain of nodes, newest first, and the legs' lengths in seconds
     let mut arrival_ms: Option<i64> = None;
@@ -823,22 +950,25 @@ fn best_route(
         let iso = &isos[isos.len() - 2];
         let mut end_cfg = cfg.clone();
         end_cfg.optimize_tacking = true;
-        let mut best: Option<(f64, u32, f64, bool, bool, DataMask, i32)> = None;
+        // every point of the front that can sail to the end, with its time
+        let mut cands: Vec<LastLegCandidate> = Vec::new();
+        if ctl.cancelled() {
+            return Err(Stopped);
+        }
+        let mut seen = 0usize;
         for ring in &iso.rings {
             for &id in &ring.nodes {
+                seen += 1;
+                if seen.is_multiple_of(2000) && ctl.cancelled() {
+                    return Err(Stopped);
+                }
                 let Some(node) = nodes.get(id as usize) else {
                     continue;
                 };
                 let pos = node.position(nodes);
-                let Some(r) = propagate_to_end(
-                    &pos,
-                    cfg.end,
-                    &end_cfg,
-                    weather,
-                    hazards,
-                    iso.time_ms,
-                    iso.delta_s,
-                ) else {
+                let Some(r) =
+                    propagate_to_end(&pos, cfg.end, &end_cfg, weather, iso.time_ms, iso.delta_s)
+                else {
                     continue;
                 };
                 let mut dt = r.dt_s;
@@ -862,17 +992,58 @@ fn best_route(
                         dt += cfg.jibing_time_s;
                     }
                 }
-                if !dt.is_nan() && best.is_none_or(|b| dt < b.0) {
-                    best = Some((
-                        dt,
-                        id,
-                        r.heading,
-                        tacked,
-                        jibed,
-                        r.mask,
-                        r.polar.and_then(|p| i32::try_from(p).ok()).unwrap_or(-1),
-                    ));
+                if dt.is_nan() {
+                    continue;
                 }
+                // landfall test if we are within 60 miles (otherwise it is
+                // very slow)
+                let check = (hazards.active() && r.dist_nm < 60.0)
+                    .then(|| wrapped_segment(pos.at, cfg.end));
+                cands.push(LastLegCandidate {
+                    dt_s: dt,
+                    id,
+                    heading: r.heading,
+                    tacked,
+                    jibed,
+                    mask: r.mask,
+                    polar: r.polar.and_then(|p| i32::try_from(p).ok()).unwrap_or(-1),
+                    check,
+                });
+            }
+        }
+        // one batch for all of them
+        let segments: Vec<Segment> = cands.iter().filter_map(|c| c.check).collect();
+        let mut verdicts: Vec<bool> = Vec::new();
+        if !segments.is_empty() {
+            if ctl.cancelled() {
+                return Err(Stopped);
+            }
+            let options = CheckOptions {
+                min_depth_m: cfg.hazard.min_depth_m,
+                clearance_m: cfg.hazard.clearance_m,
+            };
+            let answers = hazards.check_segments(&segments, &options);
+            if answers.len() != segments.len() {
+                // cannot be matched to the segments: none is trusted
+                wrong_length = true;
+                no_answer = segments.len() as u32;
+                verdicts = vec![false; segments.len()];
+            } else {
+                verdicts = answers.iter().map(|a| verdict(cfg, a).is_ok()).collect();
+            }
+        }
+        let mut best: Option<(f64, u32, f64, bool, bool, DataMask, i32)> = None;
+        let mut next_verdict = 0usize;
+        for c in &cands {
+            if c.check.is_some() {
+                let ok = verdicts.get(next_verdict).copied().unwrap_or(false);
+                next_verdict += 1;
+                if !ok {
+                    continue;
+                }
+            }
+            if best.is_none_or(|b| c.dt_s < b.0) {
+                best = Some((c.dt_s, c.id, c.heading, c.tacked, c.jibed, c.mask, c.polar));
             }
         }
         match best {
@@ -909,11 +1080,11 @@ fn best_route(
                         .saturating_add((iso.delta_s as i64).saturating_mul(1000)),
                 );
                 estimated = true;
-                last_node = closest_in_front(isos, end_at, true);
+                last_node = closest_in_front(fronts);
             }
         }
     } else {
-        last_node = closest_in_front(isos, end_at, reached);
+        last_node = closest_in_front(fronts);
     }
 
     // the chain of node numbers from the start
@@ -967,6 +1138,7 @@ fn best_route(
         }
         out.push(RoutePoint {
             node: node_ids.get(j).copied().flatten(),
+            depth: node.depth,
             time_ms,
             at: node.at,
             leg,
@@ -978,7 +1150,42 @@ fn best_route(
             data_mask: node.data_mask.0,
         });
     }
-    (out, arrival_ms, estimated)
+    Ok(BestRoute {
+        route: out,
+        arrival_ms,
+        estimated,
+        wrong_length,
+        no_answer,
+    })
+}
+
+/// A point of the second-last front that can sail to the end.
+struct LastLegCandidate {
+    dt_s: f64,
+    id: u32,
+    heading: f64,
+    tacked: bool,
+    jibed: bool,
+    mask: DataMask,
+    polar: i32,
+    /// The segment to the end, to check against the hazards.
+    check: Option<Segment>,
+}
+
+/// The caller said stop while the route was being worked out.
+struct Stopped;
+
+/// What [`best_route`] found.
+#[derive(Default)]
+struct BestRoute {
+    route: Vec<RoutePoint>,
+    arrival_ms: Option<i64>,
+    /// The last leg could not be worked out; the arrival is an estimate.
+    estimated: bool,
+    /// The hazard check answered the last leg's batch with the wrong
+    /// number of results.
+    wrong_length: bool,
+    no_answer: u32,
 }
 
 fn power(cfg: &Config) -> bool {
@@ -1038,6 +1245,9 @@ mod tests {
     /// Wind from the east everywhere, always.
     struct Steady;
     impl Weather for Steady {
+        fn covers(&self, _: i64, _: bool) -> Coverage {
+            Coverage::Covered
+        }
         fn wind(&self, _: LatLon, _: i64) -> Option<(f64, f64)> {
             Some((-6.0, 0.0))
         }
@@ -1100,15 +1310,203 @@ mod tests {
 
     #[test]
     fn budget_constants_are_not_below_what_the_host_structures_take() {
-        use crate::ring::{PosNode, SkipNode};
-        let point = size_of::<PosNode<Pt>>() + size_of::<SkipNode>();
-        assert!(POOL_POINT_BYTES as usize >= point, "{point}");
-        assert!(NODE_BYTES as usize >= size_of::<Node>());
-        assert!(STORED_POINT_BYTES as usize >= size_of::<LatLon>() + size_of::<u32>());
-        assert!(RING_BYTES as usize >= size_of::<Ring>());
-        let _ = Position::start(LatLon {
-            lat_deg: 0.0,
-            lon_deg: 0.0,
+        use crate::budget::*;
+        use crate::hazards::{Segment, SegmentCheck};
+        use crate::ring::{PosNode, RouteNode, SkipNode};
+        let host = |c: u64, what: usize, name: &str| {
+            assert!(c as usize >= what, "{name}: {c} is below {what}");
+        };
+        host(POS_NODE_BYTES, size_of::<PosNode<Pt>>(), "POS_NODE_BYTES");
+        host(SKIP_NODE_BYTES, size_of::<SkipNode>(), "SKIP_NODE_BYTES");
+        host(ROUTE_NODE_BYTES, size_of::<RouteNode>(), "ROUTE_NODE_BYTES");
+        host(NODE_BYTES, size_of::<Node>(), "NODE_BYTES");
+        host(
+            STORED_POINT_BYTES,
+            size_of::<LatLon>() + size_of::<u32>(),
+            "STORED_POINT_BYTES",
+        );
+        host(RING_BYTES, size_of::<Ring>(), "RING_BYTES");
+        host(
+            ISO_BYTES,
+            size_of::<Isochrone>() + size_of::<Front>(),
+            "ISO_BYTES",
+        );
+        host(
+            HEADING_TEMP_BYTES,
+            size_of::<Position>()
+                + size_of::<Node>()
+                + size_of::<Pt>()
+                + size_of::<(f64, f64, Pt)>(),
+            "HEADING_TEMP_BYTES",
+        );
+        host(
+            EXTRACT_TEMP_BYTES,
+            size_of::<Node>()
+                + size_of::<(usize, u32)>()
+                + size_of::<usize>()
+                + 4 * size_of::<(usize, usize)>(),
+            "EXTRACT_TEMP_BYTES",
+        );
+        host(
+            LAST_LEG_POINT_BYTES,
+            size_of::<LastLegCandidate>() + size_of::<Segment>() + size_of::<SegmentCheck>() + 1,
+            "LAST_LEG_POINT_BYTES",
+        );
+        host(WALK_POINT_BYTES, 2 * size_of::<usize>(), "WALK_POINT_BYTES");
+    }
+
+    /// A wind (from, m/s) and a current (towards, m/s east and north) that
+    /// do not change.
+    struct Fixed {
+        wind_from_deg: f64,
+        wind_ms: f64,
+        current: Option<(f64, f64)>,
+    }
+    impl Weather for Fixed {
+        fn covers(&self, _: i64, _: bool) -> Coverage {
+            Coverage::Covered
+        }
+        fn wind(&self, _: LatLon, _: i64) -> Option<(f64, f64)> {
+            let a = self.wind_from_deg.to_radians();
+            Some((-self.wind_ms * a.sin(), -self.wind_ms * a.cos()))
+        }
+        fn current(&self, _: LatLon, _: i64) -> Option<(f64, f64)> {
+            self.current
+        }
+        fn waves(&self, _: LatLon, _: i64) -> Option<Waves> {
+            None
+        }
+    }
+
+    fn to_end(cfg: &Config, w: &Fixed, end: LatLon) -> Option<crate::propagate::ToEnd> {
+        let mut cfg = cfg.clone();
+        cfg.optimize_tacking = true; // as the run does for the end
+        let p = Position::start(LatLon {
+            lat_deg: 50.0,
+            lon_deg: -5.0,
         });
+        propagate_to_end(&p, end, &cfg, w, 0, 3600.0)
+    }
+
+    #[test]
+    fn exact_arrival_solves_a_northbound_leg_in_a_west_wind() {
+        let start = LatLon {
+            lat_deg: 50.0,
+            lon_deg: -5.0,
+        };
+        let end = gc_destination(start, 0.0, 5.0);
+        let dist_nm = gc_inverse(start, end).1;
+        let w = Fixed {
+            wind_from_deg: 270.0,
+            wind_ms: 6.0,
+            current: None,
+        };
+        let mut cfg = flat_config();
+        // the classic: the end is clockwise of the wind direction
+        cfg.exact_arrival = false;
+        assert!(to_end(&cfg, &w, end).is_none());
+        // exact: 6 kn at any angle, so the time is distance over speed
+        cfg.exact_arrival = true;
+        let r = to_end(&cfg, &w, end).expect("a heading");
+        assert!((r.dt_s - 3600.0 * dist_nm / 6.0).abs() < 1.0, "{}", r.dt_s);
+    }
+
+    #[test]
+    fn exact_arrival_makes_good_the_course_over_the_ground_in_a_current() {
+        // 1 kn of current to the east, 6 kn through the water: to go due
+        // north the boat steers 9.6 degrees into it and makes
+        // sqrt(36 - 1) = 5.916 kn over the ground
+        let start = LatLon {
+            lat_deg: 50.0,
+            lon_deg: -5.0,
+        };
+        let end = gc_destination(start, 0.0, 5.0);
+        let dist_nm = gc_inverse(start, end).1;
+        let w = Fixed {
+            wind_from_deg: 270.0,
+            wind_ms: 6.0,
+            current: Some((1.852 / 3.6, 0.0)),
+        };
+        let mut cfg = flat_config();
+        cfg.currents = true;
+        cfg.exact_arrival = true;
+        let r = to_end(&cfg, &w, end).expect("a heading");
+        let expect = 3600.0 * dist_nm / 35.0_f64.sqrt();
+        assert!((r.dt_s - expect).abs() < 1.0, "{} vs {expect}", r.dt_s);
+    }
+
+    fn pts(ring: &[(f64, f64)], first_id: u32) -> Vec<Pt> {
+        ring.iter()
+            .enumerate()
+            .map(|(i, &(lat, lon))| Pt {
+                lat,
+                lon,
+                id: first_id + i as u32,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_nearest_point_search_goes_into_holes_as_the_classic_does() {
+        // `IsoRoute::ClosestPosition` walks the children of a ring too, so
+        // an end point inside a hole is nearest to a point of the hole
+        let mut pool: Pool<Pt> = Pool::new();
+        let outer = pool
+            .add_ring(
+                pts(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], 0),
+                1,
+            )
+            .unwrap();
+        let hole = pool
+            .add_ring(
+                pts(&[(4.0, 4.0), (6.0, 4.0), (6.0, 6.0), (4.0, 6.0)], 4),
+                -1,
+            )
+            .unwrap();
+        pool.add_child(outer, hole);
+        let at = LatLon {
+            lat_deg: 5.0,
+            lon_deg: 5.0,
+        };
+        let f = front_of(&pool, &[outer], at);
+        let (node, _) = f.closest.expect("a nearest point");
+        assert!((4..8).contains(&node), "node {node} is not on the hole");
+        // the hole is not part of the front
+        assert!(!f.contains);
+        // and the search over fronts takes it (it is the only front)
+        assert_eq!(closest_in_front(&[f]), Some(node));
+    }
+
+    #[test]
+    fn the_nearest_point_search_goes_back_only_while_the_front_holds_the_end() {
+        let at_end = |n: u32, d: f64, contains: bool| Front {
+            closest: Some((n, d)),
+            contains,
+        };
+        // (oldest first.) The newest holds the end: an older one that is as
+        // near wins a tie, a nearer one wins, and one that is farther stops
+        // the search
+        let fronts = [
+            at_end(1, 4.0, true),
+            at_end(2, 1.0, true),
+            at_end(3, 1.0, true),
+        ];
+        assert_eq!(closest_in_front(&fronts), Some(2));
+        let fronts = [
+            at_end(1, 0.5, true),
+            at_end(2, 1.0, true),
+            at_end(3, 2.0, true),
+        ];
+        assert_eq!(closest_in_front(&fronts), Some(1));
+        let fronts = [
+            at_end(1, 0.5, true),
+            at_end(2, 5.0, true),
+            at_end(3, 2.0, true),
+        ];
+        assert_eq!(closest_in_front(&fronts), Some(3));
+        // the newest does not hold the end: it alone answers
+        let fronts = [at_end(1, 0.0, true), at_end(2, 1.0, false)];
+        assert_eq!(closest_in_front(&fronts), Some(2));
+        assert_eq!(closest_in_front(&[]), None);
     }
 }
