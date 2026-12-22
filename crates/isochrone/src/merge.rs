@@ -1103,10 +1103,18 @@ impl<P: IsoPoint> Pool<P> {
         // Only a break out of 'reset gets here: the budget ran out. Leave the rings as they are: one ring that
         // was being normalised goes on as it stands; two that were not
         // yet joined are not.
-        if spend != NONE && self.skips[spend].live && route1 == route2 {
-            self.routes[route1].skippoints = Some(spend);
-            rl.push_back(route1);
-            return true;
+        self.last_truncated = true;
+        if route1 == route2 {
+            // A cut-off ring must never vanish: the caller of a nested
+            // call has nothing else to free it. If we had not yet picked
+            // a start (the budget was gone on entry), it keeps its own.
+            if spend != NONE && self.skips[spend].live {
+                self.routes[route1].skippoints = Some(spend);
+            }
+            if self.routes[route1].skippoints.is_some() {
+                rl.push_back(route1);
+                return true;
+            }
         }
         false
     }
@@ -1251,6 +1259,11 @@ impl<P: IsoPoint> Pool<P> {
     ) -> MergeResult {
         let start = fuel_for(self.tree_points(a) + self.tree_points(b));
         self.fuel = start;
+        #[cfg(test)]
+        if let Some(cap) = self.fuel_cap {
+            self.fuel = self.fuel.min(cap);
+        }
+        self.last_truncated = false;
         let mut rl = RouteList::new();
         let merged = self.merge_into(&mut rl, a, b, level, inverted_regions);
         self.last_work = start - self.fuel.min(start);
@@ -1271,6 +1284,7 @@ impl<P: IsoPoint> Pool<P> {
         inverted_regions: bool,
     ) -> RouteList {
         self.fuel = fuel_for(self.tree_points(route));
+        self.last_truncated = false;
         let mut rl = RouteList::new();
         self.normalize(&mut rl, route, route, level, inverted_regions);
         rl
@@ -1287,6 +1301,7 @@ impl<P: IsoPoint> Pool<P> {
         inverted_regions: bool,
     ) -> Option<RouteList> {
         self.fuel = fuel_for(self.tree_points(a) + self.tree_points(b));
+        self.last_truncated = false;
         let mut rl = RouteList::new();
         if self.normalize(&mut rl, a, b, level, inverted_regions) {
             Some(rl)
@@ -1310,6 +1325,86 @@ mod tests {
             })
             .collect();
         pool.add_ring(v, dir).unwrap()
+    }
+
+    /// Every point still alive is in a ring of `rl` (or a hole of one).
+    fn assert_nothing_lost(pool: &Pool<LatLon>, rl: &RouteList, ctx: &str) {
+        let held: usize = rl.iter().map(|&r| pool.tree_points(r)).sum();
+        assert_eq!(pool.live_points(), held, "{ctx}: a ring was lost");
+    }
+
+    #[test]
+    fn a_nested_loop_cut_off_by_the_work_limit_is_kept_and_flagged() {
+        // a square whose top edge twists into a loop: level 0 finds the loop
+        // and normalizes it at level 1, which may find the budget gone
+        let pig = [
+            (0.0, 0.0),
+            (0.0, 4.0),
+            (1.5, 4.0),
+            (2.5, 5.0),
+            (2.5, 3.5),
+            (1.8, 4.8),
+            (4.0, 4.0),
+            (4.0, 0.0),
+        ];
+        let mut saw_flag = false;
+        let mut saw_clean = false;
+        for rev in [false, true] {
+            let mut pts = pig.to_vec();
+            if rev {
+                pts.reverse();
+            }
+            for fuel in 0..400u64 {
+                let mut pool: Pool<LatLon> = Pool::new();
+                let r = ring(&mut pool, &pts, 1);
+                pool.fuel = fuel;
+                pool.last_truncated = false;
+                let mut rl = RouteList::new();
+                let did = pool.normalize(&mut rl, r, r, 0, false);
+                let ctx = format!("rev={rev} fuel={fuel}");
+                if did {
+                    assert_nothing_lost(&pool, &rl, &ctx);
+                }
+                if pool.last_truncated {
+                    saw_flag = true;
+                } else if did {
+                    saw_clean = true;
+                }
+            }
+        }
+        assert!(saw_flag && saw_clean);
+    }
+
+    #[test]
+    fn reduce_list_reports_a_cut_off_nested_loop() {
+        let pig = [
+            (0.0, 0.0),
+            (0.0, 4.0),
+            (1.5, 4.0),
+            (2.5, 5.0),
+            (2.5, 3.5),
+            (1.8, 4.8),
+            (4.0, 4.0),
+            (4.0, 0.0),
+        ];
+        let sq = [(1.0, 1.0), (1.0, 3.0), (5.0, 3.0), (5.0, 1.0)];
+        let (mut flagged, mut clean) = (false, false);
+        for cap in 0..400u64 {
+            let mut pool: Pool<LatLon> = Pool::new();
+            let a = ring(&mut pool, &pig, 1);
+            let b = ring(&mut pool, &sq, 1);
+            pool.fuel_cap = Some(cap);
+            let red = pool
+                .reduce_list([a, b].into_iter().collect(), false, &mut || false)
+                .unwrap();
+            assert_nothing_lost(&pool, &red.routes, &format!("cap={cap}"));
+            if red.truncated {
+                flagged = true;
+            } else {
+                clean = true;
+            }
+        }
+        assert!(flagged && clean);
     }
 
     #[test]

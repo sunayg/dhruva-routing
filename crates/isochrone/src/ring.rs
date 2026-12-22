@@ -140,6 +140,12 @@ pub struct Pool<P: IsoPoint> {
     pub(crate) fuel: u64,
     /// Work the last `merge` call used (for `reduce_list`'s total budget).
     pub(crate) last_work: u64,
+    /// The last `merge`/`normalize` call ran out of work and left rings as
+    /// they were (see `merge.rs`).
+    pub(crate) last_truncated: bool,
+    /// Tests only: an upper limit for the work a merge gets.
+    #[cfg(test)]
+    pub(crate) fuel_cap: Option<u64>,
 }
 
 impl<P: IsoPoint> Default for Pool<P> {
@@ -157,6 +163,9 @@ impl<P: IsoPoint> Pool<P> {
             live_points: 0,
             fuel: 0,
             last_work: 0,
+            last_truncated: false,
+            #[cfg(test)]
+            fuel_cap: None,
         }
     }
 

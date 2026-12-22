@@ -84,6 +84,8 @@ impl<P: IsoPoint> Pool<P> {
         abort: &mut dyn FnMut() -> bool,
     ) -> Result<Reduced, ReduceError> {
         let mut routelist = routes;
+        // a merge ran out of work and cut something off
+        let mut cut_off = false;
         let mut merged = RouteList::new();
         let mut unmerged = RouteList::new();
         // The classic loop has no cap, and some inputs make it go round
@@ -125,6 +127,7 @@ impl<P: IsoPoint> Pool<P> {
                 budget -= 1;
                 let result = self.merge(r1, r2, inverted_regions);
                 work_left = work_left.saturating_sub(self.last_work);
+                cut_off |= self.last_truncated;
                 match result {
                     MergeResult::Merged(mut rl) => {
                         routelist.append(&mut rl);
@@ -143,7 +146,7 @@ impl<P: IsoPoint> Pool<P> {
         }
         Ok(Reduced {
             routes: merged,
-            truncated: false,
+            truncated: cut_off,
         })
     }
 
