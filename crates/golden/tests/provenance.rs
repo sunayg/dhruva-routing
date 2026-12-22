@@ -40,6 +40,7 @@ fn ids() -> Vec<String> {
                 .or_else(|| n.strip_suffix(".json"))
                 .map(str::to_string)
         })
+        .filter(|n| n != "work") // work.json is ours, not a reference
         .collect();
     v.sort();
     v
