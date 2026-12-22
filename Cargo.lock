@@ -487,6 +487,11 @@ dependencies = [
 [[package]]
 name = "trip"
 version = "0.1.0"
+dependencies = [
+ "isochrone",
+ "libm",
+ "polar",
+]
 
 [[package]]
 name = "unarray"
