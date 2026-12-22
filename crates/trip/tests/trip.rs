@@ -582,3 +582,54 @@ fn no_go_circle_binds_the_legs_before_and_after_the_mark() {
         min_dist_nm(&pts0, mark)
     );
 }
+
+#[test]
+fn round_leg_now_takes_the_fastest_crossing() {
+    // A cruiser, wind from the south-south-east: the quickest way to a mark
+    // 30 nm north, passed with the mark to port (the boat east of it),
+    // crosses the gate well out from the circle, not 0.1 nm from its edge.
+    // The leg used to be routed to the gate's near point and then cut.
+    let name = "cruiser-35ft.pol";
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/polars")
+        .join(name);
+    let bytes = std::fs::read(path).expect("polar file");
+    let boat = isochrone::config::BoatModel::Sail(polar::Boat {
+        polars: vec![polar::Polar::open_bytes(name, &bytes).expect("polar")],
+    });
+    let s = trip::Settings::new(isochrone::config::Config::new_route_defaults(boat));
+    let w = uniform_wind(7.2, 150.0, 60);
+    let start = ll(50.0, -5.0);
+    let mark = gc_destination(start, 0.0, 30.0);
+    let end = gc_destination(start, 0.0, 60.0);
+    let t = Trip::new(
+        start,
+        T0,
+        vec![Waypoint::Round {
+            mark,
+            side: Side::Port,
+            clearance_nm: 0.5,
+        }],
+        end,
+    );
+    let out = plan(&t, &s, &w, &NoHazards, &mut NoControl);
+    assert_eq!(out.status, TripStatus::Complete, "{:?}", out.status);
+    let gate = out.gates[0].clone().expect("gate");
+    let old = {
+        let req = Request::new(start, gate.target, T0, s.config.clone());
+        route(&req, &w, &NoHazards, &mut NoControl).expect("run")
+    };
+    let (new_t, old_t) = (out.legs[0].arrival_ms.unwrap(), old.arrival_ms.unwrap());
+    assert!(
+        new_t < old_t - (old_t - T0) / 100,
+        "leg {:.3} h, to the near point {:.3} h",
+        (new_t - T0) as f64 / HOUR_MS as f64,
+        (old_t - T0) as f64 / HOUR_MS as f64
+    );
+    let cross = out.legs[0].route.last().expect("point").at;
+    assert!(
+        gc_distance_nm(cross, mark) > 2.0,
+        "crossed {:.2} nm from the mark",
+        gc_distance_nm(cross, mark)
+    );
+}

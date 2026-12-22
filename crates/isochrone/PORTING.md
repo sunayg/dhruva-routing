@@ -778,3 +778,38 @@ design is §5.2; the tests are `tests/a11_power.rs` (and `trip/tests/power.rs`).
 - **Wave class** uses the heading the boat was told to steer (carried in the
   route node), not the course through the water worked back from the leg's
   ends (wrong near 45° from rounding, wrong when the leg went nowhere).
+
+## End lines (`end_line.rs`, `run.rs`; no classic twin)
+
+`Request.end` is an `End`: `Point` (every classic run; behaviour, golden
+results and work counts unchanged) or `Line { a, b, forward_deg }`.
+
+- **Reached.** The classic asks whether the front *contains* the end
+  point. For a line, a run is reached when a leg of the step (parent →
+  child, among the children that were kept: a point with fewer than 3 does
+  not count, as in the classic) crosses the segment `a`–`b` from behind to
+  on or ahead of it (`LineGeom::crossing`, the same flat plane and the same
+  slack as `trip::gate::Gate::first_crossing`). The "behind the lines" copy
+  of the search-angle rule is not a leg. A leg the wrong way is not a
+  crossing. The step that finds one is still merged and stored (the last
+  isochrone is there to be shown), then the run ends.
+- **Arrival.** The earliest crossing of those legs. Without
+  `exact_arrival`: the time interpolated along the leg (`frac × step`), the
+  heading and sail data of the leg's own child. With `exact_arrival` (or a
+  power boat): `propagate_to_end` from the parent to the crossing point, as
+  for a point (tack and jibe penalties too); a crossing that cannot be
+  solved keeps the interpolated time. The route ends at the crossing
+  (snapped), not at a point of any isochrone. Every last leg is checked with
+  the hazards (not only under 60 nm).
+- **Not reached.** The route is to the node of the newest front nearest to
+  the line (`closest_node`); `short_by_nm`, progress and `nm_to_go` are
+  distances to the segment.
+- **Step rule.** `DetermineDeltaTime`'s "near the end" uses the distance to
+  the line (`Goal`). Far from the line (over 150 nm) that distance is the
+  great circle one to the middle less half the length.
+- **The settings' `end`** (`start_end_bearing_deg`, `positive_longitudes`)
+  is the point of the line nearest to the start. The mask area also holds
+  both ends of the line.
+- **A wrong-way crossing is only not an arrival.** A route that crosses the
+  line the wrong way and turns back can still cross it the right way
+  later; the caller's check (`Gate::first_crossing`) fails it as `WrongWay`.

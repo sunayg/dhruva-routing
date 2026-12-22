@@ -21,6 +21,8 @@ use crate::budget::{
     WALK_POINT_BYTES, growth_bytes,
 };
 use crate::config::{BoatModel, Config, Step};
+pub use crate::end_line::End;
+use crate::end_line::LineGeom;
 use crate::follow_water::{FollowWater, MAX_BATCH, Masked, passage_floor_s, speed_bound_kn};
 use crate::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use crate::hazards::{CheckOptions, Hazards, MaskRequest, Segment};
@@ -55,7 +57,8 @@ pub const STEP_FLOOR_ISOCHRONES: f64 = 200.0;
 #[derive(Clone, Debug)]
 pub struct Request {
     pub start: LatLon,
-    pub end: LatLon,
+    /// Where to: a point (the classic) or a line to cross (design §8.5).
+    pub end: End,
     /// UTC milliseconds.
     pub departure_ms: i64,
     /// The settings. [`route`] sets the route on a copy
@@ -83,12 +86,18 @@ pub struct Request {
 }
 
 impl Request {
+    /// The same request, going to `end` (a point or a line).
+    pub fn with_end(mut self, end: End) -> Request {
+        self.end = end;
+        self
+    }
+
     /// A request with the usual limits: 256 MiB, 5,000 points an
     /// isochrone, 1,000 isochrones.
     pub fn new(start: LatLon, end: LatLon, departure_ms: i64, config: Config) -> Request {
         Request {
             start,
-            end,
+            end: End::Point(end),
             departure_ms,
             config,
             budget_bytes: 256 * 1024 * 1024,
@@ -199,6 +208,20 @@ impl Node {
     }
 }
 
+/// A leg of the newest step that crosses the end line the right way.
+#[derive(Clone, Copy, Debug)]
+struct LineHit {
+    /// The node the leg leaves (in the second-last isochrone).
+    parent: u32,
+    /// How far along the leg the crossing is, 0…1.
+    frac: f64,
+    /// The crossing.
+    at: LatLon,
+    /// The node at the leg's end, as the step made it (it may not survive
+    /// the merge).
+    child: Node,
+}
+
 /// The newest isochrone as the ring code holds it.
 struct Live {
     pool: Pool<Pt>,
@@ -283,11 +306,34 @@ fn pool_bytes(pool: &Pool<Pt>) -> u64 {
         + s.route_cap as u64 * ROUTE_NODE_BYTES
 }
 
+/// Where the run is going, for the distances the run asks of it.
+#[derive(Clone, Copy)]
+struct Goal<'a> {
+    /// The classic's `end`: the end point, or for a line its point nearest
+    /// to the start.
+    end: LatLon,
+    line: Option<&'a LineGeom>,
+}
+
+impl Goal<'_> {
+    /// The distance the step rule uses (`DistGreatCircle`).
+    fn classic_nm(&self, p: LatLon) -> f64 {
+        self.line
+            .map_or_else(|| gc_distance_nm(p, self.end), |l| l.distance_nm(p))
+    }
+
+    /// The distance of the progress report and the forecast end.
+    fn inverse_nm(&self, p: LatLon) -> f64 {
+        self.line
+            .map_or_else(|| gc_inverse(p, self.end).1, |l| l.distance_nm(p))
+    }
+}
+
 /// `RouteMap::DetermineDeltaTime`'s factor: within 40 nm of the start or
 /// the end the step shrinks to between 10% and 100% of the set step, by
 /// how close the newest isochrone is. For the first step (no isochrone) it
 /// is the minimum, 10%.
-fn classic_factor(newest: Option<&Isochrone>, cfg: &Config) -> f64 {
+fn classic_factor(newest: Option<&Isochrone>, cfg: &Config, goal: &Goal) -> f64 {
     const PROXIMITY_NM: f64 = 40.0;
     const MIN_REDUCTION: f64 = 0.1;
     let Some(iso) = newest else {
@@ -298,7 +344,7 @@ fn classic_factor(newest: Option<&Isochrone>, cfg: &Config) -> f64 {
     for ring in iso.rings.iter().filter(|r| r.parent.is_none()) {
         for &p in &ring.points {
             let from_start = gc_distance_nm(p, cfg.start);
-            let to_end = gc_distance_nm(p, cfg.end);
+            let to_end = goal.classic_nm(p);
             // std::min / std::max with their argument order
             if to_end < min_dist_to_end {
                 min_dist_to_end = to_end;
@@ -327,8 +373,8 @@ fn classic_factor(newest: Option<&Isochrone>, cfg: &Config) -> f64 {
 /// newest one. Within 40 nm of the start or the end it shrinks, to 10% of
 /// the set step, and it is never under 10 s (the plan says 60 s; the code
 /// says 10).
-fn determine_delta_s(newest: Option<&Isochrone>, set_s: f64, cfg: &Config) -> f64 {
-    let d = set_s * classic_factor(newest, cfg);
+fn determine_delta_s(newest: Option<&Isochrone>, set_s: f64, cfg: &Config, goal: &Goal) -> f64 {
+    let d = set_s * classic_factor(newest, cfg, goal);
     if d < 10.0 { 10.0 } else { d }
 }
 
@@ -336,10 +382,16 @@ fn determine_delta_s(newest: Option<&Isochrone>, set_s: f64, cfg: &Config) -> f6
 /// water (design §3.3): `0.5 · d / v` held between the shortest and longest
 /// step, and no longer than the classic start-and-end rule allows with the
 /// longest step as its set step.
-fn water_delta_s(w: &FollowWater, cfg: &Config, weather: &dyn Weather, iso: &Isochrone) -> f64 {
+fn water_delta_s(
+    w: &FollowWater,
+    cfg: &Config,
+    goal: &Goal,
+    weather: &dyn Weather,
+    iso: &Isochrone,
+) -> f64 {
     let d = w.nearest_nm(iso);
     let v = speed_bound_kn(cfg, weather, iso, w.max_s);
-    let cap = (w.max_s * classic_factor(Some(iso), cfg)).max(10.0);
+    let cap = (w.max_s * classic_factor(Some(iso), cfg, goal)).max(10.0);
     w.step_s(d, v, cap)
 }
 
@@ -399,11 +451,30 @@ fn closest_in_front(fronts: &[Front]) -> Option<u32> {
     best
 }
 
-fn nearest_nm(iso: &Isochrone, end: LatLon) -> f64 {
+/// The node of the newest front nearest to the goal: for a point, the
+/// classic's `ClosestPosition`; for a line, by distance to the line.
+fn closest_node(goal: &Goal, isos: &[Isochrone], fronts: &[Front]) -> Option<u32> {
+    let Some(line) = goal.line else {
+        return closest_in_front(fronts);
+    };
+    let iso = isos.last()?;
+    let mut best: Option<(u32, f64)> = None;
+    for ring in &iso.rings {
+        for (&p, &id) in ring.points.iter().zip(&ring.nodes) {
+            let d = line.distance_nm(p);
+            if d.is_finite() && best.is_none_or(|b| d < b.1) {
+                best = Some((id, d));
+            }
+        }
+    }
+    best.map(|b| b.0)
+}
+
+fn nearest_nm(iso: &Isochrone, goal: &Goal) -> f64 {
     iso.rings
         .iter()
         .flat_map(|r| r.points.iter())
-        .map(|&p| gc_inverse(p, end).1)
+        .map(|&p| goal.inverse_nm(p))
         .fold(f64::INFINITY, |a, b| if b < a { b } else { a })
 }
 
@@ -433,14 +504,26 @@ enum Stepping {
 
 fn validate(req: &Request) -> Result<Stepping, Error> {
     let bad = |what: &str| Err(Error::Unsupported(what.to_string()));
-    for (name, p) in [("start", req.start), ("end", req.end)] {
-        if !p.lat_deg.is_finite()
-            || !p.lon_deg.is_finite()
-            || p.lat_deg.abs() > 90.0
-            || p.lon_deg.abs() > 360.0
-        {
-            return bad(&format!("the {name} point is not a place"));
+    let place = |p: LatLon| {
+        p.lat_deg.is_finite()
+            && p.lon_deg.is_finite()
+            && p.lat_deg.abs() <= 90.0
+            && p.lon_deg.abs() <= 360.0
+    };
+    if !place(req.start) {
+        return bad("the start point is not a place");
+    }
+    match req.end {
+        End::Point(p) if !place(p) => return bad("the end point is not a place"),
+        End::Line { a, b, forward_deg } => {
+            if !place(a) || !place(b) {
+                return bad("an end of the end line is not a place");
+            }
+            if LineGeom::new(a, b, forward_deg).is_none() {
+                return bad("the end line has no length or no direction");
+            }
         }
+        End::Point(_) => {}
     }
     if req.max_steps == 0 {
         return bad("max_steps must be at least 1");
@@ -464,14 +547,35 @@ fn validate(req: &Request) -> Result<Stepping, Error> {
 /// area of the passage with a margin, in cells of about 1/100 of its width,
 /// between 0.005° and 0.05°, and never more than the cap of cells. `None`
 /// if no such mask can be asked for.
-fn mask_request(cfg: &Config, options: CheckOptions) -> Option<MaskRequest> {
+fn mask_request(
+    cfg: &Config,
+    line: Option<(LatLon, LatLon)>,
+    options: CheckOptions,
+) -> Option<MaskRequest> {
     // a margin as wide as the passage is long (at least half a degree),
     // since the front fans out to both sides and a point outside the mask
     // is not cleared by it
     const MIN_MARGIN_DEG: f64 = 0.5;
     let (s, e) = (cfg.start, cfg.end);
-    let (lat0, lat1) = (s.lat_deg.min(e.lat_deg), s.lat_deg.max(e.lat_deg));
-    let (lon0, lon1) = (s.lon_deg.min(e.lon_deg), s.lon_deg.max(e.lon_deg));
+    let (mut lat0, mut lat1) = (s.lat_deg.min(e.lat_deg), s.lat_deg.max(e.lat_deg));
+    let (mut lon0, mut lon1) = (s.lon_deg.min(e.lon_deg), s.lon_deg.max(e.lon_deg));
+    // the ends of an end line too (its longitudes, taken the near way
+    // round from the end's, as the mask runs east past 180)
+    if let Some((a, b)) = line {
+        for p in [a, b] {
+            let mut lon = p.lon_deg;
+            while lon - e.lon_deg > 180.0 {
+                lon -= 360.0;
+            }
+            while lon - e.lon_deg < -180.0 {
+                lon += 360.0;
+            }
+            lat0 = lat0.min(p.lat_deg);
+            lat1 = lat1.max(p.lat_deg);
+            lon0 = lon0.min(lon);
+            lon1 = lon1.max(lon);
+        }
+    }
     let mid_cos = libm::cos(((lat0 + lat1) / 2.0).to_radians()).max(0.05);
     let ext = (lat1 - lat0).max((lon1 - lon0) * mid_cos);
     let margin = ext.max(MIN_MARGIN_DEG);
@@ -529,7 +633,22 @@ pub fn route(
 ) -> Result<Outcome, Error> {
     let stepping = validate(req)?;
     let mut cfg = req.config.clone();
-    cfg.set_route(req.start, req.end);
+    // the line, and the point the settings see as the end (the classic's
+    // `end`): for a line, its nearest point to the start
+    let line: Option<LineGeom> = match req.end {
+        End::Line { a, b, forward_deg } => LineGeom::new(a, b, forward_deg),
+        End::Point(_) => None,
+    };
+    let target = match (req.end, &line) {
+        (End::Point(p), _) => p,
+        (End::Line { a, .. }, None) => a,
+        (End::Line { .. }, Some(l)) => l.nearest_point(req.start),
+    };
+    cfg.set_route(req.start, target);
+    let line_ends = match req.end {
+        End::Line { a, b, .. } => Some((a, b)),
+        End::Point(_) => None,
+    };
     if let Stepping::Fixed(set_s) = stepping {
         cfg.step = Step::Fixed(set_s);
     }
@@ -557,7 +676,7 @@ pub fn route(
     };
     // the safety mask (design §6.2), and from it the distance to hazards
     let mask: Option<Mask> = if active {
-        mask_request(&cfg, options).and_then(|r| hazards.mask(&r))
+        mask_request(&cfg, line_ends, options).and_then(|r| hazards.mask(&r))
     } else {
         None
     };
@@ -596,8 +715,12 @@ pub fn route(
     let raw_hazards = hazards;
     let masked = Masked::new(hazards, mask.as_ref(), options);
     let hazards: &dyn Hazards = &masked;
+    let goal = Goal {
+        end: cfg.end,
+        line: line.as_ref(),
+    };
     let end_query = Position::snap(cfg.end);
-    let total_nm = gc_inverse(cfg.start, cfg.end).1;
+    let total_nm = goal.inverse_nm(cfg.start);
     let power = matches!(cfg.boat, BoatModel::Power(_));
     // the fan, at its finest where the step follows the water (near
     // hazards the headings go by 5°)
@@ -631,6 +754,8 @@ pub fn route(
     let mut work = Work::default();
     let mut counts = Counts::default();
     let mut warnings: Vec<Warning> = Vec::new();
+    // the legs of the last step that crossed the end line (a line run)
+    let mut line_hits: Vec<LineHit> = Vec::new();
     // bytes of the stored isochrones (by capacity), and the most the run
     // has counted itself holding at any check
     let mut stored: u64 = 0;
@@ -687,7 +812,7 @@ pub fn route(
 
     let finish_step =
         |k: u32, isos: &[Isochrone], work: &Work, last_report: &mut u64, ctl: &mut dyn Control| {
-            let nm = isos.last().map_or(total_nm, |i| nearest_nm(i, cfg.end));
+            let nm = isos.last().map_or(total_nm, |i| nearest_nm(i, &goal));
             let fraction = if total_nm > 0.0 && nm.is_finite() {
                 (1.0 - nm / total_nm).clamp(0.0, 1.0)
             } else {
@@ -720,7 +845,7 @@ pub fn route(
         if k == 0 {
             let time_ms = new_time_ms;
             let mut delta = match stepping {
-                Stepping::Fixed(set_s) => determine_delta_s(None, set_s, &cfg),
+                Stepping::Fixed(set_s) => determine_delta_s(None, set_s, &cfg, &goal),
                 // set once the isochrone is made, from its own points
                 Stepping::Water { .. } => 0.0,
             };
@@ -767,7 +892,7 @@ pub fn route(
                         w.min_s = used_s;
                     }
                 }
-                delta = water_delta_s(w, &cfg, weather, &iso);
+                delta = water_delta_s(w, &cfg, &goal, weather, &iso);
                 iso.delta_s = delta;
                 new_time_ms = new_time_ms.saturating_add((delta as i64).saturating_mul(1000));
             }
@@ -795,7 +920,7 @@ pub fn route(
             }
             Coverage::After => {
                 // the classic: "Isochrone exceeds GRIB data range"
-                let nm = nearest_nm(&isos[k as usize - 1], cfg.end);
+                let nm = nearest_nm(&isos[k as usize - 1], &goal);
                 finish = Finish::ForecastEnded {
                     short_by_nm: nm,
                     at_ms: prev_time_ms,
@@ -805,7 +930,7 @@ pub fn route(
         }
         let time_ms = new_time_ms;
         let mut delta_s = match stepping {
-            Stepping::Fixed(set_s) => determine_delta_s(isos.last(), set_s, &cfg),
+            Stepping::Fixed(set_s) => determine_delta_s(isos.last(), set_s, &cfg, &goal),
             // set once the isochrone is made, from its own points
             Stepping::Water { .. } => 0.0,
         };
@@ -838,6 +963,7 @@ pub fn route(
         let mut step_counts = Counts::default();
         let mut dropped_nonfinite: u32 = 0;
         let mut answer_wrong_length = false;
+        let mut step_hits: Vec<LineHit> = Vec::new();
 
         // `IsoChron::PropagateIntoList`, over the routes of the newest front
         for &route in &roots {
@@ -901,6 +1027,9 @@ pub fn route(
                     let mut pts: Vec<Pt> = Vec::with_capacity(out.candidates.len());
                     let mut fresh: Vec<Node> = Vec::with_capacity(out.candidates.len());
                     let mut bad = 0u32;
+                    // legs of this point that cross the end line: (index
+                    // in `fresh`, fraction, place)
+                    let mut crossing: Vec<(usize, f64, LatLon)> = Vec::new();
                     for mut c in out.candidates {
                         let parent_lon = c.parent_at.map_or(point.at.lon_deg, |a| a.lon_deg);
                         let lon = unwrap_lon(parent_lon, c.at.lon_deg);
@@ -922,11 +1051,27 @@ pub fn route(
                             .parent
                             .and_then(|i| nodes.get(i))
                             .map_or(0, |n| n.depth + 1);
+                        // a leg from this point (not the copy the search
+                        // angle rule adds) that crosses the end line
+                        if let Some(l) = &line
+                            && !c.propagated
+                            && let Some(x) = l.crossing(point.at, c.at)
+                        {
+                            crossing.push((fresh.len(), x.frac, x.at));
+                        }
                         fresh.push(Node::from_position(&c, depth));
                     }
                     dropped_nonfinite += bad;
                     if fresh.len() < 3 {
                         continue;
+                    }
+                    for (i, frac, at) in crossing {
+                        step_hits.push(LineHit {
+                            parent: id,
+                            frac,
+                            at,
+                            child: fresh[i],
+                        });
                     }
                     for n in fresh {
                         let id = nodes.len() as u32;
@@ -1081,7 +1226,7 @@ pub fn route(
 
         let mut iso = collect(&pool, &roots, time_ms, delta_s);
         if let Some(w) = &water {
-            delta_s = water_delta_s(w, &cfg, weather, &iso);
+            delta_s = water_delta_s(w, &cfg, &goal, weather, &iso);
             iso.delta_s = delta_s;
             new_time_ms = new_time_ms.saturating_add((delta_s as i64).saturating_mul(1000));
         }
@@ -1089,9 +1234,20 @@ pub fn route(
         isos.push(iso);
         work.isochrones += 1;
         // the front holds the end: the route has arrived
-        let front = front_of(&pool, &roots, end_query);
-        fronts.push(front);
-        let contains = front.contains;
+        let contains = if line.is_some() {
+            // a line is reached by a leg crossing it, not by the front
+            // holding a point
+            fronts.push(Front {
+                closest: None,
+                contains: false,
+            });
+            line_hits = step_hits;
+            !line_hits.is_empty()
+        } else {
+            let front = front_of(&pool, &roots, end_query);
+            fronts.push(front);
+            front.contains
+        };
         let after = held!(&pool);
         live = Live { pool, roots };
         check!(k, after);
@@ -1130,6 +1286,8 @@ pub fn route(
         &isos,
         &fronts,
         matches!(finish, Finish::Reached),
+        &goal,
+        &line_hits,
     ) {
         Ok(b) => b,
         Err(Stopped) => return Err(cancelled!()),
@@ -1328,6 +1486,8 @@ fn best_route(
     isos: &[Isochrone],
     fronts: &[Front],
     reached: bool,
+    goal: &Goal,
+    line_hits: &[LineHit],
 ) -> Result<BestRoute, Stopped> {
     if isos.is_empty() {
         return Ok(BestRoute::default());
@@ -1351,7 +1511,75 @@ fn best_route(
             return Err(Stopped);
         }
         let mut seen = 0usize;
-        for ring in &iso.rings {
+        for hit in line_hits.iter().filter(|_| goal.line.is_some()) {
+            seen += 1;
+            if seen.is_multiple_of(2000) && ctl.cancelled() {
+                return Err(Stopped);
+            }
+            let Some(node) = nodes.get(hit.parent as usize) else {
+                continue;
+            };
+            let pos = node.position(nodes);
+            // the leg to the crossing, from the step's own leg (time along
+            // it), or solved properly when asked (the heading to the
+            // crossing, the current included)
+            let solved = (cfg.exact_arrival || power(cfg))
+                .then(|| {
+                    propagate_to_end(&pos, hit.at, &end_cfg, weather, iso.time_ms, iso.delta_s)
+                })
+                .flatten();
+            let (dt, heading, tacked, jibed, mask, polar) = match solved {
+                Some(r) => {
+                    let mut dt = r.dt_s;
+                    let (mut tacked, mut jibed) = (false, false);
+                    if !power(cfg) && !dt.is_nan() {
+                        if node.heading_deg * r.heading < 0.0
+                            && (node.heading_deg - r.heading).abs() < 180.0
+                        {
+                            tacked = true;
+                            dt += cfg.tacking_time_s;
+                        }
+                        if node.heading_deg * r.heading > 0.0
+                            && (node.heading_deg - r.heading).abs() > 180.0
+                        {
+                            jibed = true;
+                            dt += cfg.jibing_time_s;
+                        }
+                    }
+                    (
+                        dt,
+                        r.heading,
+                        tacked,
+                        jibed,
+                        r.mask,
+                        r.polar.and_then(|p| i32::try_from(p).ok()).unwrap_or(-1),
+                    )
+                }
+                None => (
+                    hit.frac * iso.delta_s,
+                    hit.child.heading_deg,
+                    hit.child.tacked,
+                    hit.child.jibed,
+                    hit.child.data_mask,
+                    hit.child.polar,
+                ),
+            };
+            if dt.is_nan() {
+                continue;
+            }
+            cands.push(LastLegCandidate {
+                dt_s: dt,
+                id: hit.parent,
+                heading,
+                tacked,
+                jibed,
+                mask,
+                polar,
+                to: hit.at,
+                check: hazards.active().then(|| wrapped_segment(pos.at, hit.at)),
+            });
+        }
+        for ring in iso.rings.iter().filter(|_| goal.line.is_none()) {
             for &id in &ring.nodes {
                 seen += 1;
                 if seen.is_multiple_of(2000) && ctl.cancelled() {
@@ -1402,6 +1630,7 @@ fn best_route(
                     jibed,
                     mask: r.mask,
                     polar: r.polar.and_then(|p| i32::try_from(p).ok()).unwrap_or(-1),
+                    to: cfg.end,
                     check,
                 });
             }
@@ -1430,7 +1659,7 @@ fn best_route(
                 verdicts.extend(answers.iter().map(|a| verdict(cfg, a).is_ok()));
             }
         }
-        let mut best: Option<(f64, u32, f64, bool, bool, DataMask, i32)> = None;
+        let mut best: Option<&LastLegCandidate> = None;
         let mut next_verdict = 0usize;
         for c in &cands {
             if c.check.is_some() {
@@ -1440,15 +1669,29 @@ fn best_route(
                     continue;
                 }
             }
-            if best.is_none_or(|b| c.dt_s < b.0) {
-                best = Some((c.dt_s, c.id, c.heading, c.tacked, c.jibed, c.mask, c.polar));
+            if best.is_none_or(|b| c.dt_s < b.dt_s) {
+                best = Some(c);
             }
         }
         match best {
-            Some((mindt, id, h, tacked, jibed, mask, polar)) if mindt.is_finite() => {
+            Some(&LastLegCandidate {
+                dt_s: mindt,
+                id,
+                heading: h,
+                tacked,
+                jibed,
+                mask,
+                polar,
+                to,
+                ..
+            }) if mindt.is_finite() => {
                 let endp = &nodes[id as usize];
                 let end_node = Node {
-                    at: end_at,
+                    at: if goal.line.is_some() {
+                        Position::snap(to)
+                    } else {
+                        end_at
+                    },
                     parent: id,
                     depth: endp.depth + 1,
                     heading_deg: h,
@@ -1478,11 +1721,11 @@ fn best_route(
                         .saturating_add((iso.delta_s as i64).saturating_mul(1000)),
                 );
                 estimated = true;
-                last_node = closest_in_front(fronts);
+                last_node = closest_node(goal, isos, fronts);
             }
         }
     } else {
-        last_node = closest_in_front(fronts);
+        last_node = closest_node(goal, isos, fronts);
     }
 
     // the chain of node numbers from the start
@@ -1607,6 +1850,8 @@ struct LastLegCandidate {
     jibed: bool,
     mask: DataMask,
     polar: i32,
+    /// Where the leg ends: the end point, or the crossing of the end line.
+    to: LatLon,
     /// The segment to the end, to check against the hazards.
     check: Option<Segment>,
 }
