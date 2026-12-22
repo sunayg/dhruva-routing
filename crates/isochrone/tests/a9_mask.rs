@@ -308,3 +308,98 @@ mod against_the_fake {
         }
     }
 }
+
+// ---------------------------------------- the distance never overstates ----
+
+/// The true (great-circle) distance from `p` to the nearest point of any
+/// hazard cell, by sampling each cell on a 7 × 7 net (so a little more than
+/// the truth, never less than it by more than the net's spacing).
+fn true_nearest_nm(mask: &Mask, p: LatLon) -> f64 {
+    let (cell, n) = (mask.cell_deg(), 6);
+    let mut best = f64::INFINITY;
+    for r in 0..mask.rows() {
+        for c in 0..mask.columns() {
+            if mask.get(c, r) == Some(Cell::Open) {
+                continue;
+            }
+            for i in 0..=n {
+                for j in 0..=n {
+                    let q = ll(
+                        mask.south_deg() + (f64::from(r) + f64::from(i) / f64::from(n)) * cell,
+                        mask.west_deg() + (f64::from(c) + f64::from(j) / f64::from(n)) * cell,
+                    );
+                    best = best.min(isochrone::geo::gc_inverse(p, q).1);
+                }
+            }
+        }
+    }
+    best
+}
+
+fn scatter(m: &mut Mask, seed: u64, per_cent: u64) {
+    let mut s = seed | 1;
+    for r in 0..m.rows() {
+        for c in 0..m.columns() {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            if s % 100 < per_cent {
+                m.set(c, r, if s % 2 == 0 { Cell::Land } else { Cell::Check });
+            } else {
+                m.set(c, r, Cell::Open);
+            }
+        }
+    }
+}
+
+fn never_overstates(south: f64, rows: u32, cols: u32, cell: f64, seed: u64) {
+    let mut m = Mask::new(south, 10.0, cell, cols, rows).unwrap();
+    scatter(&mut m, seed, 4);
+    let g = DistanceGrid::from_mask(&m);
+    let mut s = seed | 3;
+    let mut checked = 0;
+    for r in 0..rows {
+        for c in 0..cols {
+            // a few places in each cell: corners and the middle
+            for (fx, fy) in [(0.0, 0.0), (1.0, 1.0), (0.5, 0.5), (0.0, 1.0), (1.0, 0.0)] {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                let p = ll(
+                    south + (f64::from(r) + fy * 0.999) * cell,
+                    10.0 + (f64::from(c) + fx * 0.999) * cell,
+                );
+                let d = g.distance_nm(p);
+                if d.is_infinite() {
+                    continue;
+                }
+                let truth = true_nearest_nm(&m, p);
+                assert!(
+                    d <= truth + 1e-6,
+                    "cell ({c},{r}) at {p:?}: grid {d} nm, truth {truth} nm"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 100);
+}
+
+#[test]
+fn distance_never_overstates_across_the_equator() {
+    never_overstates(-2.0, 16, 12, 0.25, 7);
+    never_overstates(-1.0, 40, 6, 0.05, 99);
+}
+
+#[test]
+fn distance_never_overstates_from_the_equator_to_60n() {
+    // coarse cells over a tall grid: the cell is twice as wide at the bottom
+    never_overstates(0.0, 24, 10, 2.5, 5);
+    never_overstates(0.0, 20, 9, 3.0, 11);
+}
+
+#[test]
+fn distance_never_overstates_at_high_latitude() {
+    never_overstates(55.0, 12, 12, 0.5, 3);
+    never_overstates(-70.0, 8, 12, 1.0, 21);
+}

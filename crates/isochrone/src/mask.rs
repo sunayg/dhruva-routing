@@ -378,9 +378,17 @@ const NM_PER_DEG: f64 = 60.0;
 /// columns (Felzenszwalb and Huttenlocher), so it takes time and memory in
 /// proportion to the cells: 4 bytes a cell, 16 MB at the cap.
 ///
-/// A cell is `x_nm` wide and `y_nm` high. The width is the one at the
-/// highest latitude of the grid, where the cells are narrowest, so the
-/// distance is never overstated.
+/// A cell is `x_nm` wide and `y_nm` high. The width in the centre-to-centre
+/// distance is the one at the highest latitude of the grid (a cell's
+/// width there, plus one cell of latitude for a great circle that bulges
+/// poleward), where the cells are narrowest; the diagonal taken off in
+/// [`DistanceGrid::distance_nm`] uses the width at the *lowest* |latitude|,
+/// where they are widest. So the distance is never overstated.
+///
+/// A degree of latitude is 60 nm in the centre-to-centre distance: under
+/// the engine's sphere (60.04 nm, radius 3440.065 nm, the one every other
+/// distance in the engine uses), so that distance is short, never long.
+/// The diagonal taken off is made 0.5% long (60.3 nm a degree).
 #[derive(Clone, Debug)]
 pub struct DistanceGrid {
     south_deg: f64,
@@ -390,17 +398,25 @@ pub struct DistanceGrid {
     rows: u32,
     x_nm: f64,
     y_nm: f64,
+    /// A cell's diagonal at its widest (lowest |latitude|), nm.
+    diag_nm: f64,
     dist_nm: Vec<f32>,
 }
 
 impl DistanceGrid {
     pub fn from_mask(mask: &Mask) -> DistanceGrid {
         let (cols, rows) = (mask.columns as usize, mask.rows as usize);
-        let top = (mask.south_deg.abs())
-            .max((mask.south_deg + f64::from(mask.rows) * mask.cell_deg).abs())
-            .min(89.0);
+        let north = mask.south_deg + f64::from(mask.rows) * mask.cell_deg;
+        let top = (mask.south_deg.abs().max(north.abs()) + mask.cell_deg).min(89.0);
+        let bottom = if mask.south_deg <= 0.0 && north >= 0.0 {
+            0.0
+        } else {
+            mask.south_deg.abs().min(north.abs())
+        };
         let y_nm = mask.cell_deg * NM_PER_DEG;
         let x_nm = y_nm * cos(top.to_radians());
+        // 60.3 nm a degree is the most any latitude has on the real earth
+        let diag_nm = hypot(y_nm * cos(bottom.min(89.0).to_radians()), y_nm) * (60.3 / NM_PER_DEG);
         let (sx2, sy2) = (x_nm * x_nm, y_nm * y_nm);
         // squared distances: along the rows first
         let mut g = vec![f32::INFINITY; cols * rows];
@@ -438,6 +454,7 @@ impl DistanceGrid {
             rows: mask.rows,
             x_nm,
             y_nm,
+            diag_nm,
             dist_nm: g,
         }
     }
@@ -487,7 +504,8 @@ impl DistanceGrid {
         if d.is_infinite() {
             return d;
         }
-        (d - hypot(self.x_nm, self.y_nm)).max(0.0)
+        // the f32 holds 7 digits: take a millionth off as well
+        (d * (1.0 - 1e-5) - self.diag_nm).max(0.0)
     }
 
     /// What the grid holds, bytes (by capacity).
