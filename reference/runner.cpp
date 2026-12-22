@@ -37,6 +37,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -49,6 +50,7 @@
 #include "IsoRoute.h"
 #include "Position.h"
 #include "RouteMap.h"
+#include "Utilities.h"
 #include "WeatherDataProvider.h"
 #include "georef.h"
 
@@ -441,6 +443,7 @@ int main(int argc, char** argv) {
   // second-last isochrone, find the fastest way to the end point.
   RouteMapConfiguration rc = map.GetConfiguration();
   Position* dest = nullptr;
+  double end_mindt = NAN;
   int64_t end_ms = -1;
   size_t dest_parent_iso = 0;
   if (reached && origin.size() >= 2) {
@@ -460,11 +463,14 @@ int main(int argc, char** argv) {
       rc.UsedDeltaTime = iso->delta;
       (*it)->PropagateToEnd(rc, mindt, endp, minH, tacked, jibed, spc, mask);
     }
+    // Truncated, as the plugin does: wxTimeSpan::Milliseconds(1000 * mindt)
+    // and wxTimeSpan(0, 0, delta) both take a wxLongLong made from a double.
     if (!std::isinf(mindt) && endp) {
       dest = endp;  // the parent of the arrival; the arrival itself is the end
-      end_ms = to_ms(iso->time) + (int64_t)std::llround(mindt * 1000.0);
+      end_mindt = mindt;
+      end_ms = to_ms(iso->time) + (int64_t)(mindt * 1000.0);
     } else {
-      end_ms = to_ms(iso->time) + (int64_t)std::llround(iso->delta * 1000.0);
+      end_ms = to_ms(iso->time) + 1000 * (int64_t)iso->delta;
     }
   }
 
@@ -531,32 +537,74 @@ int main(int argc, char** argv) {
   }
   fputs(" ],\n", o);
 
-  // Best route: along parents. A parent chain has one position per
-  // isochrone, so the position n steps back from the newest sits in
-  // isochrone (newest - n). If the destination was reached, the route ends
-  // with the end point itself at arrival_ms.
+  // Best route: along parents, as RouteMapOverlay::GetPlotData walks it. A
+  // position's isochrone is its depth (parents from the start); a copy of a
+  // point in a later isochrone has the depth of the original, so the time of
+  // a route point is the time of the isochrone of its depth. Each point but
+  // the last carries what RoutePoint::GetPlotData says about the leg to the
+  // next one, in the weather of its own isochrone.
   std::vector<const IsoChron*> isov(origin.begin(), origin.end());
   std::vector<Position*> chain;  // newest first
-  size_t newest_iso = 0;
   if (dest) {
     for (Position* p = dest; p; p = p->parent) chain.push_back(p);
-    newest_iso = dest_parent_iso;
   } else if (!origin.empty()) {
     Position* best = map.Closest(rc.EndLat, rc.EndLon);
     for (Position* p = best; p; p = p->parent) chain.push_back(p);
-    newest_iso = origin.size() - 1;
   }
+  std::reverse(chain.begin(), chain.end());  // the start first
+  auto num = [&](double v) -> std::string {
+    if (!std::isfinite(v)) return "null";
+    char b[64];
+    snprintf(b, sizeof b, "%.17g", v);
+    return b;
+  };
+  Position endpos(rc.EndLat, rc.EndLon);
   fputs(" \"route\": [", o);
   bool fr = true;
-  for (size_t i = chain.size(); i-- > 0;) {
-    size_t iso_idx = newest_iso >= i ? newest_iso - i : 0;
-    int64_t t = iso_idx < isov.size() ? to_ms(isov[iso_idx]->time) : -1;
-    fprintf(o, "%s\n  {\"time_ms\": %lld, \"lat\": %.17g, \"lon\": %.17g}",
-            fr ? "" : ",", (long long)t, chain[i]->lat, chain[i]->lon);
+  for (size_t i = 0; i < chain.size(); i++) {
+    Position* p = chain[i];
+    size_t depth = i;  // parents from the start
+    const IsoChron* iso = depth < isov.size() ? isov[depth] : nullptr;
+    int64_t t = iso ? to_ms(iso->time) : -1;
+    std::string leg = "null";
+    RoutePoint* next = nullptr;
+    double dt = NAN;
+    if (i + 1 < chain.size()) {
+      next = chain[i + 1];
+      dt = iso ? iso->delta : NAN;
+    } else if (dest) {
+      next = &endpos;  // the last chain point is `dest`, its leg goes to the end
+      dt = end_mindt;
+    }
+    if (next && iso) {
+      RouteMapConfiguration c2 = rc;
+      c2.grib = iso->m_Grib;
+      c2.grib_is_data_deficient = iso->m_Grib_is_data_deficient;
+      c2.time = iso->time;
+      c2.UsedDeltaTime = iso->delta;
+      PlotData data;
+      if (p->GetPlotData(next, dt, c2, data)) {
+        double twa = heading_resolve(data.ctw - data.twdOverWater);
+        leg = "{\"cog\": " + num(data.cog) + ", \"sog\": " + num(data.sog) +
+              ", \"ctw\": " + num(data.ctw) + ", \"stw\": " + num(data.stw) +
+              ", \"tws\": " + num(data.twsOverWater) + ", \"twd\": " +
+              num(data.twdOverWater) + ", \"twa\": " + num(twa) +
+              ", \"current_kn\": " + num(data.currentSpeed) +
+              ", \"current_dir\": " + num(data.currentDir) + ", \"dt_s\": " +
+              num(dt) + "}";
+      }
+    }
+    fprintf(o,
+            "%s\n  {\"time_ms\": %lld, \"lat\": %.17g, \"lon\": %.17g, "
+            "\"leg\": %s}",
+            fr ? "" : ",", (long long)t, p->lat, p->lon, leg.c_str());
     fr = false;
   }
+  // `dest` is the parent of the arrival: the arrival is the end point itself
   if (dest)
-    fprintf(o, "%s\n  {\"time_ms\": %lld, \"lat\": %.17g, \"lon\": %.17g}",
+    fprintf(o,
+            "%s\n  {\"time_ms\": %lld, \"lat\": %.17g, \"lon\": %.17g, "
+            "\"leg\": null}",
             fr ? "" : ",", (long long)end_ms, rc.EndLat, rc.EndLon);
   fputs("\n ]\n}\n", o);
   fclose(o);

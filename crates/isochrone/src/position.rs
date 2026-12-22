@@ -118,6 +118,10 @@ pub struct Position {
     pub propagated: bool,
     /// The last error recorded for this point (`propagation_error`).
     pub error: PropagationError,
+    /// The leg from the parent was kept although the safety check could
+    /// not say whether the depth is enough ("unknown", design §6.2). New;
+    /// the classic has no depth check.
+    pub depth_unchecked: bool,
 }
 
 impl Position {
@@ -155,6 +159,7 @@ impl Position {
             data_deficient,
             propagated: false,
             error: PropagationError::NoError,
+            depth_unchecked: false,
         }
     }
 
@@ -177,6 +182,7 @@ impl Position {
             data_deficient: false,
             propagated: false,
             error: PropagationError::NoError,
+            depth_unchecked: false,
         }
     }
 

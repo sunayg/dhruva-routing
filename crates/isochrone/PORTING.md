@@ -432,3 +432,45 @@ list is rebuilt, the ring starts at its lowest point again.
   bit for bit. `reference/make-isoroute-cases.py DIR --fuzz N SEED` writes
   N random scripts with hole children (300 with seed 777 were all equal);
   run the harness over them (with a timeout) to make the `.out` files.
+
+## A7: the run (`run.rs`, `result.rs`, `budget.rs`, `hazards.rs`)
+
+Ported from `RouteMap::Propagate`, `IsoChron::PropagateIntoList`,
+`RouteMap::DetermineDeltaTime`, `RouteMapOverlay::UpdateDestination` and
+`RoutePoint::GetPlotData` (weather_routing_pi v1.15.45.7). Copyright lines
+are in the files; licence GPL-3.0-or-later.
+
+- Iso 0 is the start as a one-point ring (the merge code handles it: a
+  one-point ring is deleted by a ring that contains it and kept as a ghost
+  when the bounds miss, as the classic). Iso k+1 has time `T_k +
+  trunc(delta_k)`; propagating iso k uses `delta_k` and the weather at
+  `T_k`.
+- Each step: propagate every point not stepped from before (a copy of an
+  older point is skipped), push the child rings, push the old ring (and
+  the holes that moved) in front, `reduce_list`, `reduce_close_points`,
+  then the 5,000-point cap (not classic), then `extract`. Holes that did
+  not move are dropped.
+- Reached when the new front contains the end (snapped, 2e-11°). The run
+  stops with `ForecastEnded` when the newest front's time is outside the
+  wind grid (classic "Isochrone exceeds GRIB range"; the iso at that time is
+  kept) and with `Blocked` when nothing propagates.
+- Arrival: `propagate_to_end` over the second-last front's points in DFS
+  order, strict `<` on the time, tack and jibe penalties as classic.
+  Truncated to ms. If no point can sail to the end the arrival is the
+  step's end and `Warning::ArrivalEstimated` is raised.
+- `PropagateToPoint` quirk: the local `cog` is the wind-from direction and
+  never changes in the loop, so it converges only when the bearing to the
+  end is counterclockwise of it (and within 10 tries); other bearings
+  give NaN and the point is skipped. Kept.
+- Minimum step is 10 s in the classic code, not 60 s as the plan says.
+
+Not classic: hazards (`NoHazards` for parity runs), the memory budget
+(`TooBig`), cancel and progress, the point cap, `max_steps`, longitude
+unwrapping of candidates, dropping of non-finite candidates.
+
+Whole-run checks (`tests/a7_golden.rs`, data in `testdata/a7/`): spike,
+veering and current scenarios against `reference/runner.cpp`. Achieved:
+same isochrone count, times and ring sizes; points within 8e-11° (a few
+steps of the 2e-11° snap, from libm vs glibc in the last bit); step lengths
+within 1e-6 s; arrival identical to the millisecond; route points within
+4e-11°; leg figures within 1e-6 (current scenario; 1e-8 otherwise).

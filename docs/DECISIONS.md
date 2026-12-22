@@ -33,3 +33,14 @@ them. Design-level choices are in the dhruva-nav design
 | 2026-12-23 | A6 | The per-isochrone cap (default 5,000 points) thins by index, never below 8 points; not classic | Memory budget |
 | 2026-12-23 | A6 | Rings use continuous longitude; no antimeridian handling, as the classic. A route crossing 180° must unwrap longitudes in A7 | Parity; stated in PORTING.md |
 | 2026-12-23 | A6 | Golden tests compare point ids as well as coordinates, bitwise; 47 + 40 hole cases equal to the C++, 21,000 + 300 fuzz scripts equal | Payload identity matters to A7 parent links |
+| 2026-12-23 | A7 | Whole run follows `RouteMap::Propagate` literally: iso 0 is a 1-point ring (real merge path), each step propagates the newest front, pushes the old ring in front, reduces, thins, extracts. Parent links are node numbers in a run-wide arena, compacted after each step | Parity; bounded memory |
+| 2026-12-23 | A7 | Minimum step is 10 s (`DetermineDeltaTime`), not the plan's 60 s; step times truncate to whole seconds | Parity with the classic code |
+| 2026-12-23 | A7 | `PropagateToPoint` quirk kept: its `cog` never updates in the loop, so only end bearings counterclockwise of the wind-from direction converge; otherwise the arrival is the step's end (`Warning::ArrivalEstimated`) and the route ends at the nearest point | Parity (veering golden hits this) |
+| 2026-12-23 | A7 | Arrival time truncates to whole ms, as the plugin; the C++ runner now does too (it rounded) | Parity |
+| 2026-12-23 | A7 | Not-reached route and the nearest-point fallback use the classic scan over the newest front (and the one before while the end is inside), squared degrees, first wins ties, instead of the skip-list search | Same answer, simpler |
+| 2026-12-23 | A7 | Candidate longitudes are unwrapped to their parent's and re-snapped in `run.rs`, not `propagate` (A5 goldens unchanged); non-finite candidates are dropped with a warning | Rings use continuous longitude |
+| 2026-12-23 | A7 | Land and hazard rejection is inside `propagate`, before the fewer-than-3 rule. `NoHazards` is a no-op. Unknown depth is kept with `depth_unchecked` unless `avoid_unknown`; a short answer rejects the segments left out | Design G17 |
+| 2026-12-23 | A7 | Budget uses fixed byte constants (not `size_of`) so host and wasm stop at the same step; the run keeps 80% of the budget and stops with `TooBig` before exceeding it. A test checks the constants are not below host sizes | Same result everywhere |
+| 2026-12-23 | A7 | Progress after every isochrone and at least every 2,000 headings; `cancelled()` is asked at the same points, before each merge and inside merges; `Cancelled` keeps the isochrones made so far | Design §7 |
+| 2026-12-23 | A7 | `Step::FollowWater` returns `Error::Unsupported` naming A9; step limit gives `Blocked` plus `Warning::StepLimit` | Scope |
+| 2026-12-23 | A7 | Dev profile optimises the engine crates (`opt-level = 2`): a whole run took minutes unoptimised | Test time |

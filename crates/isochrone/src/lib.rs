@@ -5,13 +5,17 @@
 //! and hand over bytes, and time comes in as UTC milliseconds.
 
 mod boat_speed;
+pub mod budget;
 pub mod config;
 pub mod geo;
+pub mod hazards;
 pub mod merge;
 pub mod position;
 pub mod propagate;
 pub mod reduce;
+pub mod result;
 pub mod ring;
+pub mod run;
 pub mod sun;
 pub mod weather;
 pub mod wgrid;

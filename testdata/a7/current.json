@@ -1,0 +1,21 @@
+{
+ "name": "a cross current, a cruiser polar, 70 nm east, 1 h, Runge-Kutta",
+ "start": {
+  "lat": 50.0,
+  "lon": -5.0
+ },
+ "end": {
+  "lat": 49.78391005598795,
+  "lon": -3.221584671456736
+ },
+ "departure_ms": 1798761600000,
+ "polar": "../polars/cruiser-35ft.pol",
+ "wind": "wind300.wgrid",
+ "settings": {
+  "delta_time_s": 3600,
+  "integrator": "runge_kutta",
+  "currents": true
+ },
+ "max_steps": 300,
+ "current": "current.wgrid"
+}

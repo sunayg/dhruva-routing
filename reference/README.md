@@ -118,8 +118,13 @@ not show them.
 - `reached_destination`, `arrival_ms`, `isochrone_count`;
 - `isochrones`: for each, `time_ms`, `delta_s` and `rings` (the full ring of
   `[lat, lon]` points, and inverted regions marked `"inverted": true`);
-- `route`: the best route as `{time_ms, lat, lon}` (ends with the end point
-  at `arrival_ms`);
+- `route`: the best route as `{time_ms, lat, lon, leg}` (ends with the end
+  point at `arrival_ms`; the end point's `leg` is `null`). `time_ms` is the
+  time of the isochrone of the point's depth; `leg` is
+  `RoutePoint::GetPlotData` for the leg to the next point (`cog sog ctw stw
+  tws twd twa current_kn current_dir dt_s`; `twa` = `ctw − twd` resolved to
+  ±180, the engine's convention). If the end is not reached, the route is
+  to the nearest point of the newest isochrone;
 - `statistics` (the plugin's own counts) and `propagation_error_counts`
   (how many positions carry each `PropagationError` code, see
   `ConstraintChecker.h`).
@@ -158,3 +163,22 @@ cmake --build <build dir> --target propagate-harness
 <build dir>/propagate-harness testdata 2>/dev/null \
   | python3 -I reference/make-a5-golden.py > crates/isochrone/tests/a5_golden_data.rs
 ```
+
+## Whole-run references (Task A7)
+
+`make-a7-cases.py DIR` writes four scenarios and their weather into
+`testdata/a7/` (`spike`, `veering`, `current`, `upwind45`). Their
+`NAME.ref.json` is the runner's output:
+
+```sh
+python3 -I reference/make-a7-cases.py testdata/a7
+ln -s <upstream> reference/upstream; ln -s <opencpn-libs> reference/opencpn-libs
+cmake -S reference -B <build dir> && cmake --build <build dir> --target runner
+(cd testdata/a7 && for n in spike veering current upwind45; do
+   <build dir>/runner $n.json $n.ref.json 2>/dev/null; done)
+```
+
+`crates/isochrone/tests/a7_golden.rs` compares spike, veering and current
+(the `upwind45` reference is there for A8; it takes 4 s in the classic).
+The runner truncates the arrival to whole milliseconds, as the plugin does
+(`wxTimeSpan::Milliseconds(1000 * mindt)`); it used to round.

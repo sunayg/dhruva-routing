@@ -62,6 +62,13 @@ pub trait Weather {
         self.wind(at, t_ms).map(|(u, v)| polar_from_uv(u, v))
     }
 
+    /// Does the forecast reach this time? `false` ends a run with "the
+    /// forecast ended" (the classic code stops when its GRIB has no record
+    /// for the time). The default says yes: a source without a known end.
+    fn covers(&self, _t_ms: i64) -> bool {
+        true
+    }
+
     /// Current as (speed m/s, direction it flows *from*, degrees true).
     /// The classic code adds 180° to get the direction it flows towards.
     fn current_polar(&self, at: LatLon, t_ms: i64) -> Option<(f64, f64)> {
@@ -163,6 +170,18 @@ impl Weather for GridWeather {
 
     fn wind_polar(&self, at: LatLon, t_ms: i64) -> Option<(f64, f64)> {
         vector_sample(&self.wind, at, t_ms)
+    }
+
+    /// The wind grid's first and last step, both included (the classic
+    /// runner builds no record outside them).
+    fn covers(&self, t_ms: i64) -> bool {
+        match (
+            self.wind.step_times_ms.first(),
+            self.wind.step_times_ms.last(),
+        ) {
+            (Some(&a), Some(&b)) => t_ms >= a && t_ms <= b,
+            _ => false,
+        }
     }
 
     fn current_polar(&self, at: LatLon, t_ms: i64) -> Option<(f64, f64)> {

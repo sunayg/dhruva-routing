@@ -1,0 +1,23 @@
+{
+ "name": "wind from the north, 60 nm north, no angle under 45, 1 h",
+ "start": {
+  "lat": 50.0,
+  "lon": -5.0
+ },
+ "end": {
+  "lat": 50.99932610889183,
+  "lon": -5.0
+ },
+ "departure_ms": 1798761600000,
+ "polar": "../polars/flat-6kn.pol",
+ "wind": "north.wgrid",
+ "settings": {
+  "delta_time_s": 3600,
+  "integrator": "newton",
+  "from_deg": 45,
+  "to_deg": 180,
+  "by_deg": 15,
+  "max_diverted_course_deg": 180
+ },
+ "max_steps": 300
+}

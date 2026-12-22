@@ -148,6 +148,31 @@ pub struct Config {
     pub use_motor: bool,
     pub motor_speed_threshold_kn: f64,
     pub motor_speed_kn: f64,
+    /// What the safety check is asked for (design §6.2). Only used when a
+    /// [`Hazards`](crate::hazards::Hazards) other than `NoHazards` is given.
+    pub hazard: HazardSettings,
+}
+
+/// How the land and depth check is asked (design §6.2, G17).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HazardSettings {
+    /// Chart depth the boat needs, metres (`min-depth-m`).
+    pub min_depth_m: f64,
+    /// Clearance from point dangers, metres (`clearance-m`).
+    pub clearance_m: f64,
+    /// "Avoid areas with unknown depth": reject a leg whose depth could
+    /// not be checked instead of keeping it and listing it.
+    pub avoid_unknown: bool,
+}
+
+impl Default for HazardSettings {
+    fn default() -> Self {
+        HazardSettings {
+            min_depth_m: 0.0,
+            clearance_m: 0.0,
+            avoid_unknown: false,
+        }
+    }
 }
 
 impl Config {
@@ -191,6 +216,7 @@ impl Config {
             use_motor: false,
             motor_speed_threshold_kn: 2.0,
             motor_speed_kn: 5.0,
+            hazard: HazardSettings::default(),
         }
     }
 
