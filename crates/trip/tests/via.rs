@@ -8,7 +8,8 @@ use isochrone::hazards::{
     Cell, CheckOptions, Hazards, Mask, MaskRequest, NoHazards, Segment, SegmentClass,
 };
 use support::*;
-use trip::via::{Circle, WithCircles};
+use trip::gate::Gate;
+use trip::via::{Circle, WithBarriers, WithCircles};
 
 const OPTS: CheckOptions = CheckOptions {
     min_depth_m: 0.0,
@@ -71,6 +72,8 @@ fn circle_is_land_even_when_the_caller_has_no_hazards() {
     assert!(!none.active());
 }
 
+/// A source that says "open water" everywhere in the mask, and has a safety
+/// depth.
 struct OpenMask;
 impl Hazards for OpenMask {
     fn check_segments(
@@ -83,15 +86,85 @@ impl Hazards for OpenMask {
     fn mask(&self, r: &MaskRequest) -> Option<Mask> {
         let columns = ((r.east_deg - r.west_deg) / r.cell_deg).ceil() as u32;
         let rows = ((r.north_deg - r.south_deg) / r.cell_deg).ceil() as u32;
-        Some(Mask {
-            south_deg: r.south_deg,
-            west_deg: r.west_deg,
-            cell_deg: r.cell_deg,
-            columns,
-            rows,
-            cells: vec![Cell::Open; (columns * rows) as usize],
-        })
+        let mut m = Mask::new(r.south_deg, r.west_deg, r.cell_deg, columns, rows).ok()?;
+        for row in 0..rows {
+            for col in 0..columns {
+                m.set(col, row, Cell::Open);
+            }
+        }
+        Some(m)
     }
+    fn safety_depth_m(&self) -> Option<f64> {
+        Some(7.5)
+    }
+}
+
+fn cell_of(m: &Mask, lat: f64, lon: f64) -> Cell {
+    let (c, r) = m.cell_at(ll(lat, lon)).expect("inside the mask");
+    m.get(c, r).expect("a cell")
+}
+
+#[test]
+fn wrapping_keeps_the_charts_safety_depth() {
+    let c = WithCircles {
+        inner: &OpenMask,
+        circles: vec![Circle::of_mark(ll(50.0, -5.0), 1.0)],
+    };
+    assert_eq!(c.safety_depth_m(), Some(7.5));
+    let b = WithBarriers {
+        inner: &OpenMask,
+        gates: vec![],
+    };
+    assert_eq!(b.safety_depth_m(), Some(7.5));
+}
+
+#[test]
+fn circle_past_180_marks_the_right_cells() {
+    // a mask from 179E to 179W (west edge 179, 2 degrees wide)
+    let req = MaskRequest {
+        south_deg: 10.0,
+        west_deg: 179.0,
+        north_deg: 10.5,
+        east_deg: 181.0,
+        cell_deg: 0.05,
+        options: OPTS,
+    };
+    let h = WithCircles {
+        inner: &OpenMask,
+        circles: vec![Circle::of_mark(ll(10.25, -179.5), 1.0)],
+    };
+    let m = h.mask(&req).expect("a mask");
+    assert_eq!(cell_of(&m, 10.25, -179.5), Cell::Check, "the circle's cell");
+    assert_eq!(cell_of(&m, 10.26, -179.51), Cell::Check);
+    assert_eq!(cell_of(&m, 10.25, 179.2), Cell::Open, "far west of it");
+    assert_eq!(cell_of(&m, 10.25, -179.1), Cell::Open, "far east of it");
+}
+
+#[test]
+fn gate_past_180_marks_the_right_cells() {
+    let req = MaskRequest {
+        south_deg: 10.0,
+        west_deg: 179.0,
+        north_deg: 10.5,
+        east_deg: 181.0,
+        cell_deg: 0.05,
+        options: OPTS,
+    };
+    let a = ll(10.1, -179.5);
+    let b = ll(10.4, -179.5);
+    let g = Gate {
+        a,
+        b,
+        forward_deg: 90.0,
+        target: ll(10.25, -179.5),
+    };
+    let h = WithBarriers {
+        inner: &OpenMask,
+        gates: vec![g],
+    };
+    let m = h.mask(&req).expect("a mask");
+    assert_eq!(cell_of(&m, 10.25, -179.5), Cell::Check, "on the line");
+    assert_eq!(cell_of(&m, 10.25, 179.3), Cell::Open, "far from it");
 }
 
 #[test]
@@ -110,11 +183,7 @@ fn cells_a_circle_touches_are_not_waved_through_as_open() {
         options: OPTS,
     };
     let m = h.mask(&req).expect("a mask");
-    let at = |lat: f64, lon: f64| {
-        let r = ((lat - m.south_deg) / m.cell_deg) as usize;
-        let c = ((lon - m.west_deg) / m.cell_deg) as usize;
-        m.cells[r * m.columns as usize + c]
-    };
+    let at = |lat: f64, lon: f64| cell_of(&m, lat, lon);
     assert_eq!(at(50.05, -5.05), Cell::Check, "the mark's own cell");
     assert_eq!(at(50.06, -5.06), Cell::Check);
     // far off (about 15 nm): still open

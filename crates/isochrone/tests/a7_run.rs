@@ -508,23 +508,6 @@ fn a_short_hazard_answer_rejects_the_segments_it_left_out() {
     );
 }
 
-#[test]
-fn step_follow_water_is_not_there_yet() {
-    let start = ll(50.0, -5.0);
-    let end = gc_destination(start, 0.0, 60.0);
-    let w = uniform_wind(6.0, 90.0, 60);
-    let mut cfg = config(start, end);
-    cfg.step = isochrone::config::Step::FollowWater {
-        min_s: 300.0,
-        max_s: 10_800.0,
-    };
-    let r = route(&request(start, end, cfg), &w, &NoHazards, &mut NoControl);
-    let Err(Error::Unsupported(why)) = r else {
-        panic!("expected Unsupported");
-    };
-    assert!(why.contains("A9"), "{why}");
-}
-
 // ------------------------------------------------- review fixes (A7) ----
 
 /// A current that is the same everywhere, for `hours + 1` steps.
@@ -744,6 +727,9 @@ fn the_last_leg_asks_the_hazards_in_one_batch() {
     };
     let out = route(&req, &w, &hz, &mut ctl).expect("a run");
     assert_eq!(out.finish, Finish::Reached);
+    // the search for the last leg asks once, in one batch (the final check
+    // of the route, added in A9, ends at the snapped end point, so it is not
+    // counted here)
     let batches = phase.end_batches.borrow();
     assert_eq!(batches.len(), 1, "one call for the last leg: {batches:?}");
     assert!(batches[0] > 1, "{batches:?}");

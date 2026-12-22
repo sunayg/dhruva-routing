@@ -19,16 +19,20 @@ use crate::budget::{
     WALK_POINT_BYTES, growth_bytes,
 };
 use crate::config::{BoatModel, Config, Step};
+use crate::follow_water::{FollowWater, MAX_BATCH, Masked, speed_bound_kn};
 use crate::geo::{LatLon, gc_distance_nm, gc_inverse};
-use crate::hazards::{CheckOptions, Hazards, Segment};
+use crate::hazards::{CheckOptions, Hazards, MaskRequest, Segment};
+use crate::mask::{DistanceGrid, MAX_MASK_CELLS, Mask};
+
+/// The deepest a route can ask for, metres: an infinite or absurd setting
+/// is held to this, never dropped to nothing.
+const MAX_DEPTH_M: f64 = 10_000.0;
 use crate::position::{DataMask, Position, PropagationError};
-use crate::propagate::{
-    Counts, propagate_to_end, propagate_with_hazards, verdict, wrapped_segment,
-};
+use crate::propagate::{Counts, propagate_fan, propagate_to_end, verdict, wrapped_segment};
 use crate::reduce::{DEFAULT_MAX_POINTS, ReduceError};
 use crate::result::{
     BlockReason, Control, Error, Finish, Isochrone, Leg, Outcome, Partial, Progress, Ring,
-    RoutePoint, Warning, Work,
+    RouteCheck, RouteFailure, RoutePoint, Warning, Work,
 };
 use crate::ring::{IsoPoint, Pool, RouteId, RouteList};
 use crate::weather::{Coverage, Weather};
@@ -252,17 +256,15 @@ fn pool_bytes(pool: &Pool<Pt>) -> u64 {
         + s.route_cap as u64 * ROUTE_NODE_BYTES
 }
 
-/// `RouteMap::DetermineDeltaTime`: the step for the next isochrone, from the
-/// newest one. Within 40 nm of the start or the end it shrinks, to 10% of
-/// the set step, and it is never under 10 s (the plan says 60 s; the code
-/// says 10).
-fn determine_delta_s(newest: Option<&Isochrone>, set_s: f64, cfg: &Config) -> f64 {
+/// `RouteMap::DetermineDeltaTime`'s factor: within 40 nm of the start or
+/// the end the step shrinks to between 10% and 100% of the set step, by
+/// how close the newest isochrone is. For the first step (no isochrone) it
+/// is the minimum, 10%.
+fn classic_factor(newest: Option<&Isochrone>, cfg: &Config) -> f64 {
     const PROXIMITY_NM: f64 = 40.0;
     const MIN_REDUCTION: f64 = 0.1;
     let Some(iso) = newest else {
-        // the first step: the minimum reduction
-        let d = set_s * MIN_REDUCTION;
-        return if d < 10.0 { 10.0 } else { d };
+        return MIN_REDUCTION;
     };
     let mut min_dist_to_end = f64::INFINITY;
     let mut max_dist_from_start = f64::NEG_INFINITY;
@@ -287,13 +289,31 @@ fn determine_delta_s(newest: Option<&Isochrone>, set_s: f64, cfg: &Config) -> f6
     if min_dist_to_end < PROXIMITY_NM {
         end_factor = MIN_REDUCTION + (0.9 * min_dist_to_end / PROXIMITY_NM);
     }
-    let factor = if end_factor < start_factor {
+    if end_factor < start_factor {
         end_factor
     } else {
         start_factor
-    };
-    let d = set_s * factor;
+    }
+}
+
+/// `RouteMap::DetermineDeltaTime`: the step for the next isochrone, from the
+/// newest one. Within 40 nm of the start or the end it shrinks, to 10% of
+/// the set step, and it is never under 10 s (the plan says 60 s; the code
+/// says 10).
+fn determine_delta_s(newest: Option<&Isochrone>, set_s: f64, cfg: &Config) -> f64 {
+    let d = set_s * classic_factor(newest, cfg);
     if d < 10.0 { 10.0 } else { d }
+}
+
+/// The step the isochrone `iso` is stepped from, where the step follows the
+/// water (design §3.3): `0.5 · d / v` held between the shortest and longest
+/// step, and no longer than the classic start-and-end rule allows with the
+/// longest step as its set step.
+fn water_delta_s(w: &FollowWater, cfg: &Config, weather: &dyn Weather, iso: &Isochrone) -> f64 {
+    let d = w.nearest_nm(iso);
+    let v = speed_bound_kn(cfg, weather, iso, w.max_s);
+    let cap = (w.max_s * classic_factor(Some(iso), cfg)).max(10.0);
+    w.step_s(d, v, cap)
 }
 
 /// What the run keeps of each isochrone for the nearest-point search, made
@@ -375,7 +395,16 @@ thread_local! {
     static MERGE_FUEL_CAP: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
-fn validate(req: &Request) -> Result<f64, Error> {
+/// How the length of a step is chosen.
+#[derive(Clone, Copy)]
+enum Stepping {
+    /// The classic: one set length, shortened near the start and end.
+    Fixed(f64),
+    /// Design §3.3: from the water ahead.
+    Water { min_s: f64, max_s: f64 },
+}
+
+fn validate(req: &Request) -> Result<Stepping, Error> {
     let bad = |what: &str| Err(Error::Unsupported(what.to_string()));
     for (name, p) in [("start", req.start), ("end", req.end)] {
         if !p.lat_deg.is_finite()
@@ -390,12 +419,63 @@ fn validate(req: &Request) -> Result<f64, Error> {
         return bad("max_steps must be at least 1");
     }
     match req.config.step {
-        Step::Fixed(s) if s.is_finite() && s > 0.0 => Ok(s),
+        Step::Fixed(s) if s.is_finite() && s > 0.0 => Ok(Stepping::Fixed(s)),
         Step::Fixed(_) => bad("the time step must be a number above 0 seconds"),
-        Step::FollowWater { .. } => {
-            bad("Step::FollowWater is not there yet (Task A9): use Step::Fixed")
+        Step::FollowWater { min_s, max_s }
+            if min_s.is_finite() && max_s.is_finite() && min_s >= 10.0 && max_s >= min_s =>
+        {
+            Ok(Stepping::Water { min_s, max_s })
         }
+        Step::FollowWater { .. } => bad(
+            "the shortest and longest step must be numbers, the shortest at least 10 seconds \
+             and no more than the longest",
+        ),
     }
+}
+
+/// What to ask the chart engine for as the safety mask (design §6.2): the
+/// area of the passage with a margin, in cells of about 1/100 of its width,
+/// between 0.005° and 0.05°, and never more than the cap of cells. `None`
+/// if no such mask can be asked for.
+fn mask_request(cfg: &Config, options: CheckOptions) -> Option<MaskRequest> {
+    // a margin as wide as the passage is long (at least half a degree),
+    // since the front fans out to both sides and a point outside the mask
+    // is not cleared by it
+    const MIN_MARGIN_DEG: f64 = 0.5;
+    let (s, e) = (cfg.start, cfg.end);
+    let (lat0, lat1) = (s.lat_deg.min(e.lat_deg), s.lat_deg.max(e.lat_deg));
+    let (lon0, lon1) = (s.lon_deg.min(e.lon_deg), s.lon_deg.max(e.lon_deg));
+    let mid_cos = libm::cos(((lat0 + lat1) / 2.0).to_radians()).max(0.05);
+    let ext = (lat1 - lat0).max((lon1 - lon0) * mid_cos);
+    let margin = ext.max(MIN_MARGIN_DEG);
+    let south = (lat0 - margin).max(-89.9);
+    let north = (lat1 + margin).min(89.9);
+    let (west, east) = (lon0 - margin / mid_cos, lon1 + margin / mid_cos);
+    let (h, w) = (north - south, east - west);
+    if !(h > 0.0 && w > 0.0 && w <= 360.0) || !h.is_finite() {
+        return None;
+    }
+    let mut cell = (h.max(w) / 100.0).clamp(0.005, 0.05);
+    // over the cap: coarser cells, never more cells
+    for _ in 0..4 {
+        let cells = (h / cell).ceil() * (w / cell).ceil();
+        if cells <= MAX_MASK_CELLS as f64 {
+            // the far edges sit a quarter cell short of the last column and
+            // row, so a host that rounds up gets exactly these
+            let cols = (w / cell).ceil();
+            let rows = (h / cell).ceil();
+            return Some(MaskRequest {
+                south_deg: south,
+                west_deg: west,
+                north_deg: south + (rows - 0.25) * cell,
+                east_deg: west + (cols - 0.25) * cell,
+                cell_deg: cell,
+                options,
+            });
+        }
+        cell *= (cells / MAX_MASK_CELLS as f64).sqrt() * 1.01;
+    }
+    None
 }
 
 /// Route from `start` to `end` as the classic plugin does.
@@ -420,18 +500,97 @@ pub fn route(
     hazards: &dyn Hazards,
     ctl: &mut dyn Control,
 ) -> Result<Outcome, Error> {
-    let set_step_s = validate(req)?;
+    let stepping = validate(req)?;
     let mut cfg = req.config.clone();
     cfg.set_route(req.start, req.end);
-    cfg.step = Step::Fixed(set_step_s);
+    if let Stepping::Fixed(set_s) = stepping {
+        cfg.step = Step::Fixed(set_s);
+    }
     let budget = Budget::new(req.budget_bytes);
+    let active = hazards.active();
+    // the depth the route needs: the chart's safety depth (G17 (d)), raised
+    // by the setting if it asks for more
+    if active {
+        let chart = hazards
+            .safety_depth_m()
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .unwrap_or(0.0);
+        // a setting that is not a number, or is infinite, asks for the
+        // deepest there is: never for none (fail safe)
+        let set = if cfg.hazard.min_depth_m.is_nan() {
+            MAX_DEPTH_M
+        } else {
+            cfg.hazard.min_depth_m.min(MAX_DEPTH_M)
+        };
+        cfg.hazard.min_depth_m = chart.max(set).min(MAX_DEPTH_M);
+    }
+    let options = CheckOptions {
+        min_depth_m: cfg.hazard.min_depth_m,
+        clearance_m: cfg.hazard.clearance_m,
+    };
+    // the safety mask (design §6.2), and from it the distance to hazards
+    let mask: Option<Mask> = if active {
+        mask_request(&cfg, options).and_then(|r| hazards.mask(&r))
+    } else {
+        None
+    };
+    // the grid takes 4 bytes a cell: refuse before making it if it is too big
+    if matches!(stepping, Stepping::Water { .. })
+        && let Some(m) = &mask
+    {
+        let needed = m.bytes() + u64::from(m.columns()) * u64::from(m.rows()) * 4;
+        if !budget.allows(needed) {
+            return Err(Error::TooBig {
+                step: 0,
+                needed_bytes: needed,
+                limit_bytes: budget.limit(),
+                partial: Box::new(Partial {
+                    isochrones: Vec::new(),
+                    work: Work::default(),
+                }),
+            });
+        }
+    }
+    let water: Option<FollowWater> = match stepping {
+        Stepping::Water { min_s, max_s } => Some(FollowWater {
+            min_s,
+            max_s,
+            active,
+            grid: mask.as_ref().map(DistanceGrid::from_mask),
+        }),
+        Stepping::Fixed(_) => None,
+    };
+    // what the mask and the grid hold for the whole run
+    let static_bytes: u64 = mask.as_ref().map_or(0, Mask::bytes)
+        + water
+            .as_ref()
+            .and_then(|w| w.grid.as_ref())
+            .map_or(0, DistanceGrid::bytes);
+    let raw_hazards = hazards;
+    let masked = Masked::new(hazards, mask.as_ref(), options);
+    let hazards: &dyn Hazards = &masked;
     let end_query = Position::snap(cfg.end);
     let total_nm = gc_inverse(cfg.start, cfg.end).1;
     let power = matches!(cfg.boat, BoatModel::Power(_));
+    // the fan, at its finest where the step follows the water (near
+    // hazards the headings go by 5°)
     let fan = if power {
-        cfg.power_headings().len()
+        let n = cfg.power_headings().len();
+        if water.is_some() {
+            n.max(
+                cfg.power_headings_by(cfg.fine_step_deg(cfg.power_heading_step_deg))
+                    .len(),
+            )
+        } else {
+            n
+        }
     } else {
-        cfg.degree_steps().len()
+        let n = cfg.degree_steps().len();
+        if water.is_some() {
+            n.max(cfg.degree_steps_by(cfg.fine_step_deg(cfg.by_deg)).len())
+        } else {
+            n
+        }
     } as u64;
 
     let mut nodes: Vec<Node> = Vec::new();
@@ -456,7 +615,8 @@ pub fn route(
     // isochrones and the list of them, and `$pool`.
     macro_rules! held {
         ($pool:expr) => {
-            nodes.capacity() as u64 * NODE_BYTES
+            static_bytes
+                + nodes.capacity() as u64 * NODE_BYTES
                 + stored
                 + isos.capacity() as u64 * ISO_BYTES
                 + pool_bytes($pool)
@@ -532,8 +692,14 @@ pub fn route(
         // ---- the first isochrone: the start alone ----
         if k == 0 {
             let time_ms = new_time_ms;
-            let delta = determine_delta_s(None, set_step_s, &cfg);
-            new_time_ms = new_time_ms.saturating_add((delta as i64).saturating_mul(1000));
+            let mut delta = match stepping {
+                Stepping::Fixed(set_s) => determine_delta_s(None, set_s, &cfg),
+                // set once the isochrone is made, from its own points
+                Stepping::Water { .. } => 0.0,
+            };
+            if matches!(stepping, Stepping::Fixed(_)) {
+                new_time_ms = new_time_ms.saturating_add((delta as i64).saturating_mul(1000));
+            }
             let start = Position::start(cfg.start);
             check!(
                 0,
@@ -557,7 +723,12 @@ pub fn route(
             live.pool.reduce_close_points(r);
             live.roots = vec![r];
             fronts.push(front_of(&live.pool, &live.roots, end_query));
-            let iso = collect(&live.pool, &live.roots, time_ms, delta);
+            let mut iso = collect(&live.pool, &live.roots, time_ms, delta);
+            if let Some(w) = &water {
+                delta = water_delta_s(w, &cfg, weather, &iso);
+                iso.delta_s = delta;
+                new_time_ms = new_time_ms.saturating_add((delta as i64).saturating_mul(1000));
+            }
             stored += iso_bytes(&iso);
             isos.push(iso);
             work.isochrones = 1;
@@ -591,8 +762,26 @@ pub fn route(
             }
         }
         let time_ms = new_time_ms;
-        let delta_s = determine_delta_s(isos.last(), set_step_s, &cfg);
-        new_time_ms = new_time_ms.saturating_add((delta_s as i64).saturating_mul(1000));
+        let mut delta_s = match stepping {
+            Stepping::Fixed(set_s) => determine_delta_s(isos.last(), set_s, &cfg),
+            // set once the isochrone is made, from its own points
+            Stepping::Water { .. } => 0.0,
+        };
+        if matches!(stepping, Stepping::Fixed(_)) {
+            new_time_ms = new_time_ms.saturating_add((delta_s as i64).saturating_mul(1000));
+        }
+        // where the step follows the water, the fan is finer near hazards:
+        // `step_v_kn` is the fastest the boat goes in this step
+        let step_v_kn = if water.is_some() {
+            speed_bound_kn(
+                &cfg,
+                weather,
+                &isos[k as usize - 1],
+                water.as_ref().map_or(0.0, |w| w.max_s),
+            )
+        } else {
+            0.0
+        };
 
         let tail = nodes.len();
         let mut pool = std::mem::take(&mut live.pool);
@@ -644,7 +833,10 @@ pub fn route(
                         }
                     }
                     let point = nodes[id_us].position(&nodes);
-                    let out = propagate_with_hazards(
+                    let fine = water
+                        .as_ref()
+                        .is_some_and(|w| w.is_near(point.at, step_v_kn));
+                    let out = propagate_fan(
                         &point,
                         id_us,
                         prev_delta_s,
@@ -652,6 +844,7 @@ pub fn route(
                         &cfg,
                         weather,
                         hazards,
+                        fine,
                     );
                     nodes[id_us].propagated = true;
                     nodes[id_us].error = out.error;
@@ -844,7 +1037,12 @@ pub fn route(
             }
         }
 
-        let iso = collect(&pool, &roots, time_ms, delta_s);
+        let mut iso = collect(&pool, &roots, time_ms, delta_s);
+        if let Some(w) = &water {
+            delta_s = water_delta_s(w, &cfg, weather, &iso);
+            iso.delta_s = delta_s;
+            new_time_ms = new_time_ms.saturating_add((delta_s as i64).saturating_mul(1000));
+        }
         stored += iso_bytes(&iso);
         isos.push(iso);
         work.isochrones += 1;
@@ -910,6 +1108,34 @@ pub fn route(
     if estimated {
         warnings.push(Warning::ArrivalEstimated);
     }
+    // the final check of the route, leg by leg, straight to the chart engine
+    // (the mask only filters; it is not trusted here)
+    let mut route_pts = route_pts;
+    let route_check = if active {
+        match final_check(&cfg, raw_hazards, ctl, &mut route_pts) {
+            Ok(rc) => Some(rc),
+            Err(Stopped) => return Err(cancelled!()),
+        }
+    } else {
+        None
+    };
+    if let Some(rc) = &route_check {
+        if !rc.complete {
+            let step = (isos.len() as u32).saturating_sub(1);
+            if !warnings.contains(&Warning::HazardAnswerWrongLength { step }) {
+                warnings.push(Warning::HazardAnswerWrongLength { step });
+            }
+        }
+        if let Some(f) = &rc.first_failure {
+            warnings.push(Warning::RouteHitsHazard {
+                leg: f.leg,
+                class: f.class,
+                at: f.at,
+            });
+        }
+    }
+    work.segments_asked = masked.asked.get();
+    work.segments_masked_open = masked.cleared.get();
     let unchecked = route_pts.iter().filter(|p| p.depth_unchecked).count() as u32;
     if unchecked > 0 {
         warnings.push(Warning::DepthNotChecked { legs: unchecked });
@@ -922,7 +1148,68 @@ pub fn route(
         warnings,
         counts,
         work,
+        route_check,
     })
+}
+
+/// The final check of the route (design §6.2): every leg goes to the chart
+/// engine, in batches of at most 10,000, whatever the mask says. The first
+/// leg that fails is named, with the first point of it where it fails. Legs
+/// kept with an unknown depth are marked `depth_unchecked`.
+fn final_check(
+    cfg: &Config,
+    hazards: &dyn Hazards,
+    ctl: &mut dyn Control,
+    route: &mut [RoutePoint],
+) -> Result<RouteCheck, Stopped> {
+    let options = CheckOptions {
+        min_depth_m: cfg.hazard.min_depth_m,
+        clearance_m: cfg.hazard.clearance_m,
+    };
+    let legs = route.len().saturating_sub(1);
+    let segments: Vec<Segment> = (0..legs)
+        .map(|j| wrapped_segment(route[j].at, route[j + 1].at))
+        .collect();
+    let mut rc = RouteCheck {
+        min_depth_m: options.min_depth_m,
+        legs: legs as u32,
+        unchecked_legs: 0,
+        first_failure: None,
+        complete: true,
+    };
+    for (n, chunk) in segments.chunks(MAX_BATCH).enumerate() {
+        if ctl.cancelled() {
+            return Err(Stopped);
+        }
+        let answers = hazards.check_segments(chunk, &options);
+        if answers.len() != chunk.len() {
+            // not matched to the legs: the route is not checked
+            rc.complete = false;
+            break;
+        }
+        for (k, a) in answers.iter().enumerate() {
+            let leg = n * MAX_BATCH + k;
+            match verdict(cfg, a) {
+                Ok(true) => {
+                    rc.unchecked_legs += 1;
+                    route[leg + 1].depth_unchecked = true;
+                }
+                Ok(false) => {}
+                Err(class) => {
+                    if rc.first_failure.is_none() {
+                        rc.first_failure = Some(RouteFailure {
+                            leg: leg as u32,
+                            class,
+                            at: a.first_failure.unwrap_or(route[leg].at),
+                            from: route[leg].at,
+                            to: route[leg + 1].at,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(rc)
 }
 
 /// `RouteMapOverlay::UpdateDestination` and `GetPlotData`: the route to the
@@ -1017,25 +1304,28 @@ fn best_route(
                 });
             }
         }
-        // one batch for all of them
+        // one batch for all of them (more than 10,000 go in turn, and the
+        // caller may stop between them)
         let segments: Vec<Segment> = cands.iter().filter_map(|c| c.check).collect();
         let mut verdicts: Vec<bool> = Vec::new();
         if !segments.is_empty() {
-            if ctl.cancelled() {
-                return Err(Stopped);
-            }
             let options = CheckOptions {
                 min_depth_m: cfg.hazard.min_depth_m,
                 clearance_m: cfg.hazard.clearance_m,
             };
-            let answers = hazards.check_segments(&segments, &options);
-            if answers.len() != segments.len() {
-                // cannot be matched to the segments: none is trusted
-                wrong_length = true;
-                no_answer = segments.len() as u32;
-                verdicts = vec![false; segments.len()];
-            } else {
-                verdicts = answers.iter().map(|a| verdict(cfg, a).is_ok()).collect();
+            for chunk in segments.chunks(MAX_BATCH) {
+                if ctl.cancelled() {
+                    return Err(Stopped);
+                }
+                let answers = hazards.check_segments(chunk, &options);
+                if answers.len() != chunk.len() {
+                    // cannot be matched to the segments: none is trusted
+                    wrong_length = true;
+                    no_answer = segments.len() as u32;
+                    verdicts = vec![false; segments.len()];
+                    break;
+                }
+                verdicts.extend(answers.iter().map(|a| verdict(cfg, a).is_ok()));
             }
         }
         let mut best: Option<(f64, u32, f64, bool, bool, DataMask, i32)> = None;

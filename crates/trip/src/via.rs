@@ -177,41 +177,65 @@ impl Hazards for WithCircles<'_> {
     /// open water. (`None` stays `None`: then every segment is checked.)
     fn mask(&self, request: &MaskRequest) -> Option<Mask> {
         let mut m = self.inner.mask(request)?;
-        if self.circles.is_empty() || m.cell_deg <= 0.0 || m.columns == 0 {
+        if self.circles.is_empty() {
             return Some(m);
         }
+        let cell = m.cell_deg();
         // a cell's reach from its centre, nm: half its diagonal
-        let half_nm = 0.71 * m.cell_deg * NM_PER_DEG;
+        let half_nm = 0.71 * cell * NM_PER_DEG;
         for ci in &self.circles {
             let reach_nm = ci.radius_nm + half_nm;
-            let reach_deg = reach_nm / NM_PER_DEG + m.cell_deg;
-            let (lat_lo, lat_hi) = (ci.center.lat_deg - reach_deg, ci.center.lat_deg + reach_deg);
+            let reach_deg = reach_nm / NM_PER_DEG + cell;
             let cos_lat = libm::cos(ci.center.lat_deg.clamp(-89.0, 89.0).to_radians()).max(0.01);
             let lon_reach = reach_deg / cos_lat;
-            let (lon_lo, lon_hi) = (ci.center.lon_deg - lon_reach, ci.center.lon_deg + lon_reach);
-            let row_lo = (((lat_lo - m.south_deg) / m.cell_deg).floor().max(0.0)) as u32;
-            let row_hi = (((lat_hi - m.south_deg) / m.cell_deg).floor().max(-1.0) + 1.0)
-                .clamp(0.0, f64::from(m.rows)) as u32;
-            let col_lo = (((lon_lo - m.west_deg) / m.cell_deg).floor().max(0.0)) as u32;
-            let col_hi = (((lon_hi - m.west_deg) / m.cell_deg).floor().max(-1.0) + 1.0)
-                .clamp(0.0, f64::from(m.columns)) as u32;
-            for r in row_lo..row_hi.min(m.rows) {
-                for c in col_lo..col_hi.min(m.columns) {
-                    let idx = r as usize * m.columns as usize + c as usize;
+            let row_lo = (((ci.center.lat_deg - reach_deg - m.south_deg()) / cell).floor())
+                .clamp(0.0, f64::from(m.rows()));
+            let row_hi = (((ci.center.lat_deg + reach_deg - m.south_deg()) / cell).floor() + 1.0)
+                .clamp(0.0, f64::from(m.rows()));
+            // the columns within the reach, the longitude taken the near
+            // way round (a mask may span the antimeridian)
+            let cols: Vec<u32> = (0..m.columns())
+                .filter(|&c| {
+                    let lon = m.west_deg() + (f64::from(c) + 0.5) * cell;
+                    wrap180(lon - ci.center.lon_deg).abs() <= lon_reach + cell
+                })
+                .collect();
+            for r in (row_lo as u32)..(row_hi as u32) {
+                for &c in &cols {
                     let centre = LatLon {
-                        lat_deg: m.south_deg + (f64::from(r) + 0.5) * m.cell_deg,
-                        lon_deg: m.west_deg + (f64::from(c) + 0.5) * m.cell_deg,
+                        lat_deg: m.south_deg() + (f64::from(r) + 0.5) * cell,
+                        lon_deg: m.west_deg() + (f64::from(c) + 0.5) * cell,
                     };
-                    if gc_distance_nm(centre, ci.center) <= reach_nm * 1.05
-                        && let Some(cell) = m.cells.get_mut(idx)
-                        && *cell == Cell::Open
-                    {
-                        *cell = Cell::Check;
+                    if gc_distance_nm(centre, ci.center) <= reach_nm * 1.05 {
+                        close_cell(&mut m, c, r);
                     }
                 }
             }
         }
         Some(m)
+    }
+
+    fn safety_depth_m(&self) -> Option<f64> {
+        self.inner.safety_depth_m()
+    }
+}
+
+/// `Open` becomes `Check`; anything else stays.
+fn close_cell(m: &mut Mask, column: u32, row: u32) {
+    if m.get(column, row) == Some(Cell::Open) {
+        m.set(column, row, Cell::Check);
+    }
+}
+
+/// `d` taken into −180…180.
+fn wrap180(d: f64) -> f64 {
+    let x = libm::fmod(d, 360.0);
+    if x > 180.0 {
+        x - 360.0
+    } else if x < -180.0 {
+        x + 360.0
+    } else {
+        x
     }
 }
 
@@ -266,35 +290,35 @@ impl Hazards for WithBarriers<'_> {
     /// `Open` to `Check`.
     fn mask(&self, request: &MaskRequest) -> Option<Mask> {
         let mut m = self.inner.mask(request)?;
-        if self.gates.is_empty() || m.cell_deg <= 0.0 || m.columns == 0 {
+        if self.gates.is_empty() {
             return Some(m);
         }
-        let cell_nm = m.cell_deg * NM_PER_DEG;
+        let cell_nm = m.cell_deg() * NM_PER_DEG;
         for g in &self.gates {
             let len = g.length_nm();
             let n = ((len / (cell_nm / 2.0)).ceil() as usize).clamp(1, 20_000);
             for i in 0..=n {
                 let p = lerp(g.a, g.b, i as f64 / n as f64);
-                let r = ((p.lat_deg - m.south_deg) / m.cell_deg).floor();
-                let c = ((p.lon_deg - m.west_deg) / m.cell_deg).floor();
+                // the cell holding the point, or the nearest one inside the
+                // mask when the point lies just outside it
+                let Some((c, r)) = m.cell_at(p) else { continue };
                 for dr in -1i64..=1 {
                     for dc in -1i64..=1 {
-                        let (rr, cc) = (r as i64 + dr, c as i64 + dc);
-                        if rr < 0 || cc < 0 || rr >= i64::from(m.rows) || cc >= i64::from(m.columns)
+                        let (rr, cc) = (i64::from(r) + dr, i64::from(c) + dc);
+                        if rr < 0 || cc < 0 || rr > i64::from(u32::MAX) || cc > i64::from(u32::MAX)
                         {
                             continue;
                         }
-                        let idx = rr as usize * m.columns as usize + cc as usize;
-                        if let Some(cell) = m.cells.get_mut(idx)
-                            && *cell == Cell::Open
-                        {
-                            *cell = Cell::Check;
-                        }
+                        close_cell(&mut m, cc as u32, rr as u32);
                     }
                 }
             }
         }
         Some(m)
+    }
+
+    fn safety_depth_m(&self) -> Option<f64> {
+        self.inner.safety_depth_m()
     }
 }
 

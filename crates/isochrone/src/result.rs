@@ -5,6 +5,7 @@
 //! What a run gives back, and how a caller controls it.
 
 use crate::geo::LatLon;
+use crate::hazards::SegmentClass;
 use crate::propagate::Counts;
 
 /// One closed loop of an isochrone.
@@ -151,6 +152,15 @@ pub enum Warning {
     /// segments asked about (at this step, or `step` = the last isochrone
     /// for the last leg to the end). The whole batch was refused.
     HazardAnswerWrongLength { step: u32 },
+    /// The final check of the route found a leg that fails (design §6.2).
+    /// `leg` is the number of the route point the leg leaves; `at` is the
+    /// first point of it where it fails. The run still gives the route:
+    /// the caller must not present it as checked.
+    RouteHitsHazard {
+        leg: u32,
+        class: SegmentClass,
+        at: LatLon,
+    },
 }
 
 /// How much work a run did (design §7.4). Deterministic: the same request
@@ -169,6 +179,11 @@ pub struct Work {
     /// (design §7.3): what the heap may reach, by the fixed figures of
     /// `budget.rs`. Deterministic, like the other counts.
     pub peak_bytes: u64,
+    /// Candidate legs the safety check was asked about (design §6.2), all
+    /// steps and the last leg together: the ones the mask could not clear.
+    pub segments_asked: u64,
+    /// Candidate legs the mask cleared without asking.
+    pub segments_masked_open: u64,
 }
 
 /// A finished run.
@@ -185,6 +200,41 @@ pub struct Outcome {
     /// Why headings and points were refused, all steps together.
     pub counts: Counts,
     pub work: Work,
+    /// The final check of the route against the hazards (design §6.2);
+    /// `None` when the hazard source is inactive.
+    pub route_check: Option<RouteCheck>,
+}
+
+/// The first leg of the final route that failed the check.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RouteFailure {
+    /// The number of the route point the leg leaves (0 = the start).
+    pub leg: u32,
+    pub class: SegmentClass,
+    /// The first point of the leg where it fails: what the source said,
+    /// or the leg's start if it gave none.
+    pub at: LatLon,
+    pub from: LatLon,
+    pub to: LatLon,
+}
+
+/// What the final check of the route found, leg by leg (design §6.2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RouteCheck {
+    /// The depth the route was checked at, metres at chart datum: the
+    /// larger of the chart's safety depth and the setting.
+    pub min_depth_m: f64,
+    /// Legs asked about.
+    pub legs: u32,
+    /// Legs kept although their depth could not be checked.
+    pub unchecked_legs: u32,
+    /// The first leg that fails, if any. Land and shallow always fail;
+    /// unknown depth fails only with "avoid unknown".
+    pub first_failure: Option<RouteFailure>,
+    /// Every leg was answered. `false`: the source answered with the wrong
+    /// number of results, or the caller stopped; the route is **not**
+    /// checked.
+    pub complete: bool,
 }
 
 /// What a cancelled run had so far.

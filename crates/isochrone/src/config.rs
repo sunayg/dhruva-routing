@@ -185,7 +185,21 @@ impl Default for HazardSettings {
     }
 }
 
+/// Near hazards the fan of headings goes by at most this many degrees
+/// (design §3.3).
+pub const FINE_HEADING_STEP_DEG: f64 = 5.0;
+
 impl Config {
+    /// The headings step near hazards: the setting, or
+    /// [`FINE_HEADING_STEP_DEG`] if that is finer.
+    pub fn fine_step_deg(&self, step_deg: f64) -> f64 {
+        if step_deg.is_nan() {
+            FINE_HEADING_STEP_DEG
+        } else {
+            step_deg.min(FINE_HEADING_STEP_DEG)
+        }
+    }
+
     /// The classic's defaults for this boat. Start and end are the same
     /// point (0°, 0°) until [`Config::set_route`].
     pub fn new(boat: BoatModel) -> Config {
@@ -265,6 +279,11 @@ impl Config {
     /// `from` and `to` are held to 0…180 and `by` to 0.1…60, as the
     /// classic does, so the list is at most 3,602 long.
     pub fn degree_steps(&self) -> Vec<f64> {
+        self.degree_steps_by(self.by_deg)
+    }
+
+    /// [`Config::degree_steps`] with `by_deg` in place of the setting.
+    pub fn degree_steps_by(&self, by_deg: f64) -> Vec<f64> {
         fn clamp(x: f64, lo: f64, hi: f64, if_nan: f64) -> f64 {
             if x.is_nan() {
                 if_nan
@@ -281,7 +300,7 @@ impl Config {
         if from > to {
             from = to;
         }
-        let by = clamp(self.by_deg, 0.1, 60.0, 5.0);
+        let by = clamp(by_deg, 0.1, 60.0, 5.0);
         let mut steps = Vec::new();
         let mut step = from;
         while step <= to + 1e-3 && steps.len() < 4000 {
@@ -298,10 +317,15 @@ impl Config {
     /// The headings a power boat tries: `0, s, 2s, …` under 360, true.
     /// `s` is held to 1°…90° (a NaN step becomes 10°).
     pub fn power_headings(&self) -> Vec<f64> {
-        let s = if self.power_heading_step_deg.is_nan() {
+        self.power_headings_by(self.power_heading_step_deg)
+    }
+
+    /// [`Config::power_headings`] with `step_deg` in place of the setting.
+    pub fn power_headings_by(&self, step_deg: f64) -> Vec<f64> {
+        let s = if step_deg.is_nan() {
             10.0
         } else {
-            self.power_heading_step_deg.clamp(1.0, 90.0)
+            step_deg.clamp(1.0, 90.0)
         };
         let mut out = Vec::new();
         let mut k = 0u32;

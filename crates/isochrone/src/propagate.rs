@@ -288,6 +288,23 @@ pub fn propagate_with_hazards(
     weather: &dyn Weather,
     hazards: &dyn Hazards,
 ) -> PropagateOutcome {
+    propagate_fan(point, index, dt_s, t_ms, cfg, weather, hazards, false)
+}
+
+/// [`propagate_with_hazards`], with the fan of headings made finer when
+/// `fine` is set: by at most [`crate::config::FINE_HEADING_STEP_DEG`], near
+/// hazards (design §3.3).
+#[allow(clippy::too_many_arguments)]
+pub fn propagate_fan(
+    point: &Position,
+    index: usize,
+    dt_s: f64,
+    t_ms: i64,
+    cfg: &Config,
+    weather: &dyn Weather,
+    hazards: &dyn Hazards,
+    fine: bool,
+) -> PropagateOutcome {
     // already propagated from this position, don't need to again
     if point.propagated {
         return refused(PropagationError::AlreadyPropagated);
@@ -321,10 +338,11 @@ pub fn propagate_with_hazards(
         mask |= DataMask::WAVES_MISSING;
     }
     // through all angles relative to the wind (sail), or all round (power)
-    let angles = if power {
-        cfg.power_headings()
-    } else {
-        cfg.degree_steps()
+    let angles = match (power, fine) {
+        (true, false) => cfg.power_headings(),
+        (true, true) => cfg.power_headings_by(cfg.fine_step_deg(cfg.power_heading_step_deg)),
+        (false, false) => cfg.degree_steps(),
+        (false, true) => cfg.degree_steps_by(cfg.fine_step_deg(cfg.by_deg)),
     };
 
     for &twa in &angles {
