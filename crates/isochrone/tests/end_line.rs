@@ -259,3 +259,179 @@ fn a_line_with_no_length_is_refused() {
     );
     assert!(matches!(r, Err(isochrone::result::Error::Unsupported(_))));
 }
+
+/// Wind from the west, 4 m/s rising by 0.2 m/s each hour.
+fn ramp_wind(hours: usize) -> GridWeather {
+    let (cols, rows) = (41u32, 41u32);
+    let steps = hours + 1;
+    let mut values = Vec::new();
+    for h in 0..steps {
+        let u = (4.0 + 0.2 * h as f64) as f32;
+        values.extend(std::iter::repeat_n(u, (cols * rows) as usize));
+        values.extend(std::iter::repeat_n(0.0f32, (cols * rows) as usize));
+    }
+    let times = (0..steps as i64).map(|h| T0 + h * HOUR_MS).collect();
+    let grid = Grid::new(
+        Quantity::Wind,
+        [47.0, -9.0, 53.0, 0.0],
+        cols,
+        rows,
+        times,
+        values,
+    )
+    .expect("grid");
+    GridWeather::new(grid).expect("weather")
+}
+
+/// Hazards that let a leg from the start go only inside a narrow sector,
+/// and everything else go: the start has one or two children.
+struct StartSector {
+    start: LatLon,
+    from_deg: f64,
+    to_deg: f64,
+}
+
+impl isochrone::hazards::Hazards for StartSector {
+    fn check_segments(
+        &self,
+        segments: &[isochrone::hazards::Segment],
+        _o: &isochrone::hazards::CheckOptions,
+    ) -> Vec<isochrone::hazards::SegmentCheck> {
+        use isochrone::hazards::{SegmentCheck, SegmentClass};
+        segments
+            .iter()
+            .map(|s| {
+                let from_start = gc_inverse(s.from, self.start).1 < 0.01;
+                let b = gc_inverse(s.from, s.to).0;
+                if from_start && !(self.from_deg..=self.to_deg).contains(&b) {
+                    SegmentCheck {
+                        class: SegmentClass::Land,
+                        first_failure: Some(s.from),
+                    }
+                } else {
+                    SegmentCheck::CLEAR
+                }
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn a_kept_start_times_every_route_point_by_its_own_isochrone() {
+    for (lo, hi) in [(44.0, 47.0), (44.9, 45.1), (40.0, 60.0)] {
+        kept_start_case(lo, hi);
+    }
+}
+
+fn kept_start_case(lo: f64, hi: f64) {
+    // Only 1-2 headings leave the start (kept with `keep_start_with_any_child`).
+    // Every route point must be timed by the isochrone it was made in, and
+    // the weather of each leg must be that of its own start time.
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 45.0, 40.0);
+    let mut cfg = Config::new(boat("flat-6kn.pol"));
+    cfg.keep_start_with_any_child = true;
+    cfg.set_route(start, end);
+    let w = ramp_wind(40);
+    let hz = StartSector {
+        start,
+        from_deg: lo,
+        to_deg: hi,
+    };
+    let mut req = Request::new(start, end, T0, cfg);
+    req.config.hazard.min_depth_m = 0.0;
+    let out = route(&req, &w, &hz, &mut NoControl).expect("a run");
+    assert_eq!(out.finish, Finish::Reached, "{:?}", out.finish);
+    assert!(out.route.len() > 3);
+    for (j, p) in out.route.iter().enumerate() {
+        if j + 1 == out.route.len() {
+            assert_eq!(Some(p.time_ms), out.arrival_ms);
+            continue;
+        }
+        assert_eq!(p.depth as usize, j, "route point {j} has depth {}", p.depth);
+        // the weather of the leg is the weather of its isochrone's time
+        let want_kn = (4.0 + 0.2 * hours(out.isochrones[j].time_ms - T0)) * 1.943_844;
+        let got_kn = p.leg.as_ref().expect("a leg").tws_kn;
+        assert!(
+            (got_kn - want_kn).abs() < 0.05,
+            "leg {j}: wind {got_kn} kn, at its isochrone's time {want_kn} kn"
+        );
+        assert_eq!(
+            p.time_ms,
+            out.isochrones[j].time_ms,
+            "route point {j} (depth {}) is timed {} h, its isochrone {} h",
+            p.depth,
+            hours(p.time_ms - T0),
+            hours(out.isochrones[j].time_ms - T0)
+        );
+    }
+}
+
+/// Hazards that refuse every leg not from the start that ends short of a
+/// latitude: only the headings that reach it survive, so a point has very
+/// few children, and those that cross the line are among them.
+struct OnlyReaching {
+    start: LatLon,
+    lat_deg: f64,
+    zone_deg: f64,
+}
+
+fn heading(deg: f64) -> f64 {
+    ((deg + 180.0).rem_euclid(360.0)) - 180.0
+}
+
+impl isochrone::hazards::Hazards for OnlyReaching {
+    fn check_segments(
+        &self,
+        segments: &[isochrone::hazards::Segment],
+        _o: &isochrone::hazards::CheckOptions,
+    ) -> Vec<isochrone::hazards::SegmentCheck> {
+        use isochrone::hazards::{SegmentCheck, SegmentClass};
+        segments
+            .iter()
+            .map(|s| {
+                let from_start = gc_inverse(s.from, self.start).1 < 0.01;
+                if !from_start
+                    && s.from.lat_deg > self.lat_deg - self.zone_deg
+                    && !(-3.0..=3.0).contains(&heading(gc_inverse(s.from, s.to).0))
+                {
+                    SegmentCheck {
+                        class: SegmentClass::Land,
+                        first_failure: Some(s.from),
+                    }
+                } else {
+                    SegmentCheck::CLEAR
+                }
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn a_crossing_is_not_lost_when_its_point_has_fewer_than_three_children() {
+    let start = ll(50.0, -5.0);
+    let line_lat = 51.0;
+    const ZONE: f64 = 0.03;
+    let mut cfg = Config::new(boat("flat-6kn.pol"));
+    cfg.set_route(start, ll(line_lat, -5.0));
+    let w = uniform_wind(6.0, 270.0, 40);
+    let end = End::Line {
+        a: ll(line_lat, -5.5),
+        b: ll(line_lat, -4.5),
+        forward_deg: 0.0,
+    };
+    let hz = OnlyReaching {
+        start,
+        lat_deg: line_lat,
+        zone_deg: ZONE,
+    };
+    let mut req = Request::new(start, ll(line_lat, -5.0), T0, cfg).with_end(end);
+    req.config.hazard.min_depth_m = 0.0;
+    let out = route(&req, &w, &hz, &mut NoControl).expect("a run");
+    assert_eq!(out.finish, Finish::Reached, "{:?}", out.finish);
+    assert!(out.counts.fewer_than_three > 0, "the case is not made");
+    let t = hours(out.arrival_ms.expect("arrival") - T0);
+    // 60 nm at 6 kn
+    assert!(t < 10.2, "arrived after {t} h");
+    assert!(off_line_nm(out.route.last().unwrap().at, line_lat) < 0.01);
+}

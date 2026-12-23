@@ -29,6 +29,14 @@ pub enum End {
     /// A line to cross. The run is done when a leg of the front crosses the
     /// segment `a`–`b` moving in the half-plane `forward_deg` points into;
     /// the arrival is the earliest such crossing.
+    ///
+    /// **The caller must check where the route ends.** A run to a line is
+    /// `Reached` when a leg crosses it, but if every candidate crossing
+    /// fails the final hazard check (`check_segments`), the run still ends
+    /// `Reached` with `Warning::ArrivalEstimated` at the *closest node*,
+    /// which is not on the line. `trip` checks the route against the gate
+    /// after the run (`Gate::first_crossing`); a direct caller must do the
+    /// same (or at least read the warning).
     Line {
         a: LatLon,
         b: LatLon,

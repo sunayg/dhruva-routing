@@ -20,7 +20,7 @@
 //! compass bearing works as it stands.
 
 use crate::config::{BoatModel, Config};
-use crate::geo::{LatLon, gc_destination};
+use crate::geo::{LatLon, gc_destination, gc_inverse};
 use crate::position::{DataMask, PropagationError};
 use crate::sun;
 use crate::weather::{Waves, Weather};
@@ -237,13 +237,25 @@ pub(crate) fn apparent_wind_ok(cfg: &Config, stw: f64, twa: f64, tws_over_water:
 /// `CheckMaxCourseAngleConstraint`: true if the step is allowed.
 pub(crate) fn course_angle_ok(cfg: &Config, dlat: f64, dlon: f64) -> bool {
     if cfg.max_course_angle_deg < 180.0 {
+        // an end line: toward its nearest point from the place, not toward
+        // the one nearest the start
+        let start_end_bearing_deg = match &cfg.end_line {
+            Some(l) => {
+                let to = l.nearest_point(LatLon {
+                    lat_deg: dlat,
+                    lon_deg: dlon,
+                });
+                gc_inverse(cfg.start, to).0
+            }
+            None => cfg.start_end_bearing_deg,
+        };
         // this is faster than gc distance, and actually works better in
         // higher latitudes
         let d1 = dlat - cfg.start.lat_deg;
         let mut d2 = dlon - cfg.start.lon_deg;
         d2 *= cos(deg2rad(dlat)) / 2.0; // correct for latitude
         let bearing = rad2deg(atan2(d2, d1));
-        if heading_resolve(cfg.start_end_bearing_deg - bearing).abs() > cfg.max_course_angle_deg {
+        if heading_resolve(start_end_bearing_deg - bearing).abs() > cfg.max_course_angle_deg {
             return false;
         }
     }
@@ -253,8 +265,16 @@ pub(crate) fn course_angle_ok(cfg: &Config, dlat: f64, dlon: f64) -> bool {
 /// `CheckMaxDivertedCourse`: true if the step is allowed.
 pub(crate) fn diverted_course_ok(cfg: &Config, dlat: f64, dlon: f64) -> bool {
     if cfg.max_diverted_course_deg < 180.0 {
-        let mut d1 = dlat - cfg.end.lat_deg;
-        let mut d2 = dlon - cfg.end.lon_deg;
+        // an end line: the end is its nearest point to the place
+        let end = match &cfg.end_line {
+            Some(l) => l.nearest_point(LatLon {
+                lat_deg: dlat,
+                lon_deg: dlon,
+            }),
+            None => cfg.end,
+        };
+        let mut d1 = dlat - end.lat_deg;
+        let mut d2 = dlon - end.lon_deg;
         d2 *= cos(deg2rad(dlat)) / 2.0; // correct for latitude
         let bearing = rad2deg(atan2(d2, d1));
         let dist = sqrt(pow(d1, 2.0) + pow(d2, 2.0));
@@ -568,4 +588,60 @@ pub(crate) fn power_leg_speed(
         b = finish(BoatData::default(), wd, heading_deg, worst, dt_s);
     }
     Ok(b)
+}
+
+#[cfg(test)]
+mod end_line_tests {
+    use super::*;
+    use crate::end_line::LineGeom;
+    use polar::Boat;
+
+    fn ll(lat_deg: f64, lon_deg: f64) -> LatLon {
+        LatLon { lat_deg, lon_deg }
+    }
+
+    /// A long gate east of the start: its nearest point to the start is
+    /// due north, its far end 8° of longitude away.
+    fn cfg_with_line(line: bool) -> Config {
+        let start = ll(50.0, -5.0);
+        let g = LineGeom::new(ll(51.0, -5.0), ll(51.0, 3.0), 0.0).expect("line");
+        let mut cfg = Config::new(BoatModel::Sail(Boat { polars: vec![] }));
+        cfg.set_route(start, g.nearest_point(start));
+        cfg.max_course_angle_deg = 20.0;
+        cfg.end_is_line = line;
+        cfg.end_line = line.then_some(g);
+        cfg
+    }
+
+    #[test]
+    fn course_angle_looks_toward_the_nearest_point_of_the_line() {
+        // a place far along the gate: toward the line from there is nearly
+        // the way the boat went, not 70° off the start's nearest point
+        let (lat, lon) = (50.5, 0.0);
+        assert!(course_angle_ok(&cfg_with_line(true), lat, lon));
+        assert!(!course_angle_ok(&cfg_with_line(false), lat, lon));
+        // going away from the line is still refused
+        assert!(!course_angle_ok(&cfg_with_line(true), 49.0, 0.0));
+        // straight at the line passes either way
+        assert!(course_angle_ok(&cfg_with_line(true), 50.5, -5.0));
+    }
+
+    #[test]
+    fn diverted_course_looks_toward_the_nearest_point_of_the_line() {
+        let mut with = cfg_with_line(true);
+        let mut without = cfg_with_line(false);
+        for c in [&mut with, &mut without] {
+            c.max_course_angle_deg = 180.0;
+            c.max_diverted_course_deg = 60.0;
+        }
+        // straight at the line passes
+        assert!(diverted_course_ok(&with, 50.5, -5.0));
+        // a place far along the gate, level with the start: the end is the
+        // nearest point of the gate (to the north), not the start's
+        // nearest point (60 nm west of it)
+        assert_ne!(
+            diverted_course_ok(&with, 50.9, 2.0),
+            diverted_course_ok(&without, 50.9, 2.0)
+        );
+    }
 }

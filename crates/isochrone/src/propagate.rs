@@ -164,6 +164,11 @@ pub struct PropagateOutcome {
     /// success, else the reason the point gave up (for a dropped point,
     /// `NoValidAngles`).
     pub error: PropagationError,
+    /// A run to an end line: the children of a point dropped for having
+    /// fewer than three, which would be lost with it. The run keeps the
+    /// point after all if one of them crosses the line (a crossing is an
+    /// arrival, whatever the classic's rule says). Empty otherwise.
+    pub held_back: Vec<Position>,
 }
 
 fn refused(error: PropagationError) -> PropagateOutcome {
@@ -184,6 +189,7 @@ fn refused(error: PropagationError) -> PropagateOutcome {
         hazard_answer_wrong_length: false,
         headings_tried: 0,
         error,
+        held_back: Vec::new(),
     }
 }
 
@@ -573,6 +579,7 @@ pub fn propagate_fan(
             hazard_answer_wrong_length,
             headings_tried,
             error: PropagationError::NoValidAngles,
+            held_back: if cfg.end_is_line { points } else { Vec::new() },
         };
     }
     PropagateOutcome {
@@ -582,6 +589,7 @@ pub fn propagate_fan(
         hazard_answer_wrong_length,
         headings_tried,
         error: PropagationError::NoError,
+        held_back: Vec::new(),
     }
 }
 

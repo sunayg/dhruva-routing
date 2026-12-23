@@ -810,6 +810,26 @@ results and work counts unchanged) or `Line { a, b, forward_deg }`.
 - **The settings' `end`** (`start_end_bearing_deg`, `positive_longitudes`)
   is the point of the line nearest to the start. The mask area also holds
   both ends of the line.
+- **A crossing that fails the hazard check.** Every crossing is checked
+  with `check_segments` before it can be the arrival. If all of them fail,
+  the run is still `Reached` (a leg crossed) but ends `ArrivalEstimated` at
+  the closest node, **not on the line**. A direct caller of `route` with
+  `End::Line` must check where the route ends; `trip` does, with its
+  after-check.
+- **A point is not dropped for its crossing.** The classic drops a point
+  with fewer than 3 children. For a line run, a point whose 1–2 surviving
+  children include one that crosses the line goes on (the crossing is the
+  arrival); `PropagateOutcome::held_back` carries the children of a dropped
+  point for this. Its ring is made of 3 as for `keep_start_with_any_child`
+  (the point itself, the last child repeated). That copy of the point is
+  flagged as stepped from, so it is never stepped from again and its later
+  children cannot get a wrong depth; merging copes with the repeated
+  vertices (tests: 1–2 children at the start). Point runs unchanged.
+- **Course limits toward the line.** `max_course_angle` and
+  `max_diverted_course` measure toward the point of the line nearest to the
+  place being tested (`Config::end_line`), not toward the one nearest the
+  start, so a heading toward a far part of a long gate is not filtered.
+  Point runs unchanged.
 - **A wrong-way crossing is only not an arrival.** A route that crosses the
   line the wrong way and turns back can still cross it the right way
   later; the caller's check (`Gate::first_crossing`) fails it as `WrongWay`.

@@ -646,6 +646,7 @@ pub fn route(
     };
     cfg.set_route(req.start, target);
     cfg.end_is_line = line.is_some();
+    cfg.end_line = line;
     let line_ends = match req.end {
         End::Line { a, b, .. } => Some((a, b)),
         End::Point(_) => None,
@@ -1021,17 +1022,41 @@ pub fn route(
                     step_counts.add(&out.rejections);
                     waves_missing |= out.waves_missing;
                     answer_wrong_length |= out.hazard_answer_wrong_length;
-                    if out.candidates.is_empty() {
+                    let mut candidates = out.candidates;
+                    // dropped for fewer than three children, but one of
+                    // them crosses the end line: that is an arrival, so the
+                    // point is kept
+                    if candidates.is_empty()
+                        && let Some(l) = &line
+                        && out.held_back.iter().any(|c| {
+                            let lon = unwrap_lon(point.at.lon_deg, c.at.lon_deg);
+                            !c.propagated
+                                && l.crossing(
+                                    point.at,
+                                    LatLon {
+                                        lat_deg: c.at.lat_deg,
+                                        lon_deg: lon,
+                                    },
+                                )
+                                .is_some()
+                        })
+                    {
+                        candidates = out.held_back;
+                        step_counts.fewer_than_three =
+                            step_counts.fewer_than_three.saturating_sub(1);
+                        nodes[id_us].error = PropagationError::NoError;
+                    }
+                    if candidates.is_empty() {
                         continue;
                     }
                     // the children, as nodes and as a ring
-                    let mut pts: Vec<Pt> = Vec::with_capacity(out.candidates.len());
-                    let mut fresh: Vec<Node> = Vec::with_capacity(out.candidates.len());
+                    let mut pts: Vec<Pt> = Vec::with_capacity(candidates.len());
+                    let mut fresh: Vec<Node> = Vec::with_capacity(candidates.len());
                     let mut bad = 0u32;
                     // legs of this point that cross the end line: (index
                     // in `fresh`, fraction, place)
                     let mut crossing: Vec<(usize, f64, LatLon)> = Vec::new();
-                    for mut c in out.candidates {
+                    for mut c in candidates {
                         let parent_lon = c.parent_at.map_or(point.at.lon_deg, |a| a.lon_deg);
                         let lon = unwrap_lon(parent_lon, c.at.lon_deg);
                         let unwrapped = LatLon {
@@ -1063,9 +1088,12 @@ pub fn route(
                         fresh.push(Node::from_position(&c, depth));
                     }
                     dropped_nonfinite += bad;
-                    let keep_start = cfg.keep_start_with_any_child
+                    // a point goes on with 1–2 children if it is the start of
+                    // the run (when asked), or if one of them crosses the line
+                    let keep_start = (cfg.keep_start_with_any_child
                         && point.parent.is_none()
-                        && !fresh.is_empty();
+                        && !fresh.is_empty())
+                        || !crossing.is_empty();
                     if fresh.len() < 3 && !keep_start {
                         continue;
                     }

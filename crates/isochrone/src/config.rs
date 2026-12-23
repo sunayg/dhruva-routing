@@ -131,6 +131,10 @@ pub struct Config {
     /// end" then does not apply: a leg is checked all the way, so a barrier
     /// on the line sees every leg that goes through it.
     pub end_is_line: bool,
+    /// The end line (set by `run::route`). The course-angle and
+    /// diverted-course limits then measure toward the nearest point of the
+    /// line from each place, not toward `end`.
+    pub(crate) end_line: Option<crate::end_line::LineGeom>,
     /// The classic drops a point with fewer than 3 children. With this set
     /// the **start point of the run** goes on with whatever children
     /// survive, even one (each is still checked against the hazards). Not
@@ -231,6 +235,7 @@ impl Config {
             optimize_tacking: false,
             exact_arrival: false,
             end_is_line: false,
+            end_line: None,
             keep_start_with_any_child: false,
             power_heading_step_deg: 10.0,
             max_diverted_course_deg: 90.0,
