@@ -23,7 +23,9 @@
 //!
 //! The mask marks a cell `Open` only if nothing in the file can touch the
 //! cell (clearance included) and the cell is wholly inside one coverage
-//! polygon; `Land` only if the cell lies wholly inside a land polygon.
+//! polygon; `Land` only if the cell lies wholly inside a land polygon. A
+//! cell not wholly inside a coverage polygon is `OpenUncharted` if no land
+//! is within max(2 nm, the clearance) of it, else `Check`.
 //!
 //! # The file
 //!
@@ -886,6 +888,7 @@ impl FakeHazards {
         match (a, c) {
             (Cell::Land, Cell::Land) => Cell::Land,
             (Cell::Open, Cell::Open) => Cell::Open,
+            (Cell::OpenUncharted, Cell::OpenUncharted) => Cell::OpenUncharted,
             _ => Cell::Check,
         }
     }
@@ -930,7 +933,23 @@ impl FakeHazards {
                 .filter(|f| matches!(f.kind, Kind::Coverage))
                 .flat_map(|f| f.polys.iter())
                 .any(|p| box_wholly_inside(p, &b));
-            check = !covered;
+            if !covered {
+                // water with no chart depths: open-uncharted, unless land
+                // (the base map's, or any) is within max(2 nm, clearance)
+                let r = clearance_nm.max(BASEMAP_CLEARANCE_NM);
+                let big = grown(b, r);
+                let near_land = self
+                    .features
+                    .iter()
+                    .filter(|f| matches!(f.kind, Kind::Land { .. }))
+                    .flat_map(|f| f.polys.iter())
+                    .any(|p| poly_touches_box(p, &big));
+                return if near_land {
+                    Cell::Check
+                } else {
+                    Cell::OpenUncharted
+                };
+            }
         }
         if check { Cell::Check } else { Cell::Open }
     }

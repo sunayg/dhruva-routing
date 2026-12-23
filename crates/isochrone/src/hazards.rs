@@ -83,6 +83,12 @@ pub enum Cell {
     Land,
     /// Anything else: needs a `check-segments` call.
     Check,
+    /// Water with no chart depths, farther than max(2 nm, the clearance)
+    /// from base-map land (G17, agreed with the chart-query WIT). For the
+    /// step and the fan of headings it is no hazard (the run may take long
+    /// steps over it), but a leg that touches it is **never** waved through:
+    /// it goes to `check-segments`, which answers `unknown`.
+    OpenUncharted,
 }
 
 /// What the safety mask is asked for.

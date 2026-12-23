@@ -813,3 +813,20 @@ results and work counts unchanged) or `Line { a, b, forward_deg }`.
 - **A wrong-way crossing is only not an arrival.** A route that crosses the
   line the wrong way and turns back can still cross it the right way
   later; the caller's check (`Gate::first_crossing`) fails it as `WrongWay`.
+
+## Open-uncharted mask cells (`mask.rs`, `hazards.rs`, `fake_hazards.rs`)
+
+`Cell::OpenUncharted` is the 4th value of the 2-bit mask (code 3; it used
+to be read as `Check`). Water with no chart depths, farther than
+max(2 nm, clearance) from base-map land (G17).
+
+- **Step and fan:** no hazard. `DistanceGrid::from_mask` treats it like
+  `Open`, so offshore steps with no vector charts are long, and the fine
+  fan is not used there.
+- **Legs:** never skipped. `Mask::segment_is_open` (and so the `Masked`
+  filter) clears a leg only if every cell it touches is plain `Open`; a leg
+  that touches an open-uncharted cell goes to `check-segments`, which
+  answers `unknown` for it. The final route check never uses the mask.
+- **`FakeHazards`:** a cell outside the coverage polygons is
+  `OpenUncharted` if no land (any kind) is within max(2 nm, clearance) of
+  it, else `Check`. Charted cells are as before.

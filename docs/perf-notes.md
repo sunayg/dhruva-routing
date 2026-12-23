@@ -30,6 +30,13 @@ route 300 nm up it about 40 nm off.
 
 Memory targets (64, 128, 192 MiB) are met with room in all four.
 
+Re-timed after the end lines and the open-uncharted mask value: the four
+cases have the same work counts (isochrones, candidates, merged points,
+legs asked and masked), the same budget peaks, and the same times to within
+noise (coastal 2.05 s best of three, coast 4.0 s, passage 0.09 s, ocean
+1.6 s). Their routes lie wholly inside the charted area, so no mask cell is
+open-uncharted; the value is for runs that leave the vector charts.
+
 ## Before the perf pass
 
 | Case | Wall (laptop) | At 6× | At 12× | Isochrones | Candidates |
