@@ -562,7 +562,8 @@ pub fn propagate_fan(
         });
     }
 
-    if points.len() < 3 {
+    let keep_start = cfg.keep_start_with_any_child && point.parent.is_none() && !points.is_empty();
+    if points.len() < 3 && !keep_start {
         // would get eliminated anyway, but save the extra steps
         counts.fewer_than_three = 1;
         return PropagateOutcome {

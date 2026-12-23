@@ -472,7 +472,11 @@ pub fn plan(
         // one run to the gate line, a U-turn's included: only a crossing
         // the right way (round the mark, for a U-turn) ends it
         'run: {
-            let mut req = Request::new(pos, target, t_ms, settings.config.clone());
+            // a leg's start goes on with any surviving heading: a start
+            // hemmed in by a circle and a one-way gate has few
+            let mut config = settings.config.clone();
+            config.keep_start_with_any_child = true;
+            let mut req = Request::new(pos, target, t_ms, config);
             // a gate is a line: the leg ends at the first crossing, the
             // fastest one anywhere along it
             if let Some(g) = gate {

@@ -468,20 +468,25 @@ fn u_turn_wrong_wind(side: Side, out_deg: f64) -> (TripOutcome, LatLon) {
 #[test]
 fn a_u_turn_with_the_wind_for_the_wrong_way_still_rounds_on_the_chosen_side() {
     // The leg to the half-way gate is routed with the gate one-way, so it
-    // goes round the chosen side and is never a `GateFailed`. (The leg
-    // after it may be blocked, hemmed in by the circle and the one-way gate
-    // with the wind against it: that is `Blocked`, never a wrong rounding.)
+    // goes round the chosen side and is never a `GateFailed`; the leg after
+    // it, hemmed in by the circle and the one-way gate, goes on with
+    // whatever headings survive.
     for side in [Side::Port, Side::Starboard] {
         for out_deg in [150.0, 170.0, 180.0, 190.0, 210.0] {
             let (out, mark) = u_turn_wrong_wind(side, out_deg);
             let label = format!("{side:?} out {out_deg}: {:?}", out.status);
-            assert!(
-                matches!(
-                    out.status,
-                    TripStatus::Complete | TripStatus::Blocked { leg: 1, .. }
-                ),
-                "{label}"
-            );
+            if (side, out_deg) == (Side::Port, 190.0) {
+                // still hemmed in at the second isochrone: the points the
+                // start's children step from have fewer than 3 children
+                // too (the classic rule stands for them), the wind being
+                // against the leg inside the circle
+                assert!(
+                    matches!(out.status, TripStatus::Blocked { leg: 1, .. }),
+                    "{label}"
+                );
+            } else {
+                assert_eq!(out.status, TripStatus::Complete, "{label}");
+            }
             let leg = &out.legs[0];
             assert!(leg.arrival_ms.is_some(), "{label}");
             let pts: Vec<LatLon> = leg.route.iter().map(|p| p.at).collect();

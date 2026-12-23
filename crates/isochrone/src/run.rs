@@ -1063,7 +1063,10 @@ pub fn route(
                         fresh.push(Node::from_position(&c, depth));
                     }
                     dropped_nonfinite += bad;
-                    if fresh.len() < 3 {
+                    let keep_start = cfg.keep_start_with_any_child
+                        && point.parent.is_none()
+                        && !fresh.is_empty();
+                    if fresh.len() < 3 && !keep_start {
                         continue;
                     }
                     for (i, frac, at) in crossing {
@@ -1082,6 +1085,20 @@ pub fn route(
                             id,
                         });
                         nodes.push(n);
+                    }
+                    // a ring needs 3 points: the start's one or two children
+                    // are joined by the start itself, then by the last child
+                    // again (no new node: a copy of a point of the front)
+                    if keep_start && pts.len() < 3 {
+                        pts.push(Pt {
+                            lat: point.at.lat_deg,
+                            lon: point.at.lon_deg,
+                            id,
+                        });
+                        while pts.len() < 3 {
+                            let last = pts[pts.len() - 2];
+                            pts.insert(pts.len() - 1, last);
+                        }
                     }
                     if let Ok(nr) = pool.add_ring(pts, 1) {
                         routelist.push_back(nr);
