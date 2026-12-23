@@ -485,7 +485,7 @@ pub fn propagate_fan(
         if hazards.active() {
             // it is not an error if there is land after we reach the end
             let (_, dist2end) = gc_inverse(point.at, cfg.end);
-            let to = if dist2end < boat.dist {
+            let to = if dist2end < boat.dist && !cfg.end_is_line {
                 gc_destination(point.at, heading_resolve(boat.cog), dist2end)
             } else {
                 LatLon {

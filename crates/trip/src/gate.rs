@@ -266,6 +266,27 @@ impl Gate {
         None
     }
 
+    /// Where the segment `from → to` crosses the gate **the wrong way** as
+    /// [`Gate::first_crossing`] counts it (from ahead of the line, by more
+    /// than the slack, to on it or behind it, over the gate's length), if
+    /// it does. A leg routed to this gate must never do so.
+    pub fn wrong_way_crossing(&self, from: LatLon, to: LatLon) -> Option<LatLon> {
+        let (pl, len) = self.places(&[(from, 0), (to, 0)])?;
+        let (p0, p1) = (&pl[0], &pl[1]);
+        if p0.s > ON_LINE_NM && p1.s <= ON_LINE_NM {
+            let ds = p0.s - p1.s;
+            let frac = if ds > 0.0 {
+                (p0.s / ds).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if Self::on_gate(p0.l + frac * (p1.l - p0.l), len) {
+                return Some(lerp(from, to, frac));
+            }
+        }
+        None
+    }
+
     /// How many times the route goes back across the gate (from on or ahead
     /// of the line to behind it, over the gate's length). A route that
     /// starts on the line and turns straight back counts.

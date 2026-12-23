@@ -438,3 +438,88 @@ fn forecast_end_when_the_first_leg_departs_after_the_forecast() {
         s => panic!("{s:?}"),
     }
 }
+
+// ---- the gate line is one-way while its leg is routed
+
+/// Wind from the side that favours going round the mark the wrong way.
+fn u_turn_wrong_wind(side: Side, out_deg: f64) -> (TripOutcome, LatLon) {
+    let from = if side == Side::Port { 270.0 } else { 90.0 };
+    let w = uniform_wind(6.0, from, 80);
+    let start = ll(50.0, -5.0);
+    let mark = gc_destination(start, 0.0, 30.0);
+    let end = if out_deg == 180.0 {
+        start
+    } else {
+        gc_destination(mark, out_deg, 30.0)
+    };
+    let t = Trip::new(
+        start,
+        T0,
+        vec![Waypoint::Round {
+            mark,
+            side,
+            clearance_nm: 0.5,
+        }],
+        end,
+    );
+    (run(&t, &w), mark)
+}
+
+#[test]
+fn a_u_turn_with_the_wind_for_the_wrong_way_still_rounds_on_the_chosen_side() {
+    // The leg to the half-way gate is routed with the gate one-way, so it
+    // goes round the chosen side and is never a `GateFailed`. (The leg
+    // after it may be blocked, hemmed in by the circle and the one-way gate
+    // with the wind against it: that is `Blocked`, never a wrong rounding.)
+    for side in [Side::Port, Side::Starboard] {
+        for out_deg in [150.0, 170.0, 180.0, 190.0, 210.0] {
+            let (out, mark) = u_turn_wrong_wind(side, out_deg);
+            let label = format!("{side:?} out {out_deg}: {:?}", out.status);
+            assert!(
+                matches!(
+                    out.status,
+                    TripStatus::Complete | TripStatus::Blocked { leg: 1, .. }
+                ),
+                "{label}"
+            );
+            let leg = &out.legs[0];
+            assert!(leg.arrival_ms.is_some(), "{label}");
+            let pts: Vec<LatLon> = leg.route.iter().map(|p| p.at).collect();
+            let swept = sweep_deg(&pts, mark);
+            match side {
+                Side::Port => assert!(swept > 90.0, "{label}: swept {swept}"),
+                Side::Starboard => assert!(swept < -90.0, "{label}: swept {swept}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_crossing_the_wrong_way_and_back_is_never_the_arrival() {
+    // a line 60 nm north, wide enough to be no way round in the forecast,
+    // to be crossed southwards from the south, routed with its own one-way
+    // barrier: the front may not go through it northwards, so it can never
+    // come back across it southwards
+    let start = ll(50.0, -5.0);
+    let north = gc_destination(start, 0.0, 60.0);
+    let gate = Gate::new(
+        ll(north.lat_deg, -8.9),
+        ll(north.lat_deg, -0.1),
+        180.0,
+        north,
+    );
+    let w = uniform_wind(6.0, 90.0, 16);
+    let barred = trip::via::WithBarriers {
+        inner: &NoHazards,
+        gates: Vec::new(),
+        own: vec![gate.clone()],
+    };
+    let req =
+        Request::new(start, north, T0, settings().config).with_end(isochrone::run::End::Line {
+            a: gate.a,
+            b: gate.b,
+            forward_deg: 180.0,
+        });
+    let out = route(&req, &w, &barred, &mut NoControl).expect("run");
+    assert_eq!(out.arrival_ms, None, "arrived: {:?}", out.finish);
+}

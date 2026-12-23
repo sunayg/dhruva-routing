@@ -645,6 +645,7 @@ pub fn route(
         (End::Line { .. }, Some(l)) => l.nearest_point(req.start),
     };
     cfg.set_route(req.start, target);
+    cfg.end_is_line = line.is_some();
     let line_ends = match req.end {
         End::Line { a, b, .. } => Some((a, b)),
         End::Point(_) => None,

@@ -456,6 +456,7 @@ pub fn plan(
         let wrapped: &dyn Hazards = &WithBarriers {
             inner: &circled,
             gates: barriers,
+            own: gate.cloned().into_iter().collect(),
         };
         ctl.leg_started(k, n_legs, t_ms);
 
