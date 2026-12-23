@@ -126,6 +126,20 @@ pub struct Config {
     /// ([`Config::new_route_defaults`]): the heading is solved properly,
     /// course over ground and current included.
     pub exact_arrival: bool,
+    /// The run goes to an end line, not a point (set by `run::route`). The
+    /// classic's "it is not an error if there is land after we reach the
+    /// end" then does not apply: a leg is checked all the way, so a barrier
+    /// on the line sees every leg that goes through it.
+    pub end_is_line: bool,
+    /// The end line (set by `run::route`). The course-angle and
+    /// diverted-course limits then measure toward the nearest point of the
+    /// line from each place, not toward `end`.
+    pub(crate) end_line: Option<crate::end_line::LineGeom>,
+    /// The classic drops a point with fewer than 3 children. With this set
+    /// the **start point of the run** goes on with whatever children
+    /// survive, even one (each is still checked against the hazards). Not
+    /// classic; `false` keeps the classic rule (the golden runs).
+    pub keep_start_with_any_child: bool,
     /// Power boats try true headings all round (0°, step, 2·step …) instead
     /// of angles to the wind (design §5.2: every 10°; 5° near hazards).
     pub power_heading_step_deg: f64,
@@ -220,6 +234,9 @@ impl Config {
             by_deg: 5.0,
             optimize_tacking: false,
             exact_arrival: false,
+            end_is_line: false,
+            end_line: None,
+            keep_start_with_any_child: false,
             power_heading_step_deg: 10.0,
             max_diverted_course_deg: 90.0,
             max_course_angle_deg: 180.0,

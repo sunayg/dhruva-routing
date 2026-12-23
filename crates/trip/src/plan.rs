@@ -16,7 +16,7 @@ use isochrone::geo::{LatLon, gc_distance_nm};
 use isochrone::hazards::{CheckOptions, Hazards};
 use isochrone::propagate::Counts;
 use isochrone::result::{Control, Error, Finish, Isochrone, Progress, RoutePoint, Warning, Work};
-use isochrone::run::{Request, fuel_warning, route};
+use isochrone::run::{End, Request, fuel_warning, route};
 use isochrone::weather::{Coverage, Weather};
 
 /// The most waypoints a trip may have (a bound on the loops).
@@ -437,22 +437,15 @@ pub fn plan(
             (Some(w), None) => reference(w),
             (None, None) => trip.end,
         };
-        // a U-turn mark is rounded in two steps: abeam, then round
-        let pre: Option<&Gate> = if k < n_way {
-            pre_gates[k].as_ref()
-        } else {
-            None
-        };
-        let stages: Vec<(LatLon, Option<&Gate>)> = match pre {
-            Some(p) => vec![(p.target, Some(p)), (target, gate)],
-            None => vec![(target, gate)],
-        };
+        // a U-turn mark has an abeam gate too (`pre`): only its existence
+        // is used, to tell the turn from a plain gate
+        let u_turn = k < n_way && pre_gates[k].is_some();
         let circled = WithCircles {
             inner: hazards,
             circles: all_circles.clone(),
         };
         // after a U-turn's half-way gate the leg must not come back across
-        // it; and the leg round must not go back across the abeam gate
+        // it
         let mut barriers: Vec<Gate> = Vec::new();
         if k > 0
             && pre_gates[k - 1].is_some()
@@ -460,15 +453,10 @@ pub fn plan(
         {
             barriers.push(g.clone());
         }
-        let mut round_barriers = barriers.clone();
-        round_barriers.extend(pre.cloned());
-        let wrapped_all = WithBarriers {
+        let wrapped: &dyn Hazards = &WithBarriers {
             inner: &circled,
             gates: barriers,
-        };
-        let wrapped_round = WithBarriers {
-            inner: &circled,
-            gates: round_barriers,
+            own: gate.cloned().into_iter().collect(),
         };
         ctl.leg_started(k, n_legs, t_ms);
 
@@ -480,29 +468,37 @@ pub fn plan(
         let mut finish = Finish::Reached;
         let mut arrival: Option<i64> = None;
         let mut gate_failure = None;
-        let (mut s_pos, mut s_t) = (pos, t_ms);
         let mut fatal = false;
-        let mut round_from = 0usize;
-        for (si, (s_target, s_gate)) in stages.iter().enumerate() {
-            let mut req = Request::new(s_pos, *s_target, s_t, settings.config.clone());
+        // one run to the gate line, a U-turn's included: only a crossing
+        // the right way (round the mark, for a U-turn) ends it
+        'run: {
+            // a leg's start goes on with any surviving heading: a start
+            // hemmed in by a circle and a one-way gate has few
+            let mut config = settings.config.clone();
+            config.keep_start_with_any_child = true;
+            let mut req = Request::new(pos, target, t_ms, config);
+            // a gate is a line: the leg ends at the first crossing, the
+            // fastest one anywhere along it
+            if let Some(g) = gate {
+                req = req.with_end(End::Line {
+                    a: g.a,
+                    b: g.b,
+                    forward_deg: g.forward_deg,
+                });
+            }
             let stage_held = held_bytes
                 .saturating_add(iso.iter().map(isochrone_bytes).sum::<u64>())
                 .saturating_add(route_pts.len() as u64 * ROUTE_POINT_BYTES);
             req.budget_bytes = settings.budget_bytes.saturating_sub(stage_held);
             req.max_points = settings.max_points;
             req.max_steps = settings.max_steps;
-            let wrapped: &dyn Hazards = if si == 0 {
-                &wrapped_all
-            } else {
-                &wrapped_round
-            };
             let o = match route(&req, weather, wrapped, &mut Pass(ctl)) {
                 Ok(o) => o,
                 Err(Error::Cancelled(p)) => {
                     out.status = TripStatus::Cancelled { leg: k };
                     out.partial_isochrones = thin_all(&p.isochrones);
                     fatal = true;
-                    break;
+                    break 'run;
                 }
                 Err(Error::TooBig {
                     needed_bytes,
@@ -517,17 +513,17 @@ pub fn plan(
                     };
                     out.partial_isochrones = thin_all(&partial.isochrones);
                     fatal = true;
-                    break;
+                    break 'run;
                 }
                 Err(Error::Unsupported(why)) => {
                     out.status = TripStatus::Unsupported(why);
                     fatal = true;
-                    break;
+                    break 'run;
                 }
             };
             let mut stage_route = o.route;
             let mut stage_arrival = o.arrival_ms;
-            if let (Finish::Reached, Some(g)) = (&o.finish, s_gate) {
+            if let (Finish::Reached, Some(g)) = (&o.finish, gate) {
                 let pts: Vec<(LatLon, i64)> =
                     stage_route.iter().map(|p| (p.at, p.time_ms)).collect();
                 let c = g.first_crossing(&pts);
@@ -543,20 +539,7 @@ pub fn plan(
                     }
                 }
             }
-            if si > 0 {
-                round_from = route_pts.len().saturating_sub(1);
-            }
-            let skip = usize::from(si > 0);
-            // each stage is a run of its own: its fuel count starts at 0
-            let fuel_before = route_pts.last().and_then(|p| p.fuel_used_l).unwrap_or(0.0);
-            if si > 0 {
-                for p in &mut stage_route {
-                    if let Some(f) = p.fuel_used_l.as_mut() {
-                        *f += fuel_before;
-                    }
-                }
-            }
-            route_pts.extend(stage_route.into_iter().skip(skip));
+            route_pts.extend(stage_route);
             iso.extend(thin_all(&o.isochrones));
             // a stage's reserve warning counts that stage alone; the trip
             // counts every leg from the start (below)
@@ -572,22 +555,15 @@ pub fn plan(
             work.peak_bytes = work.peak_bytes.max(o.work.peak_bytes);
             finish = o.finish;
             arrival = stage_arrival;
-            match (arrival, gate_failure) {
-                (Some(t), None) if si + 1 < stages.len() => {
-                    s_pos = route_pts.last().map_or(*s_target, |p| p.at);
-                    s_t = t;
-                }
-                _ => break,
-            }
         }
         if fatal {
             break;
         }
         // a U-turn must have gone round the mark the chosen way
         if let (Some(Waypoint::Round { mark, side, .. }), true, None, Some(_)) =
-            (wp, pre.is_some(), gate_failure, arrival)
+            (wp, u_turn, gate_failure, arrival)
         {
-            let pts: Vec<LatLon> = route_pts.iter().skip(round_from).map(|p| p.at).collect();
+            let pts: Vec<LatLon> = route_pts.iter().map(|p| p.at).collect();
             let swept = sweep_deg(&pts, *mark);
             let right = match side {
                 Side::Port => swept > 0.0,

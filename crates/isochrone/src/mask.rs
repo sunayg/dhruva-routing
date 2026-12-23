@@ -5,14 +5,17 @@
 //! The safety mask and the distance-to-hazard grid.
 //!
 //! The host answers `land-mask` with a coarse grid over the run's area,
-//! two bits a cell: open (all water, all charted, deep enough), land, or
-//! check (anything else). A [`Mask`] is a **filter**: a leg that touches
-//! only open cells needs no `check-segments` call, and nothing else. It
-//! never says that a leg hit anything (design §6.3).
+//! two bits a cell: open (all water, all charted, deep enough), land,
+//! check (anything else), or open-uncharted (water with no chart depths,
+//! far from base-map land). A [`Mask`] is a **filter**: a leg that touches
+//! only open cells needs no `check-segments` call, and nothing else. A leg
+//! in an open-uncharted cell is **never** cleared: only `Open` cells
+//! clear. It never says that a leg hit anything (design §6.3).
 //!
 //! [`DistanceGrid`] turns the same mask into the distance from each cell
 //! to the nearest land or check cell, which the step that follows the
-//! water needs (design §3.3).
+//! water needs (design §3.3). Open and open-uncharted cells are no hazard
+//! there.
 //!
 //! Everything here is bounded: a mask holds at most [`MAX_MASK_CELLS`]
 //! cells, a leg is walked in at most a few thousand pieces, and nothing
@@ -62,11 +65,12 @@ impl std::error::Error for MaskError {}
 const OPEN: u8 = 0;
 const LAND: u8 = 1;
 const CHECK: u8 = 2;
+const OPEN_UNCHARTED: u8 = 3;
 
 /// A coarse grid over the run's area, row 0 the south row, column 0 the
-/// west column, two bits a cell (0 open, 1 land, 2 check; 3 is read as
-/// check). Built only through [`Mask::new`] and [`Mask::from_packed`], so
-/// one that exists is within the cap.
+/// west column, two bits a cell (0 open, 1 land, 2 check, 3 open-uncharted).
+/// Built only through [`Mask::new`] and [`Mask::from_packed`], so one that
+/// exists is within the cap.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mask {
     south_deg: f64,
@@ -192,6 +196,7 @@ impl Mask {
         Some(match self.code(i) {
             OPEN => Cell::Open,
             LAND => Cell::Land,
+            OPEN_UNCHARTED => Cell::OpenUncharted,
             _ => Cell::Check,
         })
     }
@@ -205,6 +210,7 @@ impl Mask {
             Cell::Open => OPEN,
             Cell::Land => LAND,
             Cell::Check => CHECK,
+            Cell::OpenUncharted => OPEN_UNCHARTED,
         };
         let shift = (i % 4) * 2;
         if let Some(b) = self.bits.get_mut(i / 4) {
@@ -240,7 +246,8 @@ impl Mask {
     }
 
     /// Does the leg touch only open cells? `false` for anything the mask
-    /// cannot vouch for: a cell that is not open, any part outside the
+    /// cannot vouch for: a cell that is not plain `Open` (an open-uncharted
+    /// cell is **not**: such a leg is always checked), any part outside the
     /// mask, a number that is not one. A leg is walked cell by cell,
     /// every cell it touches (a corner counts), along the great circle in
     /// pieces of at most 8 cells **and** along the straight chord on the
@@ -373,7 +380,8 @@ fn wrap180(d: f64) -> f64 {
 const NM_PER_DEG: f64 = 60.0;
 
 /// For each cell of a [`Mask`], the distance from its centre to the
-/// centre of the nearest land or check cell, nm. Computed by an exact
+/// centre of the nearest land or check cell (open-uncharted cells are not
+/// one), nm. Computed by an exact
 /// Euclidean distance transform, one pass along the rows and one along the
 /// columns (Felzenszwalb and Huttenlocher), so it takes time and memory in
 /// proportion to the cells: 4 bytes a cell, 16 MB at the cap.
@@ -425,7 +433,8 @@ impl DistanceGrid {
         let (mut v, mut z) = (Vec::new(), Vec::new());
         for r in 0..rows {
             for (c, x) in f.iter_mut().enumerate().take(cols) {
-                *x = if mask.code(r * cols + c) == OPEN {
+                // open water, charted or not, is no hazard here
+                *x = if matches!(mask.code(r * cols + c), OPEN | OPEN_UNCHARTED) {
                     f64::INFINITY
                 } else {
                     0.0

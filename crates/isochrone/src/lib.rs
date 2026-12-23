@@ -7,6 +7,7 @@
 mod boat_speed;
 pub mod budget;
 pub mod config;
+pub mod end_line;
 #[cfg(feature = "test-hazards")]
 pub mod fake_hazards;
 mod follow_water;

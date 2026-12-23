@@ -51,7 +51,7 @@ fn mask_over_cap_refused_not_panic() {
 }
 
 #[test]
-fn a_new_mask_is_all_check_and_the_fourth_code_reads_as_check() {
+fn a_new_mask_is_all_check_and_the_fourth_code_is_open_uncharted() {
     let m = Mask::new(50.0, -5.0, 0.01, 3, 2).expect("mask");
     for r in 0..2 {
         for c in 0..3 {
@@ -60,12 +60,17 @@ fn a_new_mask_is_all_check_and_the_fourth_code_reads_as_check() {
     }
     assert_eq!(m.get(3, 0), None);
     assert_eq!(m.get(0, 2), None);
-    // 2 bits a cell: 0 open, 1 land, 2 check, 3 (not used) is read as check
+    // 2 bits a cell: 0 open, 1 land, 2 check, 3 open-uncharted
     let m = Mask::from_packed(50.0, -5.0, 0.01, 4, 1, vec![0b11_10_01_00]).expect("mask");
     assert_eq!(m.get(0, 0), Some(Cell::Open));
     assert_eq!(m.get(1, 0), Some(Cell::Land));
     assert_eq!(m.get(2, 0), Some(Cell::Check));
-    assert_eq!(m.get(3, 0), Some(Cell::Check));
+    assert_eq!(m.get(3, 0), Some(Cell::OpenUncharted));
+    // and it is written back as 3
+    let mut m = Mask::new(50.0, -5.0, 0.01, 4, 1).expect("mask");
+    m.set(1, 0, Cell::OpenUncharted);
+    assert_eq!(m.get(1, 0), Some(Cell::OpenUncharted));
+    assert_eq!(m.packed()[0] >> 2 & 3, 3);
 }
 
 fn open_mask(cols: u32, rows: u32) -> Mask {

@@ -246,11 +246,15 @@ fn wrap180(d: f64) -> f64 {
 pub struct WithBarriers<'a> {
     pub inner: &'a dyn Hazards,
     pub gates: Vec<Gate>,
+    /// The gate lines of the leg being routed: a segment that crosses one
+    /// the wrong way, as [`Gate::first_crossing`] counts it, is land too,
+    /// so the engine only ever finds routes that cross them the right way.
+    pub own: Vec<Gate>,
 }
 
 impl Hazards for WithBarriers<'_> {
     fn active(&self) -> bool {
-        !self.gates.is_empty() || self.inner.active()
+        !self.gates.is_empty() || !self.own.is_empty() || self.inner.active()
     }
 
     fn check_segments(&self, segments: &[Segment], options: &CheckOptions) -> Vec<SegmentCheck> {
@@ -267,6 +271,11 @@ impl Hazards for WithBarriers<'_> {
                 .gates
                 .iter()
                 .filter_map(|g| g.back_crossing(s.from, s.to))
+                .chain(
+                    self.own
+                        .iter()
+                        .filter_map(|g| g.wrong_way_crossing(s.from, s.to)),
+                )
                 .min_by(|x, y| gc_distance_nm(s.from, *x).total_cmp(&gc_distance_nm(s.from, *y)))
             else {
                 continue;
@@ -290,11 +299,11 @@ impl Hazards for WithBarriers<'_> {
     /// `Open` to `Check`.
     fn mask(&self, request: &MaskRequest) -> Option<Mask> {
         let mut m = self.inner.mask(request)?;
-        if self.gates.is_empty() {
+        if self.gates.is_empty() && self.own.is_empty() {
             return Some(m);
         }
         let cell_nm = m.cell_deg() * NM_PER_DEG;
-        for g in &self.gates {
+        for g in self.gates.iter().chain(&self.own) {
             let len = g.length_nm();
             let n = ((len / (cell_nm / 2.0)).ceil() as usize).clamp(1, 20_000);
             for i in 0..=n {

@@ -778,3 +778,75 @@ design is §5.2; the tests are `tests/a11_power.rs` (and `trip/tests/power.rs`).
 - **Wave class** uses the heading the boat was told to steer (carried in the
   route node), not the course through the water worked back from the leg's
   ends (wrong near 45° from rounding, wrong when the leg went nowhere).
+
+## End lines (`end_line.rs`, `run.rs`; no classic twin)
+
+`Request.end` is an `End`: `Point` (every classic run; behaviour, golden
+results and work counts unchanged) or `Line { a, b, forward_deg }`.
+
+- **Reached.** The classic asks whether the front *contains* the end
+  point. For a line, a run is reached when a leg of the step (parent →
+  child, among the children that were kept: a point with fewer than 3 does
+  not count, as in the classic) crosses the segment `a`–`b` from behind to
+  on or ahead of it (`LineGeom::crossing`, the same flat plane and the same
+  slack as `trip::gate::Gate::first_crossing`). The "behind the lines" copy
+  of the search-angle rule is not a leg. A leg the wrong way is not a
+  crossing. The step that finds one is still merged and stored (the last
+  isochrone is there to be shown), then the run ends.
+- **Arrival.** The earliest crossing of those legs. Without
+  `exact_arrival`: the time interpolated along the leg (`frac × step`), the
+  heading and sail data of the leg's own child. With `exact_arrival` (or a
+  power boat): `propagate_to_end` from the parent to the crossing point, as
+  for a point (tack and jibe penalties too); a crossing that cannot be
+  solved keeps the interpolated time. The route ends at the crossing
+  (snapped), not at a point of any isochrone. Every last leg is checked with
+  the hazards (not only under 60 nm).
+- **Not reached.** The route is to the node of the newest front nearest to
+  the line (`closest_node`); `short_by_nm`, progress and `nm_to_go` are
+  distances to the segment.
+- **Step rule.** `DetermineDeltaTime`'s "near the end" uses the distance to
+  the line (`Goal`). Far from the line (over 150 nm) that distance is the
+  great circle one to the middle less half the length.
+- **The settings' `end`** (`start_end_bearing_deg`, `positive_longitudes`)
+  is the point of the line nearest to the start. The mask area also holds
+  both ends of the line.
+- **A crossing that fails the hazard check.** Every crossing is checked
+  with `check_segments` before it can be the arrival. If all of them fail,
+  the run is still `Reached` (a leg crossed) but ends `ArrivalEstimated` at
+  the closest node, **not on the line**. A direct caller of `route` with
+  `End::Line` must check where the route ends; `trip` does, with its
+  after-check.
+- **A point is not dropped for its crossing.** The classic drops a point
+  with fewer than 3 children. For a line run, a point whose 1–2 surviving
+  children include one that crosses the line goes on (the crossing is the
+  arrival); `PropagateOutcome::held_back` carries the children of a dropped
+  point for this. Its ring is made of 3 as for `keep_start_with_any_child`
+  (the point itself, the last child repeated). That copy of the point is
+  flagged as stepped from, so it is never stepped from again and its later
+  children cannot get a wrong depth; merging copes with the repeated
+  vertices (tests: 1–2 children at the start). Point runs unchanged.
+- **Course limits toward the line.** `max_course_angle` and
+  `max_diverted_course` measure toward the point of the line nearest to the
+  place being tested (`Config::end_line`), not toward the one nearest the
+  start, so a heading toward a far part of a long gate is not filtered.
+  Point runs unchanged.
+- **A wrong-way crossing is only not an arrival.** A route that crosses the
+  line the wrong way and turns back can still cross it the right way
+  later; the caller's check (`Gate::first_crossing`) fails it as `WrongWay`.
+
+## Open-uncharted mask cells (`mask.rs`, `hazards.rs`, `fake_hazards.rs`)
+
+`Cell::OpenUncharted` is the 4th value of the 2-bit mask (code 3; it used
+to be read as `Check`). Water with no chart depths, farther than
+max(2 nm, clearance) from base-map land (G17).
+
+- **Step and fan:** no hazard. `DistanceGrid::from_mask` treats it like
+  `Open`, so offshore steps with no vector charts are long, and the fine
+  fan is not used there.
+- **Legs:** never skipped. `Mask::segment_is_open` (and so the `Masked`
+  filter) clears a leg only if every cell it touches is plain `Open`; a leg
+  that touches an open-uncharted cell goes to `check-segments`, which
+  answers `unknown` for it. The final route check never uses the mask.
+- **`FakeHazards`:** a cell outside the coverage polygons is
+  `OpenUncharted` if no land (any kind) is within max(2 nm, clearance) of
+  it, else `Check`. Charted cells are as before.

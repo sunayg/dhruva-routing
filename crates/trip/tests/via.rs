@@ -114,6 +114,7 @@ fn wrapping_keeps_the_charts_safety_depth() {
     let b = WithBarriers {
         inner: &OpenMask,
         gates: vec![],
+        own: vec![],
     };
     assert_eq!(b.safety_depth_m(), Some(7.5));
 }
@@ -161,6 +162,7 @@ fn gate_past_180_marks_the_right_cells() {
     let h = WithBarriers {
         inner: &OpenMask,
         gates: vec![g],
+        own: vec![],
     };
     let m = h.mask(&req).expect("a mask");
     assert_eq!(cell_of(&m, 10.25, -179.5), Cell::Check, "on the line");
