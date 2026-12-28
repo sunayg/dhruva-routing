@@ -57,11 +57,11 @@ pub fn progress_line(time_ms: i64, nm_to_go: f64, left_s: Option<f64>) -> String
 /// go at the speed of the steps so far; `None` before the run has lasted
 /// 10 s, or before it has gone anywhere.
 pub fn time_left_s(elapsed_s: f64, step: u32, total_nm: f64, nm_to_go: f64) -> Option<f64> {
-    if !(elapsed_s >= ESTIMATE_AFTER_S) || step == 0 {
+    if elapsed_s.is_nan() || elapsed_s < ESTIMATE_AFTER_S || step == 0 {
         return None;
     }
     let covered = total_nm - nm_to_go;
-    if !(covered > 0.0) || !nm_to_go.is_finite() {
+    if covered.is_nan() || covered <= 0.0 || !nm_to_go.is_finite() {
         return None;
     }
     let nm_per_step = covered / f64::from(step);
@@ -120,7 +120,10 @@ impl Control for Reporter<'_> {
         self.last_step = Some(p.step);
         self.last_said_s = now;
         let left = time_left_s(now, p.step, self.total_nm, p.nm_to_go);
-        let fraction = p.fraction.is_finite().then(|| p.fraction.clamp(0.0, 1.0) as f32);
+        let fraction = p
+            .fraction
+            .is_finite()
+            .then(|| p.fraction.clamp(0.0, 1.0) as f32);
         self.io
             .report(fraction, &progress_line(p.time_ms, p.nm_to_go, left));
     }

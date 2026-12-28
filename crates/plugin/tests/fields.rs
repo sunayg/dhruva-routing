@@ -116,13 +116,20 @@ fn a_field_grid_has_the_north_row_first_and_u_before_v() {
     let g = &set.grids[0];
     assert_eq!((g.columns, g.rows), (3, 2));
     assert_eq!(
-        (g.area.south_deg, g.area.west_deg, g.area.north_deg, g.area.east_deg),
+        (
+            g.area.south_deg,
+            g.area.west_deg,
+            g.area.north_deg,
+            g.area.east_deg
+        ),
         (50.0, -5.0, 51.0, -3.0)
     );
     // u: north row (row 1 of the file) first, then the south row; then v
     assert_eq!(
         g.values,
-        [10.0, 11.0, 12.0, 0.0, 1.0, 2.0, 110.0, 111.0, 112.0, 100.0, 101.0, 102.0]
+        [
+            10.0, 11.0, 12.0, 0.0, 1.0, 2.0, 110.0, 111.0, 112.0, 100.0, 101.0, 102.0
+        ]
     );
 }
 
@@ -246,7 +253,10 @@ fn a_choice_that_is_gone_is_a_problem_and_not_a_silent_fallback() {
 fn no_wind_over_the_start_says_what_the_design_says() {
     let c = wind_choices(&[], ll(50.0, -5.0));
     let e = pick_wind(&c, None).unwrap_err();
-    assert_eq!(e.to_string(), "Routing needs a wind forecast for this area.");
+    assert_eq!(
+        e.to_string(),
+        "Routing needs a wind forecast for this area."
+    );
 }
 
 // ---------------------------------------------------------------- area
@@ -309,8 +319,16 @@ impl FieldSource for FakeSource {
     fn list_fields(&self) -> Result<Vec<FieldInfo>, HostError> {
         Ok(self.fields.clone())
     }
-    fn read_grid(&self, id: &str, area: Bbox, from_ms: i64, to_ms: i64) -> Result<GridSet, HostError> {
-        self.reads.borrow_mut().push((id.to_string(), area, from_ms, to_ms));
+    fn read_grid(
+        &self,
+        id: &str,
+        area: Bbox,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<GridSet, HostError> {
+        self.reads
+            .borrow_mut()
+            .push((id.to_string(), area, from_ms, to_ms));
         if let Some(e) = &self.fail {
             return Err(e.clone());
         }
@@ -346,7 +364,15 @@ const NO_EXTRAS: Want = Want {
 #[test]
 fn the_wind_is_read_once_from_departure_to_the_end_of_the_forecast() {
     let src = wind_source();
-    let w = FieldWeather::load(&src, ll(50.2, -4.5), ll(50.6, -3.5), T0 + H, NO_EXTRAS, None).unwrap();
+    let w = FieldWeather::load(
+        &src,
+        ll(50.2, -4.5),
+        ll(50.6, -3.5),
+        T0 + H,
+        NO_EXTRAS,
+        None,
+    )
+    .unwrap();
     let reads = src.reads.borrow();
     assert_eq!(reads.len(), 1, "one copy per run");
     assert_eq!(reads[0].0, "w1");
@@ -367,8 +393,15 @@ fn the_engine_samples_the_same_numbers_as_from_the_file() {
         (50.3, -4.7, T0 + 3 * H),
     ] {
         let at = ll(lat, lon);
-        let (a, b) = (w.wind_polar(at, t).unwrap(), direct.wind_polar(at, t).unwrap());
-        assert_eq!((a.0.to_bits(), a.1.to_bits()), (b.0.to_bits(), b.1.to_bits()), "{lat} {lon} {t}");
+        let (a, b) = (
+            w.wind_polar(at, t).unwrap(),
+            direct.wind_polar(at, t).unwrap(),
+        );
+        assert_eq!(
+            (a.0.to_bits(), a.1.to_bits()),
+            (b.0.to_bits(), b.1.to_bits()),
+            "{lat} {lon} {t}"
+        );
     }
     assert_eq!(w.covers(T0, false), Coverage::Covered);
     assert_eq!(w.covers(T0 + 4 * H, false), Coverage::After);
@@ -388,7 +421,16 @@ fn currents_are_read_only_when_asked_for_and_from_the_same_dataset_first() {
     .unwrap();
     let area = bbox(50.0, -5.0, 51.0, -3.0);
     let mk = |id: &str, dataset: &str, run: i64| {
-        info(id, "org.dhruva.weather", dataset, FieldQuantity::CurrentMps, FieldLevel::Surface, run, &[T0, T0 + 3 * H], area)
+        info(
+            id,
+            "org.dhruva.weather",
+            dataset,
+            FieldQuantity::CurrentMps,
+            FieldLevel::Surface,
+            run,
+            &[T0, T0 + 3 * H],
+            area,
+        )
     };
     // a newer current from another dataset, and one from the wind's own
     src.fields.push(mk("c-new", "rtofs", T0 + 12 * H));
@@ -405,7 +447,10 @@ fn currents_are_read_only_when_asked_for_and_from_the_same_dataset_first() {
         ll(50.2, -4.5),
         ll(50.6, -3.5),
         T0,
-        Want { currents: true, waves: false },
+        Want {
+            currents: true,
+            waves: false,
+        },
         None,
     )
     .unwrap();
@@ -421,7 +466,10 @@ fn no_waves_in_the_forecast_is_a_note_not_an_error() {
         ll(50.2, -4.5),
         ll(50.6, -3.5),
         T0,
-        Want { currents: false, waves: true },
+        Want {
+            currents: false,
+            waves: true,
+        },
         None,
     )
     .unwrap();
@@ -437,23 +485,55 @@ fn no_waves_in_the_forecast_is_a_note_not_an_error() {
 fn waves_need_both_height_and_direction() {
     let mut src = wind_source();
     let area = bbox(50.0, -5.0, 51.0, -3.0);
-    let hs = Grid::new(Quantity::WaveHeight, [50.0, -5.0, 51.0, -3.0], 3, 2, vec![T0, T0 + 3 * H], vec![1.5; 12]).unwrap();
-    let dir = Grid::new(Quantity::WaveDirection, [50.0, -5.0, 51.0, -3.0], 3, 2, vec![T0, T0 + 3 * H], vec![270.0; 12]).unwrap();
+    let hs = Grid::new(
+        Quantity::WaveHeight,
+        [50.0, -5.0, 51.0, -3.0],
+        3,
+        2,
+        vec![T0, T0 + 3 * H],
+        vec![1.5; 12],
+    )
+    .unwrap();
+    let dir = Grid::new(
+        Quantity::WaveDirection,
+        [50.0, -5.0, 51.0, -3.0],
+        3,
+        2,
+        vec![T0, T0 + 3 * H],
+        vec![270.0; 12],
+    )
+    .unwrap();
     let mk = |id: &str, q: FieldQuantity| {
-        info(id, "org.dhruva.weather", "gfs-00", q, FieldLevel::Surface, T0 - 6 * H, &[T0, T0 + 3 * H], area)
+        info(
+            id,
+            "org.dhruva.weather",
+            "gfs-00",
+            q,
+            FieldLevel::Surface,
+            T0 - 6 * H,
+            &[T0, T0 + 3 * H],
+            area,
+        )
     };
     src.fields.push(mk("hs", FieldQuantity::WaveHeightM));
     src.sets.push(("hs".into(), grid_set_from_wgrid(&hs, T0)));
-    let want = Want { currents: false, waves: true };
+    let want = Want {
+        currents: false,
+        waves: true,
+    };
     // height only: no waves
     let w = FieldWeather::load(&src, ll(50.2, -4.5), ll(50.6, -3.5), T0, want, None).unwrap();
     assert!(w.waves(ll(50.5, -4.0), T0).is_none());
     // add the direction: waves
-    src.fields.push(mk("dir", FieldQuantity::WaveDirMeanFromDeg));
+    src.fields
+        .push(mk("dir", FieldQuantity::WaveDirMeanFromDeg));
     src.sets.push(("dir".into(), grid_set_from_wgrid(&dir, T0)));
     let w = FieldWeather::load(&src, ll(50.2, -4.5), ll(50.6, -3.5), T0, want, None).unwrap();
     let v = w.waves(ll(50.5, -4.0), T0).unwrap();
-    assert!((v.hs_m - 1.5).abs() < 1e-6 && (v.dir_from_deg - 270.0).abs() < 1e-6, "{v:?}");
+    assert!(
+        (v.hs_m - 1.5).abs() < 1e-6 && (v.dir_from_deg - 270.0).abs() < 1e-6,
+        "{v:?}"
+    );
     assert_eq!(w.used, ["w1", "hs", "dir"]);
 }
 
@@ -461,7 +541,9 @@ fn waves_need_both_height_and_direction() {
 fn a_failed_read_is_a_plain_problem() {
     let mut src = wind_source();
     src.fail = Some(HostError::Busy);
-    let e = FieldWeather::load(&src, ll(50.2, -4.5), ll(50.6, -3.5), T0, NO_EXTRAS, None).err().unwrap();
+    let e = FieldWeather::load(&src, ll(50.2, -4.5), ll(50.6, -3.5), T0, NO_EXTRAS, None)
+        .err()
+        .unwrap();
     assert!(matches!(e, WeatherProblem::Read(_)), "{e:?}");
     assert!(e.to_string().contains("busy"), "{e}");
 }
@@ -470,7 +552,15 @@ fn a_failed_read_is_a_plain_problem() {
 fn a_forecast_that_starts_after_the_departure_is_still_read() {
     // `covers` then says Before and the run says why
     let src = wind_source();
-    let w = FieldWeather::load(&src, ll(50.2, -4.5), ll(50.6, -3.5), T0 - 5 * H, NO_EXTRAS, None).unwrap();
+    let w = FieldWeather::load(
+        &src,
+        ll(50.2, -4.5),
+        ll(50.6, -3.5),
+        T0 - 5 * H,
+        NO_EXTRAS,
+        None,
+    )
+    .unwrap();
     assert_eq!(w.covers(T0 - 5 * H, false), Coverage::Before);
 }
 

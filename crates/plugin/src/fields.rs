@@ -362,7 +362,10 @@ fn same_dataset_first(
         })
         .filter_map(|f| {
             let c = choice_of(f)?;
-            Some((c.publisher == wind.publisher && c.dataset == wind.dataset, c))
+            Some((
+                c.publisher == wind.publisher && c.dataset == wind.dataset,
+                c,
+            ))
         })
         .collect();
     v.sort_by(|(sa, a), (sb, b)| {

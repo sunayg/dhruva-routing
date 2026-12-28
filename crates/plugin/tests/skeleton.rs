@@ -105,7 +105,10 @@ fn a_minimal_panel_has_a_compute_button() {
 fn the_shipped_component_has_no_test_commands() {
     let kit = plugin("routing").permissions(ALL).start().unwrap();
     assert!(
-        kit.offers().commands.iter().all(|c| !c.name.starts_with("test-")),
+        kit.offers()
+            .commands
+            .iter()
+            .all(|c| !c.name.starts_with("test-")),
         "{:?}",
         kit.offers().commands
     );

@@ -8,8 +8,8 @@
 
 use dhruva_plugin_testkit::{Kit, Permission, Value};
 use golden::json::J;
-use golden::scenario::Scenario;
 use golden::repo_root;
+use golden::scenario::Scenario;
 use routing_plugin::probe::{Params, Probe, golden_run, outcome_digest, probe_of};
 use std::path::PathBuf;
 
@@ -31,7 +31,11 @@ fn params_of(sc: &Scenario) -> Params {
         start: ll("start"),
         end: ll("end"),
         departure_ms: j.f("departure_ms") as i64,
-        delta_time_s: if st.has("delta_time_s") { st.f("delta_time_s") } else { 3600.0 },
+        delta_time_s: if st.has("delta_time_s") {
+            st.f("delta_time_s")
+        } else {
+            3600.0
+        },
         integrator: st.get("integrator").str().to_string(),
         max_steps: sc.max_isochrones(),
     }

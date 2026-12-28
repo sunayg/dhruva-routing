@@ -10,10 +10,10 @@ pub mod digest;
 pub mod fields;
 pub mod job;
 pub mod offers;
-pub mod progress;
-pub mod state;
 #[cfg(any(test, feature = "test-probe"))]
 pub mod probe;
+pub mod progress;
+pub mod state;
 
 #[cfg(target_arch = "wasm32")]
 mod plugin;

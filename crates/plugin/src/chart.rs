@@ -292,7 +292,7 @@ impl Hazards for ChartHazards<'_> {
         let opts = wit_options(&request.options);
         let mut wait = self.backoff();
         let grid = loop {
-            match self.calls.safety_mask(area.clone(), request.cell_deg, &opts) {
+            match self.calls.safety_mask(area, request.cell_deg, &opts) {
                 Ok(g) => break g,
                 Err(HostError::Busy) => {
                     if !self.wait_busy(&mut wait) {

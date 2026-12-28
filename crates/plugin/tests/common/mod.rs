@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![allow(dead_code)]
+//! A host for the job's tests: fields, charts, storage and the job's own
+//! calls, all in memory. The charts are the test kit's `ChartSet` (the same
+//! code the kit's fake `chart-query` runs), the fields are cut by
+//! `read-grid` as the interface says, so a run here sees exactly the
+//! numbers a run in the kit does.
+
+use dhruva_plugin_host::testkit::{HostError as KHostError, LatLon as KLatLon};
+use dhruva_plugin_sdk::dhruva::plugin::chart_query as wit;
+use dhruva_plugin_sdk::dhruva::plugin::fields::{
+    Bbox, FieldInfo, FieldLevel, FieldMeta, FieldQuantity, Grid as WitGrid, GridSet,
+};
+use dhruva_plugin_sdk::dhruva::plugin::types::{HostError, LatLon as WitLatLon};
+use dhruva_plugin_testkit::ChartSet;
+use dhruva_plugin_testkit::chart_query as kq;
+use isochrone::wgrid::Grid;
+use routing_plugin::chart::ChartCalls;
+use routing_plugin::fields::{FieldSource, grid_set_from_wgrid};
+use routing_plugin::job::{Host, JobIo};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+pub const T0: i64 = 1_798_761_600_000;
+
+pub fn k_point(lat_deg: f64, lon_deg: f64) -> KLatLon {
+    KLatLon { lat_deg, lon_deg }
+}
+
+pub fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+pub fn read(rel: &str) -> Vec<u8> {
+    std::fs::read(repo().join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+}
+
+/// The uniform-w scenario's request as the job's `spec` JSON.
+pub fn uniform_w_spec(extra: &str) -> String {
+    format!(
+        r#"{{"start":{{"lat_deg":50.0,"lon_deg":-5.0}},
+            "end":{{"lat_deg":49.989615385,"lon_deg":-3.445548393}},
+            "departure_ms":1798761600000,
+            "polar":"cruiser-35ft.pol","delta_time_s":3600{extra}}}"#
+    )
+}
+
+pub fn wind_field(id: &str, g: &Grid, run_time_ms: i64) -> (FieldInfo, GridSet) {
+    let set = grid_set_from_wgrid(g, run_time_ms);
+    let info = FieldInfo {
+        id: id.into(),
+        publisher: "org.dhruva.weather".into(),
+        meta: FieldMeta {
+            dataset: "gfs-00".into(),
+            quantity: FieldQuantity::WindMps,
+            level: FieldLevel::HeightM(10.0),
+            part: 0,
+            run_time_ms,
+            valid_times_ms: g.step_times_ms.clone(),
+            source: "GFS test".into(),
+        },
+        area: set.grids[0].area,
+        columns: g.columns,
+        rows: g.rows,
+    };
+    (info, set)
+}
+
+fn k_ll(p: WitLatLon) -> KLatLon {
+    KLatLon {
+        lat_deg: p.lat_deg,
+        lon_deg: p.lon_deg,
+    }
+}
+
+fn w_ll(p: KLatLon) -> WitLatLon {
+    WitLatLon {
+        lat_deg: p.lat_deg,
+        lon_deg: p.lon_deg,
+    }
+}
+
+fn herr(e: KHostError) -> HostError {
+    match e {
+        KHostError::NotAllowed => HostError::NotAllowed,
+        KHostError::InvalidInput(t) => HostError::InvalidInput(t),
+        KHostError::RateLimited => HostError::RateLimited,
+        KHostError::TooLarge => HostError::TooLarge,
+        KHostError::Busy => HostError::Busy,
+        KHostError::Unavailable(t) => HostError::Unavailable(t),
+        KHostError::Failed(t) => HostError::Failed(t),
+    }
+}
+
+pub struct FakeHost {
+    pub fields: Vec<FieldInfo>,
+    pub sets: Vec<(String, GridSet)>,
+    pub files: HashMap<String, Vec<u8>>,
+    /// None: no `chart-query` permission.
+    pub charts: Option<ChartSet>,
+    /// Every chart call answers busy.
+    pub always_busy: bool,
+    /// The safety depth is answered, every other chart call is busy.
+    pub busy_after_depth: bool,
+    pub said: RefCell<Vec<(Option<f32>, String)>>,
+    pub cancel: Cell<bool>,
+    pub elapsed_s: Cell<f64>,
+    pub chart_calls: Cell<u32>,
+    pub reads: Cell<u32>,
+}
+
+impl FakeHost {
+    pub fn new() -> FakeHost {
+        FakeHost {
+            fields: Vec::new(),
+            sets: Vec::new(),
+            files: HashMap::new(),
+            charts: Some(ChartSet::empty()),
+            always_busy: false,
+            busy_after_depth: false,
+            said: RefCell::new(Vec::new()),
+            cancel: Cell::new(false),
+            elapsed_s: Cell::new(0.0),
+            chart_calls: Cell::new(0),
+            reads: Cell::new(0),
+        }
+    }
+
+    /// The uniform-w scenario's polar and wind.
+    pub fn uniform_w() -> FakeHost {
+        let mut h = FakeHost::new();
+        h.files.insert(
+            "cruiser-35ft.pol".into(),
+            read("testdata/polars/cruiser-35ft.pol"),
+        );
+        let g = Grid::parse(&read("testdata/wgrid/uniform-w.wgrid")).unwrap();
+        let (info, set) = wind_field("w1", &g, T0 - 6 * 3_600_000);
+        h.fields.push(info);
+        h.sets.push(("w1".into(), set));
+        h
+    }
+
+    pub fn texts(&self) -> Vec<String> {
+        self.said.borrow().iter().map(|(_, t)| t.clone()).collect()
+    }
+
+    fn charts(&self) -> Result<&ChartSet, HostError> {
+        self.chart_calls.set(self.chart_calls.get() + 1);
+        if self.always_busy {
+            return Err(HostError::Busy);
+        }
+        self.charts.as_ref().ok_or(HostError::NotAllowed)
+    }
+}
+
+impl JobIo for FakeHost {
+    fn cancelled(&self) -> bool {
+        self.cancel.get()
+    }
+    fn report(&self, fraction: Option<f32>, text: &str) {
+        self.said.borrow_mut().push((fraction, text.to_string()));
+    }
+    fn elapsed_s(&self) -> f64 {
+        self.elapsed_s.get()
+    }
+    fn sleep_ms(&self, ms: u64) {
+        self.elapsed_s
+            .set(self.elapsed_s.get() + ms as f64 / 1000.0);
+    }
+}
+
+impl ChartCalls for FakeHost {
+    fn check_segments(
+        &self,
+        segments: &[wit::Segment],
+        options: &wit::CheckOptions,
+    ) -> Result<Vec<wit::SegmentResult>, HostError> {
+        if self.busy_after_depth {
+            return Err(HostError::Busy);
+        }
+        let cs = self.charts()?;
+        let segs: Vec<kq::Segment> = segments
+            .iter()
+            .map(|s| kq::Segment {
+                from: k_ll(s.from),
+                to: k_ll(s.to),
+            })
+            .collect();
+        let o = kq::CheckOptions {
+            min_depth_m: options.min_depth_m,
+            clearance_m: options.clearance_m,
+        };
+        let r = cs.check_segments(&segs, o).map_err(herr)?;
+        Ok(r.into_iter()
+            .map(|r| wit::SegmentResult {
+                class: match r.class {
+                    kq::SegmentClass::Land => wit::SegmentClass::Land,
+                    kq::SegmentClass::Shallow => wit::SegmentClass::Shallow,
+                    kq::SegmentClass::Unknown => wit::SegmentClass::Unknown,
+                    kq::SegmentClass::Clear => wit::SegmentClass::Clear,
+                },
+                first_fail: r.first_fail.map(w_ll),
+                base_map_only: r.base_map_only,
+            })
+            .collect())
+    }
+
+    fn safety_mask(
+        &self,
+        area: wit::MaskArea,
+        cell_deg: f64,
+        options: &wit::CheckOptions,
+    ) -> Result<wit::SafetyGrid, HostError> {
+        if self.busy_after_depth {
+            return Err(HostError::Busy);
+        }
+        let cs = self.charts()?;
+        let a = kq::MaskArea {
+            south_deg: area.south_deg,
+            west_deg: area.west_deg,
+            north_deg: area.north_deg,
+            east_deg: area.east_deg,
+        };
+        let o = kq::CheckOptions {
+            min_depth_m: options.min_depth_m,
+            clearance_m: options.clearance_m,
+        };
+        let g = cs.safety_mask(a, cell_deg, o).map_err(herr)?;
+        Ok(wit::SafetyGrid {
+            area: wit::MaskArea {
+                south_deg: g.area.south_deg,
+                west_deg: g.area.west_deg,
+                north_deg: g.area.north_deg,
+                east_deg: g.area.east_deg,
+            },
+            cell_deg: g.cell_deg,
+            columns: g.columns,
+            rows: g.rows,
+            cells: g.cells,
+        })
+    }
+
+    fn safety_depth_m(&self) -> Result<f64, HostError> {
+        if self.busy_after_depth {
+            return Ok(10.0);
+        }
+        Ok(self.charts()?.safety_depth_m())
+    }
+}
+
+/// `read-grid` as the interface says: the source points inside `area` plus
+/// one more beyond each edge, the steps from the one at or before `from` to
+/// the one at or after `to`.
+fn cut(set: &GridSet, area: Bbox, from_ms: i64, to_ms: i64) -> GridSet {
+    let g0 = &set.grids[0];
+    let (cols, rows) = (g0.columns as usize, g0.rows as usize);
+    let dlon = (g0.area.east_deg - g0.area.west_deg) / (cols - 1) as f64;
+    let dlat = (g0.area.north_deg - g0.area.south_deg) / (rows - 1) as f64;
+    let lon = |c: usize| g0.area.west_deg + c as f64 * dlon;
+    let lat = |r: usize| g0.area.north_deg - r as f64 * dlat;
+    let inside_c: Vec<usize> = (0..cols)
+        .filter(|&c| (area.west_deg..=area.east_deg).contains(&lon(c)))
+        .collect();
+    let inside_r: Vec<usize> = (0..rows)
+        .filter(|&r| (area.south_deg..=area.north_deg).contains(&lat(r)))
+        .collect();
+    let c0 = inside_c.first().copied().unwrap_or(0).saturating_sub(1);
+    let c1 = (inside_c.last().copied().unwrap_or(cols - 1) + 1).min(cols - 1);
+    let r0 = inside_r.first().copied().unwrap_or(0).saturating_sub(1);
+    let r1 = (inside_r.last().copied().unwrap_or(rows - 1) + 1).min(rows - 1);
+    let (ncols, nrows) = (c1 - c0 + 1, r1 - r0 + 1);
+    let t = &set.valid_times_ms;
+    let i0 = t.iter().rposition(|&x| x <= from_ms).unwrap_or(0);
+    let i1 = t.iter().position(|&x| x >= to_ms).unwrap_or(t.len() - 1);
+    let per = g0.values.len() / (cols * rows);
+    let grids = (i0..=i1)
+        .map(|i| {
+            let g = &set.grids[i];
+            let mut values = Vec::new();
+            for comp in 0..per {
+                for r in r0..=r1 {
+                    for c in c0..=c1 {
+                        values.push(g.values[comp * cols * rows + r * cols + c]);
+                    }
+                }
+            }
+            WitGrid {
+                area: Bbox {
+                    south_deg: lat(r1),
+                    west_deg: lon(c0),
+                    north_deg: lat(r0),
+                    east_deg: lon(c1),
+                },
+                columns: ncols as u32,
+                rows: nrows as u32,
+                values,
+            }
+        })
+        .collect();
+    GridSet {
+        run_time_ms: set.run_time_ms,
+        valid_times_ms: t[i0..=i1].to_vec(),
+        grids,
+    }
+}
+
+impl FieldSource for FakeHost {
+    fn list_fields(&self) -> Result<Vec<FieldInfo>, HostError> {
+        Ok(self.fields.clone())
+    }
+    fn read_grid(
+        &self,
+        field_id: &str,
+        area: Bbox,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<GridSet, HostError> {
+        self.reads.set(self.reads.get() + 1);
+        let (_, set) = self
+            .sets
+            .iter()
+            .find(|(i, _)| i == field_id)
+            .ok_or(HostError::InvalidInput("no such field".into()))?;
+        Ok(cut(set, area, from_ms, to_ms))
+    }
+}
+
+impl Host for FakeHost {
+    fn read_file(&self, name: &str) -> Result<Vec<u8>, String> {
+        self.files
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("{name}: not found"))
+    }
+}

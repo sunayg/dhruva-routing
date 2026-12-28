@@ -25,4 +25,5 @@ opt-level = 2
 # so CI stays red until the branch is merged and the rev is pinned.
 [patch."https://github.com/sunayg/dhruva-nav"]
 dhruva-plugin-sdk = { path = "/home/sunay/code/worktrees/dhruva-nav/routing-part-b/crates/dhruva-plugin-sdk" }
+dhruva-plugin-host = { path = "/home/sunay/code/worktrees/dhruva-nav/routing-part-b/crates/dhruva-plugin-host" }
 dhruva-plugin-testkit = { path = "/home/sunay/code/worktrees/dhruva-nav/routing-part-b/crates/dhruva-plugin-testkit" }
