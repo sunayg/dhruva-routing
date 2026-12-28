@@ -403,6 +403,9 @@ pub struct FieldWeather {
     pub used: Vec<String>,
     /// Things to tell the person ("No wave forecast: …").
     pub notes: Vec<String>,
+    /// Currents were asked for, but no current run covers the departure.
+    /// The job turns this into a warning.
+    pub no_currents: bool,
     /// Bytes of the copies held.
     pub bytes: u64,
     /// The first step the run can start from: the latest first step of the
@@ -557,6 +560,7 @@ impl FieldWeather {
         let wind = pick_wind(&choices, pinned)?.clone();
         let (area, clipped) = read_area(start, end)?;
         let mut notes = Vec::new();
+        let mut no_currents = false;
         if clipped {
             notes.push(text::AREA_CUT.to_string());
         }
@@ -570,14 +574,22 @@ impl FieldWeather {
             to_ms: to_of(&wind),
         }];
         if want.currents {
-            match same_dataset_first(&fields, FieldQuantity::CurrentMps, start, &wind, None) {
+            // by area and by time, as the waves: a run that does not cover
+            // the departure is no current
+            match same_dataset_first(
+                &fields,
+                FieldQuantity::CurrentMps,
+                start,
+                &wind,
+                Some(departure_ms),
+            ) {
                 Some(c) => plans.push(Plan {
                     to_ms: to_of(&c),
                     field_id: c.field_id,
                     quantity: Quantity::Current,
                     comps: 2,
                 }),
-                None => notes.push(text::NO_CURRENT.to_string()),
+                None => no_currents = true,
             }
         }
         if want.waves {
@@ -682,6 +694,7 @@ impl FieldWeather {
             choices,
             used,
             notes,
+            no_currents,
             bytes,
             starts_ms,
         })

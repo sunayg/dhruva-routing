@@ -579,6 +579,12 @@ pub fn run_compute<H: Host>(host: &H, spec_json: &str) -> Result<Done, String> {
     for w in &out.warnings {
         push_unique(&mut warnings, describe_trip_warning(w));
     }
+    if weather.no_currents {
+        push_unique(
+            &mut warnings,
+            out_warning("no-currents", text::NO_CURRENT.into()),
+        );
+    }
     let mut route = route_points(&out.legs);
 
     // The last check of the route went straight to the charts, not through

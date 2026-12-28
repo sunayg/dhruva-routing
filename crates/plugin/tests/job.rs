@@ -487,3 +487,18 @@ fn a_forecast_too_big_for_the_budget_is_too_big_before_anything_is_read() {
     assert_eq!(h.reads.get(), 0, "not one grid was copied");
     assert_eq!(h.chart_calls.get(), 0);
 }
+
+#[test]
+fn asking_for_currents_with_none_covering_the_departure_warns_no_currents() {
+    let h = FakeHost::uniform_w();
+    let s = run(&h, &uniform_w_spec(r#","currents":true"#)).unwrap();
+    let w = s
+        .warnings
+        .iter()
+        .find(|w| w.code == "no-currents")
+        .unwrap_or_else(|| panic!("{:?}", s.warnings));
+    assert_eq!(w.text, "No currents");
+    // not asked for: no warning
+    let s = run(&h, &uniform_w_spec("")).unwrap();
+    assert!(codes(&s).iter().all(|c| *c != "no-currents"));
+}

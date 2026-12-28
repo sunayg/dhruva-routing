@@ -457,6 +457,70 @@ fn currents_are_read_only_when_asked_for_and_from_the_same_dataset_first() {
 }
 
 #[test]
+fn a_current_that_does_not_cover_the_departure_is_no_current() {
+    let mut src = wind_source();
+    let cur = Grid::new(
+        Quantity::Current,
+        [50.0, -5.0, 51.0, -3.0],
+        3,
+        2,
+        vec![T0 + 24 * H, T0 + 27 * H],
+        vec![0.1; 24],
+    )
+    .unwrap();
+    let area = bbox(50.0, -5.0, 51.0, -3.0);
+    // newer, but it starts a day after the departure
+    src.fields.push(info(
+        "c-late",
+        "org.dhruva.weather",
+        "gfs-00",
+        FieldQuantity::CurrentMps,
+        FieldLevel::Surface,
+        T0,
+        &[T0 + 24 * H, T0 + 27 * H],
+        area,
+    ));
+    src.sets
+        .push(("c-late".into(), grid_set_from_wgrid(&cur, T0)));
+    let want = Want {
+        currents: true,
+        waves: false,
+    };
+    let load = |src: &FakeSource| {
+        FieldWeather::load(src, ll(50.2, -4.5), ll(50.6, -3.5), T0, want, None).unwrap()
+    };
+    let w = load(&src);
+    assert!(w.current(ll(50.5, -4.0), T0).is_none());
+    assert_eq!(w.used, ["w1"], "a current that was not used is not listed");
+    assert!(w.no_currents, "the job turns this into a warning");
+    // an older run that does cover the departure is used instead
+    let cover = Grid::new(
+        Quantity::Current,
+        [50.0, -5.0, 51.0, -3.0],
+        3,
+        2,
+        vec![T0, T0 + 3 * H],
+        vec![0.1; 24],
+    )
+    .unwrap();
+    src.fields.push(info(
+        "c-now",
+        "org.dhruva.weather",
+        "rtofs",
+        FieldQuantity::CurrentMps,
+        FieldLevel::Surface,
+        T0 - 24 * H,
+        &[T0, T0 + 3 * H],
+        area,
+    ));
+    src.sets
+        .push(("c-now".into(), grid_set_from_wgrid(&cover, T0)));
+    let w = load(&src);
+    assert_eq!(w.used, ["w1", "c-now"]);
+    assert!(!w.no_currents);
+}
+
+#[test]
 fn no_waves_in_the_forecast_is_a_note_not_an_error() {
     let src = wind_source();
     let w = FieldWeather::load(
