@@ -9,6 +9,7 @@ pub mod chart;
 pub mod digest;
 pub mod fields;
 pub mod job;
+pub mod keep;
 pub mod layers;
 pub mod offers;
 #[cfg(any(test, feature = "test-probe"))]

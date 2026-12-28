@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What the plugin keeps in its own folder (design §8.6, §5.1): the boats
+//! (a copy of each polar file the person picked, several kept, one
+//! chosen), the last result, and a mark that a run was going.
+//!
+//! The folder needs no permission. Everything is read through [`Files`], so
+//! it runs natively in tests; the real one is in `plugin.rs`.
+
+use crate::job::Summary;
+use crate::text;
+use polar::Polar;
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+/// The folder, as far as the plugin needs it.
+pub trait Files {
+    fn read(&self, name: &str) -> Result<Vec<u8>, String>;
+    fn write(&self, name: &str, data: &[u8]) -> Result<(), String>;
+    fn remove(&self, name: &str) -> Result<(), String>;
+    fn exists(&self, name: &str) -> bool {
+        self.read(name).is_ok()
+    }
+}
+
+/// An in-memory folder, for tests.
+#[derive(Default)]
+pub struct MemFiles(RefCell<BTreeMap<String, Vec<u8>>>);
+
+impl MemFiles {
+    pub fn new() -> MemFiles {
+        MemFiles::default()
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.0.borrow().keys().cloned().collect()
+    }
+}
+
+impl Files for MemFiles {
+    fn read(&self, name: &str) -> Result<Vec<u8>, String> {
+        self.0
+            .borrow()
+            .get(name)
+            .cloned()
+            .ok_or_else(|| "no file".to_string())
+    }
+    fn write(&self, name: &str, data: &[u8]) -> Result<(), String> {
+        self.0.borrow_mut().insert(name.to_string(), data.to_vec());
+        Ok(())
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        self.0.borrow_mut().remove(name);
+        Ok(())
+    }
+}
+
+const BOATS_FILE: &str = "boats.json";
+const LAST_FILE: &str = "last.json";
+const RUN_FILE: &str = "running";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+struct Entry {
+    /// What the person sees: the name of the file they picked.
+    name: String,
+    /// The copy in the folder.
+    file: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct BoatsOnDisk {
+    boats: Vec<Entry>,
+    chosen: usize,
+}
+
+/// The boats kept, with one chosen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Boats {
+    boats: Vec<Entry>,
+    chosen: usize,
+}
+
+/// A name that is safe as a file in the folder.
+fn safe_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let s: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let s = s.trim_start_matches('.');
+    let s: String = s.chars().take(60).collect();
+    if s.is_empty() { "boat".to_string() } else { s }
+}
+
+impl Boats {
+    /// What was kept. A missing or damaged list is an empty one; a boat
+    /// whose file has gone is left out.
+    pub fn load(files: &dyn Files) -> Boats {
+        let disk: BoatsOnDisk = files
+            .read(BOATS_FILE)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let chosen_file = disk.boats.get(disk.chosen).map(|e| e.file.clone());
+        let boats: Vec<Entry> = disk
+            .boats
+            .into_iter()
+            .filter(|e| files.exists(&e.file))
+            .collect();
+        let chosen = chosen_file
+            .and_then(|f| boats.iter().position(|e| e.file == f))
+            .unwrap_or(0);
+        Boats { boats, chosen }
+    }
+
+    fn save(&self, files: &dyn Files) -> Result<(), String> {
+        let disk = BoatsOnDisk {
+            boats: self.boats.clone(),
+            chosen: self.chosen,
+        };
+        let bytes = serde_json::to_vec(&disk).map_err(|e| e.to_string())?;
+        files.write(BOATS_FILE, &bytes)
+    }
+
+    pub fn len(&self) -> usize {
+        self.boats.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.boats.is_empty()
+    }
+
+    pub fn names(&self) -> Vec<&str> {
+        self.boats.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    pub fn chosen_index(&self) -> Option<usize> {
+        (!self.boats.is_empty()).then(|| self.chosen.min(self.boats.len() - 1))
+    }
+
+    pub fn chosen_name(&self) -> Option<&str> {
+        self.chosen_index().map(|i| self.boats[i].name.as_str())
+    }
+
+    /// The copy of the chosen boat's polar in the folder.
+    pub fn chosen_file(&self) -> Option<&str> {
+        self.chosen_index().map(|i| self.boats[i].file.as_str())
+    }
+
+    /// Keeps a copy of a picked polar and chooses it. The same name again
+    /// replaces the boat. A file that is not a polar is refused and nothing
+    /// is written. Returns the boat's place in the list.
+    pub fn add(&mut self, files: &dyn Files, name: &str, bytes: &[u8]) -> Result<usize, String> {
+        Polar::open_bytes(name, bytes).map_err(|_| text::POLAR_BAD.to_string())?;
+        let at = match self.boats.iter().position(|e| e.name == name) {
+            Some(i) => i,
+            None => {
+                let base = safe_name(name);
+                let mut file = format!("polars/{base}");
+                let mut n = 2;
+                while self.boats.iter().any(|e| e.file == file) {
+                    file = format!("polars/{n}-{base}");
+                    n += 1;
+                }
+                self.boats.push(Entry {
+                    name: name.to_string(),
+                    file,
+                });
+                self.boats.len() - 1
+            }
+        };
+        let file = self.boats[at].file.clone();
+        let before = self.clone();
+        let result = files.write(&file, bytes).and_then(|()| {
+            self.chosen = at;
+            self.save(files)
+        });
+        if result.is_err() {
+            *self = before;
+            return Err(text::POLAR_NOT_KEPT.to_string());
+        }
+        Ok(at)
+    }
+
+    /// Chooses a boat; a place past the end changes nothing.
+    pub fn choose(&mut self, files: &dyn Files, i: usize) {
+        if i < self.boats.len() && i != self.chosen {
+            self.chosen = i;
+            let _ = self.save(files);
+        }
+    }
+}
+
+/// The last result, with when it was saved.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Last {
+    pub saved_ms: i64,
+    /// It was sent to drafts.
+    #[serde(default)]
+    pub drafted: bool,
+    pub summary: Summary,
+}
+
+impl Last {
+    pub fn load(files: &dyn Files) -> Option<Last> {
+        serde_json::from_slice(&files.read(LAST_FILE).ok()?).ok()
+    }
+
+    pub fn save(&self, files: &dyn Files) -> Result<(), String> {
+        files.write(
+            LAST_FILE,
+            &serde_json::to_vec(self).map_err(|e| e.to_string())?,
+        )
+    }
+}
+
+/// A run has started. If the mark is still there at the next start, the
+/// run was cut short (the app went to the background).
+pub fn mark_running(files: &dyn Files) {
+    let _ = files.write(RUN_FILE, b"1");
+}
+
+pub fn clear_running(files: &dyn Files) {
+    let _ = files.remove(RUN_FILE);
+}
+
+pub fn was_running(files: &dyn Files) -> bool {
+    files.exists(RUN_FILE)
+}
