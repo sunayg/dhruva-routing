@@ -152,7 +152,7 @@
 
 ## Outside text.rs
 
-The manifest (permission prompt), and names made by the `trip` crate. The panel shows no other text; the host draws the widgets.
+The manifest (permission prompt), and names made by the `trip` crate. Not in `text.rs` yet (built where they are used): the forecast row "06Z, 3 h old" (`panel.rs`), the isochrone labels "+6h" (`layers.rs`), "failed: save" and the error detail a failed run puts in the status (`job.rs` errors such as a bad request or an unreadable polar, which can be long). Moving them is a follow-up.
 
 | Words | Name | Text |
 |---|---|---|
