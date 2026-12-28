@@ -1,0 +1,965 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Compute job (design §7.4, §4.1, §6.2), written against small traits
+//! so it runs natively in tests; the real ones are in `plugin.rs`.
+//!
+//! What a run does, in order, each stage said in the progress row:
+//!
+//! 1. "Loading weather…": reads the polar from the plugin's storage and
+//!    copies the wind (and current, waves) from the field store, once.
+//! 2. "Checking charts…": asks `chart-query` for the safety depth, then the
+//!    engine asks for a mask and for legs as it goes.
+//! 3. Runs the trip (`trip::plan`, one leg when there are no via points),
+//!    saying "<time> · <n> nm to go" after each step, and asking whether to
+//!    stop at every step.
+//!
+//! Chart calls are made here, in the job, and nowhere else.
+
+use crate::chart::{ChartCalls, ChartHazards, Policy};
+use crate::digest::{self, Digest};
+use crate::fields::{Choice, FieldSource, FieldWeather, Limits, Want, WeatherProblem};
+use crate::progress::{CHECKING_CHARTS, LOADING_WEATHER, Reporter, clock_text};
+use crate::text;
+use dhruva_plugin_sdk::prelude::timed_layers::TimedFeature;
+use isochrone::config::{BoatModel, Config, Step};
+use isochrone::geo::{LatLon, gc_distance_nm};
+use isochrone::hazards::Hazards;
+use isochrone::hazards::SegmentClass;
+use isochrone::result::{BlockReason, Finish, FuelField, RoutePoint, Warning};
+use polar::{Boat, Polar};
+use serde::{Deserialize, Serialize};
+use trip::{Leave, PointKind, Settings, Side, Trip, TripStatus, TripWarning, Waypoint};
+
+/// What a running job can do: say how it is going, ask whether to stop,
+/// tell the time, wait.
+pub trait JobIo {
+    /// Has the person (or the engine) cancelled the job? Asked at every
+    /// step, so it must be cheap.
+    fn cancelled(&self) -> bool;
+    /// `jobs.progress`: a fraction (or none, for a stage line) and a line
+    /// of text. A refusal is ignored.
+    fn report(&self, fraction: Option<f32>, text: &str);
+    /// Seconds since the job started (a monotonic clock).
+    fn elapsed_s(&self) -> f64;
+    /// Waits. The real one checks for cancel in slices.
+    fn sleep_ms(&self, ms: u64);
+    /// Replaces the isochrone layer (a timed layer). Called at most once a
+    /// second. The default shows nothing.
+    fn show_isochrones(&self, _features: Vec<TimedFeature>) {}
+}
+
+/// Everything the job needs from the host.
+pub trait Host: ChartCalls + FieldSource + JobIo {
+    /// A whole file of the plugin's storage.
+    fn read_file(&self, name: &str) -> Result<Vec<u8>, String>;
+}
+
+/// What the engine may hold: the run keeps 80% of this. Below the 256 MiB
+/// the plugin has, with room for the copied weather, the mask and the
+/// component itself.
+pub const BUDGET_BYTES: u64 = 160 * 1024 * 1024;
+
+/// What the person is told when the run does not fit the device.
+pub const TOO_BIG_TEXT: &str = text::TOO_BIG;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+pub struct Pos {
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+}
+
+impl Pos {
+    fn ll(self) -> LatLon {
+        LatLon {
+            lat_deg: self.lat_deg,
+            lon_deg: self.lon_deg,
+        }
+    }
+}
+
+/// Which side of a mark the boat passes.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum SideSpec {
+    /// The mark is left to port.
+    Port,
+    Starboard,
+}
+
+fn default_clearance_nm() -> f64 {
+    0.2
+}
+
+/// A place between the start and the end, as the person set it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WaypointSpec {
+    /// Pass through a point.
+    Via {
+        at: Pos,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Arrive, stay, leave.
+    Stop {
+        at: Pos,
+        #[serde(default)]
+        name: Option<String>,
+        stay_h: f64,
+    },
+    /// Leave a mark to port or starboard, at least `clearance_nm` off.
+    Round {
+        at: Pos,
+        side: SideSpec,
+        #[serde(default = "default_clearance_nm")]
+        clearance_nm: f64,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Pass between two points.
+    Between {
+        a: Pos,
+        b: Pos,
+        #[serde(default = "default_clearance_nm")]
+        clearance_nm: f64,
+        #[serde(default)]
+        name: Option<String>,
+    },
+}
+
+impl WaypointSpec {
+    fn name(&self) -> Option<String> {
+        match self {
+            WaypointSpec::Via { name, .. }
+            | WaypointSpec::Stop { name, .. }
+            | WaypointSpec::Round { name, .. }
+            | WaypointSpec::Between { name, .. } => name.clone().filter(|n| !n.is_empty()),
+        }
+    }
+
+    /// Where the leg to it is aimed.
+    fn reference(&self) -> LatLon {
+        match self {
+            WaypointSpec::Via { at, .. }
+            | WaypointSpec::Stop { at, .. }
+            | WaypointSpec::Round { at, .. } => at.ll(),
+            WaypointSpec::Between { a, b, .. } => trip::gate::mid_point(a.ll(), b.ll()),
+        }
+    }
+
+    fn waypoint(&self) -> Waypoint {
+        match self {
+            WaypointSpec::Via { at, .. } => Waypoint::PassThrough(at.ll()),
+            WaypointSpec::Stop { at, stay_h, .. } => Waypoint::Stop {
+                at: at.ll(),
+                leave: Leave::After {
+                    stay_s: (stay_h.max(0.0) * 3600.0).round() as i64,
+                },
+            },
+            WaypointSpec::Round {
+                at,
+                side,
+                clearance_nm,
+                ..
+            } => Waypoint::Round {
+                mark: at.ll(),
+                side: match side {
+                    SideSpec::Port => Side::Port,
+                    SideSpec::Starboard => Side::Starboard,
+                },
+                clearance_nm: *clearance_nm,
+            },
+            WaypointSpec::Between {
+                a, b, clearance_nm, ..
+            } => Waypoint::Between {
+                a: a.ll(),
+                b: b.ll(),
+                clearance_nm: *clearance_nm,
+            },
+        }
+    }
+}
+
+/// The request, as the job's `spec` argument (JSON).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RunSpec {
+    pub start: Pos,
+    pub end: Pos,
+    pub departure_ms: i64,
+    /// A polar file in the plugin's storage.
+    pub polar: String,
+    /// Places to pass through, in order.
+    #[serde(default)]
+    pub via: Vec<Pos>,
+    /// Stops, via marks and gates, in order, after any `via` points.
+    #[serde(default)]
+    pub waypoints: Vec<WaypointSpec>,
+    /// A fixed step; without it the step follows the water.
+    #[serde(default)]
+    pub delta_time_s: Option<f64>,
+    #[serde(default)]
+    pub currents: bool,
+    #[serde(default)]
+    pub waves: bool,
+    /// The id of the wind field the person chose; none: the newest run.
+    #[serde(default)]
+    pub wind_field: Option<String>,
+    #[serde(default)]
+    pub min_depth_m: Option<f64>,
+    #[serde(default)]
+    pub clearance_m: Option<f64>,
+    #[serde(default)]
+    pub avoid_unknown: bool,
+    /// The name of the end, as the person picked it (a mark's name): the
+    /// draft's name says "to <name>" instead of "to End".
+    #[serde(default)]
+    pub end_name: Option<String>,
+}
+
+/// One forecast, for the panel's "Wind: …" line and its choice.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ForecastInfo {
+    pub field_id: String,
+    pub publisher: String,
+    pub dataset: String,
+    pub model: String,
+    pub run_time_ms: i64,
+    pub last_valid_ms: i64,
+}
+
+impl From<&Choice> for ForecastInfo {
+    fn from(c: &Choice) -> ForecastInfo {
+        ForecastInfo {
+            field_id: c.field_id.clone(),
+            publisher: c.publisher.clone(),
+            dataset: c.dataset.clone(),
+            model: c.source.clone(),
+            run_time_ms: c.run_time_ms,
+            last_valid_ms: c.last_valid_ms,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct RoutePt {
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub time_ms: i64,
+    /// The leg into this point was kept although its depth could not be
+    /// checked (drawn dashed).
+    #[serde(default)]
+    pub depth_unchecked: bool,
+    /// The leg that leaves this point: true wind and the boat's speed.
+    /// `None` at the last point.
+    #[serde(default)]
+    pub tws_kn: Option<f64>,
+    #[serde(default)]
+    pub twd_deg: Option<f64>,
+    /// Angle of the wind to the course through the water.
+    #[serde(default)]
+    pub twa_deg: Option<f64>,
+    #[serde(default)]
+    pub sog_kn: Option<f64>,
+}
+
+/// A line to be crossed (a leave-to-port mark's gate, or the line between
+/// two points), for the chart.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct GateOut {
+    pub a_lat_deg: f64,
+    pub a_lon_deg: f64,
+    pub b_lat_deg: f64,
+    pub b_lon_deg: f64,
+}
+
+/// A point of the draft route.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct DraftPt {
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub time_ms: i64,
+    /// `start`, `stop`, `via`, `end` or `turn`.
+    pub kind: String,
+    pub name: Option<String>,
+    /// How long the boat stays, for a stop.
+    #[serde(default)]
+    pub stay_s: Option<i64>,
+}
+
+/// The route as it would be saved: thinned, named, with times.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct DraftOut {
+    pub name: String,
+    pub note: String,
+    pub points: Vec<DraftPt>,
+}
+
+/// One thing to tell the person, as data the panel can show.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct WarningOut {
+    pub code: String,
+    pub text: String,
+    pub leg: Option<u32>,
+    pub lat_deg: Option<f64>,
+    pub lon_deg: Option<f64>,
+}
+
+fn out_warning(code: &str, text: String) -> WarningOut {
+    WarningOut {
+        code: code.to_string(),
+        text,
+        leg: None,
+        lat_deg: None,
+        lon_deg: None,
+    }
+}
+
+/// "50.12°N 4.30°W".
+pub fn pos_text(at: LatLon) -> String {
+    format!(
+        "{:.2}°{} {:.2}°{}",
+        at.lat_deg.abs(),
+        if at.lat_deg < 0.0 { 'S' } else { 'N' },
+        at.lon_deg.abs(),
+        if at.lon_deg < 0.0 { 'W' } else { 'E' },
+    )
+}
+
+/// The words and the data of one warning of the engine.
+pub fn describe_warning(w: &Warning) -> WarningOut {
+    match w {
+        Warning::MergeTruncated { step } => {
+            out_warning("merge-truncated", text::merge_truncated(*step))
+        }
+        Warning::ShortestStepRaised { set_s, used_s } => out_warning(
+            "shortest-step-raised",
+            text::shortest_step_raised(*set_s, *used_s),
+        ),
+        Warning::Thinned {
+            step,
+            before: _,
+            after,
+        } => out_warning("thinned", text::thinned(*step, *after)),
+        Warning::DepthNotChecked { legs } => {
+            out_warning("depth-not-checked", text::depth_not_checked(*legs))
+        }
+        Warning::NonFinitePositions { step, dropped } => out_warning(
+            "non-finite-positions",
+            text::dropped(*dropped as usize, *step),
+        ),
+        Warning::WavesMissing => out_warning("waves-missing", text::NO_WAVES.into()),
+        Warning::FuelBelowReserve {
+            needed_l,
+            usable_l,
+            leg,
+            at,
+            ..
+        } => WarningOut {
+            leg: Some(*leg),
+            lat_deg: Some(at.lat_deg),
+            lon_deg: Some(at.lon_deg),
+            ..out_warning("fuel-below-reserve", text::fuel_short(*needed_l, *usable_l))
+        },
+        Warning::FuelInputInvalid { field } => out_warning(
+            "fuel-input-invalid",
+            text::setting_invalid(match field {
+                FuelField::Burn => "Fuel burn",
+                FuelField::Tank => "Tank",
+                FuelField::Reserve => "Fuel reserve",
+            }),
+        ),
+        Warning::FuelEstimated { leg } => WarningOut {
+            leg: Some(*leg),
+            ..out_warning("fuel-estimated", text::fuel_estimated(*leg))
+        },
+        Warning::PowerLimitOnLeg { leg } => WarningOut {
+            leg: Some(*leg),
+            ..out_warning("power-limit-on-leg", text::limit_broken(*leg))
+        },
+        Warning::ArrivalEstimated => {
+            out_warning("arrival-estimated", text::ARRIVAL_ESTIMATED.into())
+        }
+        Warning::HazardAnswerWrongLength { step } => {
+            out_warning("hazard-answer-wrong-length", text::chart_check_wrong(*step))
+        }
+        Warning::RouteHitsHazard { leg, class, at } => WarningOut {
+            leg: Some(*leg),
+            lat_deg: Some(at.lat_deg),
+            lon_deg: Some(at.lon_deg),
+            ..out_warning(
+                "route-hits-hazard",
+                text::hazard_near(
+                    match class {
+                        SegmentClass::Land => "Land",
+                        SegmentClass::Shallow => "Shallows",
+                        _ => "Depth unchecked",
+                    },
+                    &pos_text(*at),
+                ),
+            )
+        },
+    }
+}
+
+/// The words and the data of one warning of the trip.
+pub fn describe_trip_warning(w: &TripWarning) -> WarningOut {
+    match w {
+        TripWarning::LeftAfterPlanned { name, .. } => {
+            out_warning("left-after-planned", text::left_late(name))
+        }
+        TripWarning::NightArrival { name, time_ms } => out_warning(
+            "night-arrival",
+            text::night_arrival(name, &clock_text(*time_ms)),
+        ),
+        TripWarning::NightDeparture { name, time_ms } => out_warning(
+            "night-departure",
+            text::night_departure(name, &clock_text(*time_ms)),
+        ),
+        TripWarning::FuelBelowReserve {
+            leg,
+            needed_l,
+            usable_l,
+            at,
+            ..
+        } => WarningOut {
+            leg: Some(*leg as u32),
+            lat_deg: Some(at.lat_deg),
+            lon_deg: Some(at.lon_deg),
+            ..out_warning("fuel-below-reserve", text::fuel_short(*needed_l, *usable_l))
+        },
+        TripWarning::NoWaveForecast { leg } => WarningOut {
+            leg: Some(*leg as u32),
+            ..out_warning("no-wave-forecast", text::NO_WAVES.into())
+        },
+        TripWarning::LegsPastForecast {
+            first_leg,
+            last_leg,
+            forecast_ends_ms,
+        } => out_warning(
+            "legs-past-forecast",
+            text::legs_past(*first_leg, *last_leg, &clock_text(*forecast_ends_ms)),
+        ),
+    }
+}
+
+/// What the engine may hold: the run's budget less the weather copies.
+pub fn engine_budget_bytes(weather_bytes: u64) -> u64 {
+    BUDGET_BYTES.saturating_sub(weather_bytes)
+}
+
+/// The longest a passage can take under the settings: the step limit times
+/// the longest step, for each leg. The weather is read no further.
+pub fn longest_passage_ms(step: &Step, max_steps: u32, legs: usize) -> i64 {
+    const CAP_MS: f64 = 1e15;
+    let step_s = match step {
+        Step::Fixed(s) => *s,
+        Step::FollowWater { max_s, .. } => *max_s,
+    };
+    let ms = f64::from(max_steps) * step_s * 1000.0 * legs.max(1) as f64;
+    if ms.is_nan() {
+        CAP_MS as i64
+    } else {
+        ms.clamp(1.0, CAP_MS) as i64
+    }
+}
+
+/// What the job answers (JSON text).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Summary {
+    /// `reached`, `forecast-ended`, `blocked`, `step-limit`, `gate-failed`,
+    /// `cancelled`, `too-big`, `charts-failed`, `before-forecast` or
+    /// `route-unsafe` (the last check found land or shallow water).
+    pub status: String,
+    /// A line for the person.
+    pub message: String,
+    pub arrival_ms: Option<i64>,
+    pub route: Vec<RoutePt>,
+    /// The leave time and the distances the panel shows.
+    #[serde(default)]
+    pub departure_ms: i64,
+    /// Along the route as far as it goes, nm.
+    #[serde(default)]
+    pub distance_nm: f64,
+    /// From the start to the end by way of the marks, nm.
+    #[serde(default)]
+    pub total_nm: f64,
+    /// How far short of the end a route stops when the forecast ends, nm.
+    #[serde(default)]
+    pub short_nm: Option<f64>,
+    #[serde(default)]
+    pub gates: Vec<GateOut>,
+    #[serde(default)]
+    pub draft: DraftOut,
+    pub isochrones: u32,
+    pub candidates: u64,
+    pub points_merged: u64,
+    /// Legs kept although their depth could not be checked.
+    pub unchecked_legs: u32,
+    /// The chart's safety depth the run used, metres.
+    pub safety_depth_m: f64,
+    /// Fingerprint of everything the run made (for tests and bug reports).
+    pub digest: String,
+    pub wind: ForecastInfo,
+    /// Every wind forecast that covered the start, newest first.
+    pub forecasts: Vec<ForecastInfo>,
+    pub notes: Vec<String>,
+    /// Everything the engine and the trip said, as data.
+    pub warnings: Vec<WarningOut>,
+}
+
+impl Summary {
+    /// A run with a route is a result; one without leaves the last state
+    /// and panel as they were.
+    pub fn is_result(&self) -> bool {
+        !self.route.is_empty()
+    }
+
+    /// A result the panel offers (and keeps as the last): one that
+    /// reached the end, or the forecast's end. Any other run with a route
+    /// (a step limit) is shown as a problem.
+    pub fn is_offered(&self) -> bool {
+        self.is_result() && matches!(self.status.as_str(), "reached" | "forecast-ended")
+    }
+}
+
+/// A finished job.
+#[derive(Clone, Debug)]
+pub struct Done {
+    pub summary: Summary,
+    /// The summary as JSON: the job's answer.
+    pub text: String,
+    /// The fields the run read (its result goes stale if one changes).
+    pub used: Vec<String>,
+}
+
+fn boat_from(host: &dyn Host, name: &str) -> Result<BoatModel, String> {
+    let bytes = host
+        .read_file(name)
+        .map_err(|e| text::polar_unreadable(name, &e))?;
+    let polar = Polar::open_bytes(name, &bytes).map_err(|_| text::polar_unusable(name))?;
+    Ok(BoatModel::Sail(Boat {
+        polars: vec![polar],
+    }))
+}
+
+/// The settings of a run: Dhruva's own new-route defaults, then what the
+/// request says.
+pub fn config_for(spec: &RunSpec, boat: BoatModel) -> Config {
+    let mut cfg = Config::new_route_defaults(boat);
+    if let Some(s) = spec.delta_time_s {
+        cfg.step = Step::Fixed(s);
+    }
+    cfg.currents = spec.currents;
+    if let Some(d) = spec.min_depth_m {
+        cfg.hazard.min_depth_m = d;
+    }
+    if let Some(c) = spec.clearance_m {
+        cfg.hazard.clearance_m = c;
+    }
+    cfg.hazard.avoid_unknown = spec.avoid_unknown;
+    cfg
+}
+
+fn route_points(legs: &[trip::LegResult]) -> Vec<RoutePt> {
+    let mut out: Vec<RoutePt> = Vec::new();
+    for p in legs.iter().flat_map(|l| l.route.iter()) {
+        let pt = RoutePt {
+            lat_deg: p.at.lat_deg,
+            lon_deg: p.at.lon_deg,
+            time_ms: p.time_ms,
+            depth_unchecked: p.depth_unchecked,
+            tws_kn: p.leg.map(|l| l.tws_kn),
+            twd_deg: p.leg.map(|l| l.twd_deg),
+            twa_deg: p.leg.map(|l| l.twa_deg),
+            sog_kn: p.leg.map(|l| l.sog_kn),
+        };
+        // where two legs join, the next leg's first point is the same
+        // place and time as the last of the one before: keep the one
+        // that has a leg leaving it
+        match out.last_mut() {
+            Some(last)
+                if (last.lat_deg, last.lon_deg, last.time_ms)
+                    == (pt.lat_deg, pt.lon_deg, pt.time_ms) =>
+            {
+                last.tws_kn = pt.tws_kn;
+                last.twd_deg = pt.twd_deg;
+                last.twa_deg = pt.twa_deg;
+                last.sog_kn = pt.sog_kn;
+            }
+            _ => out.push(pt),
+        }
+    }
+    out
+}
+
+fn kind_text(k: trip::DraftKind) -> &'static str {
+    match k {
+        trip::DraftKind::Turn => "turn",
+        trip::DraftKind::Start => "start",
+        trip::DraftKind::Stop => "stop",
+        trip::DraftKind::Via => "via",
+        trip::DraftKind::End => "end",
+    }
+}
+
+fn draft_of(out: &trip::TripOutcome) -> DraftOut {
+    let stay_of = |at: LatLon| {
+        out.points
+            .iter()
+            .find(|p| p.kind == PointKind::Stop && p.at == at)
+            .map(|p| (p.departure_ms - p.arrival_ms) / 1000)
+    };
+    DraftOut {
+        name: out.draft.name.clone(),
+        note: out.draft.note.clone(),
+        points: out
+            .draft
+            .points
+            .iter()
+            .map(|p| DraftPt {
+                lat_deg: p.at.lat_deg,
+                lon_deg: p.at.lon_deg,
+                time_ms: p.time_ms,
+                kind: kind_text(p.kind).to_string(),
+                name: p.name.clone(),
+                stay_s: (p.kind == trip::DraftKind::Stop)
+                    .then(|| stay_of(p.at))
+                    .flatten(),
+            })
+            .collect(),
+    }
+}
+
+fn status_of(
+    status: &TripStatus,
+    legs: &[trip::LegResult],
+    forecast_starts_ms: i64,
+) -> (&'static str, String) {
+    let last = legs.last();
+    match status {
+        TripStatus::Complete => {
+            let at = last.and_then(|l| l.arrival_ms);
+            (
+                "reached",
+                match at {
+                    Some(t) => text::arrive(&clock_text(t)),
+                    None => text::ROUTE_FOUND.to_string(),
+                },
+            )
+        }
+        TripStatus::ForecastEnded {
+            forecast_ends_ms, ..
+        } => {
+            let ends = clock_text(*forecast_ends_ms);
+            (
+                "forecast-ended",
+                match last.map(|l| &l.finish) {
+                    Some(Finish::ForecastEnded { short_by_nm, .. }) => {
+                        text::forecast_ends_short(&ends, short_by_nm.round() as i64)
+                    }
+                    _ => text::forecast_ends(&ends),
+                },
+            )
+        }
+        TripStatus::Cancelled { .. } => ("cancelled", text::CANCELLED.to_string()),
+        TripStatus::TooBig { .. } => ("too-big", TOO_BIG_TEXT.to_string()),
+        TripStatus::Blocked { finish, .. } => match finish {
+            Finish::StepLimit { max_steps } => ("step-limit", text::step_limit(*max_steps)),
+            Finish::Blocked {
+                reason: BlockReason::DepartureBeforeForecast,
+                ..
+            } => (
+                "before-forecast",
+                text::forecast_starts(&clock_text(forecast_starts_ms)),
+            ),
+            _ => ("blocked", text::NO_WAY.to_string()),
+        },
+        TripStatus::GateFailed { .. } => ("gate-failed", text::GATE_FAILED.to_string()),
+        // Invalid and Unsupported are errors of the request, handled before.
+        TripStatus::Invalid(t) | TripStatus::Unsupported(t) => ("invalid", t.clone()),
+    }
+}
+
+/// A summary with no route.
+#[allow(clippy::too_many_arguments)]
+fn no_route(
+    status: &str,
+    message: String,
+    wind: &Choice,
+    choices: &[Choice],
+    notes: Vec<String>,
+    warnings: Vec<WarningOut>,
+    safety_depth_m: f64,
+) -> Summary {
+    Summary {
+        status: status.to_string(),
+        message,
+        arrival_ms: None,
+        route: Vec::new(),
+        departure_ms: 0,
+        distance_nm: 0.0,
+        total_nm: 0.0,
+        short_nm: None,
+        gates: Vec::new(),
+        draft: DraftOut::default(),
+        isochrones: 0,
+        candidates: 0,
+        points_merged: 0,
+        unchecked_legs: 0,
+        safety_depth_m,
+        digest: Digest::new().hex(),
+        wind: wind.into(),
+        forecasts: choices.iter().map(ForecastInfo::from).collect(),
+        notes,
+        warnings,
+    }
+}
+
+fn done_of(summary: Summary, used: Vec<String>) -> Result<Done, String> {
+    let text = serde_json::to_string(&summary).map_err(|e| e.to_string())?;
+    Ok(Done {
+        summary,
+        text,
+        used,
+    })
+}
+
+fn push_unique(v: &mut Vec<WarningOut>, w: WarningOut) {
+    if !v.contains(&w) {
+        v.push(w);
+    }
+}
+
+/// Runs one Compute job. `Err` is a plain sentence for the person: a bad
+/// request, no wind, no charts, a polar that cannot be read.
+pub fn run_compute<H: Host>(host: &H, spec_json: &str) -> Result<Done, String> {
+    let spec: RunSpec =
+        serde_json::from_str(spec_json).map_err(|e| text::bad_request(&e.to_string()))?;
+    let (start, end) = (spec.start.ll(), spec.end.ll());
+    let via: Vec<LatLon> = spec.via.iter().map(|p| p.ll()).collect();
+    let aims: Vec<LatLon> = via
+        .iter()
+        .copied()
+        .chain(spec.waypoints.iter().map(|w| w.reference()))
+        .collect();
+
+    // The distance the progress fraction and the time left are measured by.
+    let mut leg_nm = Vec::new();
+    let mut at = start;
+    for p in aims.iter().copied().chain(std::iter::once(end)) {
+        leg_nm.push(gc_distance_nm(at, p));
+        at = p;
+    }
+    let mut reporter = Reporter::with_legs(host, &leg_nm);
+
+    // 1. weather: read no further than the longest passage the settings
+    // allow, and never past the budget
+    reporter.stage(LOADING_WEATHER);
+    let boat = boat_from(host, &spec.polar)?;
+    let cfg = config_for(&spec, boat);
+    let mut settings = Settings::new(cfg);
+    let passage_ms = longest_passage_ms(&settings.config.step, settings.max_steps, leg_nm.len());
+    let weather = match FieldWeather::load_within(
+        host,
+        start,
+        end,
+        spec.departure_ms,
+        Want {
+            currents: spec.currents,
+            waves: spec.waves,
+        },
+        spec.wind_field.as_deref(),
+        Limits {
+            until_ms: spec.departure_ms.saturating_add(passage_ms),
+            budget_bytes: BUDGET_BYTES,
+        },
+    ) {
+        Ok(w) => w,
+        Err(WeatherProblem::TooBig { wind, choices, .. }) => {
+            let (status, message) = ("too-big", TOO_BIG_TEXT.to_string());
+            let s = no_route(
+                status,
+                message,
+                &wind,
+                &choices,
+                Vec::new(),
+                Vec::new(),
+                0.0,
+            );
+            return done_of(s, Vec::new());
+        }
+        Err(p) => return Err(p.to_string()),
+    };
+
+    // 2. charts
+    reporter.stage(CHECKING_CHARTS);
+    let hazards = match ChartHazards::open(host, host, Policy::default()) {
+        Ok(h) => h,
+        Err(e) if e.is_cancelled() => {
+            let s = no_route(
+                "cancelled",
+                text::CANCELLED.to_string(),
+                &weather.wind,
+                &weather.choices,
+                weather.notes.clone(),
+                Vec::new(),
+                0.0,
+            );
+            return done_of(s, weather.used.clone());
+        }
+        Err(e) => return Err(e.0),
+    };
+
+    // 3. the run, with the weather counted against the budget
+    let waypoints = via
+        .iter()
+        .map(|p| Waypoint::PassThrough(*p))
+        .chain(spec.waypoints.iter().map(|w| w.waypoint()))
+        .collect();
+    let mut trip = Trip::new(start, spec.departure_ms, waypoints, end);
+    trip.end_name = spec.end_name.clone().filter(|n| !n.trim().is_empty());
+    trip.names = via
+        .iter()
+        .map(|_| None)
+        .chain(spec.waypoints.iter().map(|w| w.name()))
+        .collect();
+    settings.budget_bytes = engine_budget_bytes(weather.bytes);
+    let out = trip::plan(&trip, &settings, &weather, &hazards, &mut reporter);
+    // the fronts made last, even if the run was cancelled
+    reporter.finish();
+
+    if let TripStatus::Invalid(t) | TripStatus::Unsupported(t) = &out.status {
+        return Err(text::cannot_run(t));
+    }
+    let (mut status, mut message) = status_of(&out.status, &out.legs, weather.starts_ms);
+
+    // everything the engine and the trip said, as data
+    let mut warnings: Vec<WarningOut> = Vec::new();
+    for w in out.legs.iter().flat_map(|l| l.warnings.iter()) {
+        push_unique(&mut warnings, describe_warning(w));
+    }
+    for w in &out.warnings {
+        push_unique(&mut warnings, describe_trip_warning(w));
+    }
+    if weather.no_currents {
+        push_unique(
+            &mut warnings,
+            out_warning("no-currents", text::NO_CURRENT.into()),
+        );
+    }
+    let mut route = route_points(&out.legs);
+
+    // The last check of the route went straight to the charts, not through
+    // the mask. Land or shallow water on it: no route.
+    let unsafe_at = out
+        .legs
+        .iter()
+        .flat_map(|l| l.warnings.iter())
+        .find_map(|w| match w {
+            Warning::RouteHitsHazard {
+                class: SegmentClass::Land | SegmentClass::Shallow,
+                at,
+                ..
+            } => Some(*at),
+            _ => None,
+        });
+    if let Some(at) = unsafe_at {
+        status = "route-unsafe";
+        message = text::land_or_shallows_near(&pos_text(at));
+    }
+    // Fail safe: if the charts could not be asked, whatever route there is
+    // was not checked, and it is not shown as a route.
+    if let Some(why) = hazards.failure() {
+        status = "charts-failed";
+        message = text::charts_unchecked(&why);
+    } else if hazards.was_cancelled() && status != "cancelled" {
+        status = "cancelled";
+        message = text::CANCELLED.to_string();
+    }
+    // A run that did not give a route is no result, whatever legs it had.
+    if matches!(
+        status,
+        "charts-failed" | "cancelled" | "route-unsafe" | "before-forecast"
+    ) {
+        route.clear();
+    }
+    if !route.is_empty() {
+        let pts: Vec<(f64, f64)> = route.iter().map(|p| (p.lat_deg, p.lon_deg)).collect();
+        if hazards.base_map_only_on(&pts) {
+            push_unique(
+                &mut warnings,
+                out_warning("base-map-only", text::WORLD_MAP_COAST.to_string()),
+            );
+        }
+    }
+
+    let mut d = Digest::new();
+    digest::trip_outcome(&mut d, &out);
+    let work = out.legs.iter().fold((0u32, 0u64, 0u64), |a, l| {
+        (
+            a.0 + l.work.isochrones,
+            a.1 + l.work.candidates,
+            a.2 + l.work.points_merged,
+        )
+    });
+    let unchecked: u32 = out
+        .legs
+        .iter()
+        .flat_map(|l| l.route.iter())
+        .filter(|p: &&RoutePoint| p.depth_unchecked)
+        .count() as u32;
+    let arrival_ms = out.legs.last().and_then(|l| l.arrival_ms);
+    let summary = Summary {
+        status: status.to_string(),
+        message,
+        arrival_ms: if status == "reached" {
+            arrival_ms
+        } else {
+            None
+        },
+        departure_ms: spec.departure_ms,
+        distance_nm: if route.is_empty() {
+            0.0
+        } else {
+            out.legs.iter().map(|l| l.distance_nm).sum()
+        },
+        total_nm: leg_nm.iter().sum(),
+        short_nm: match out.legs.last().map(|l| &l.finish) {
+            Some(Finish::ForecastEnded { short_by_nm, .. }) if status == "forecast-ended" => {
+                Some(*short_by_nm)
+            }
+            _ => None,
+        },
+        gates: if route.is_empty() {
+            Vec::new()
+        } else {
+            out.gates
+                .iter()
+                .flatten()
+                .map(|g| GateOut {
+                    a_lat_deg: g.a.lat_deg,
+                    a_lon_deg: g.a.lon_deg,
+                    b_lat_deg: g.b.lat_deg,
+                    b_lon_deg: g.b.lon_deg,
+                })
+                .collect()
+        },
+        draft: if route.is_empty() {
+            DraftOut::default()
+        } else {
+            draft_of(&out)
+        },
+        route,
+        isochrones: work.0,
+        candidates: work.1,
+        points_merged: work.2,
+        unchecked_legs: unchecked,
+        safety_depth_m: hazards.safety_depth_m().unwrap_or(0.0),
+        digest: d.hex(),
+        wind: (&weather.wind).into(),
+        forecasts: weather.choices.iter().map(ForecastInfo::from).collect(),
+        notes: weather.notes.clone(),
+        warnings,
+    };
+    done_of(summary, weather.used.clone())
+}

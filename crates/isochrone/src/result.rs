@@ -381,6 +381,10 @@ pub trait Control {
     fn cancelled(&mut self) -> bool;
     /// The run's state; at least once a step.
     fn progress(&mut self, progress: &Progress);
+    /// The newest front, shown after each step and with the progress
+    /// calls inside a step (so it may come more than once for a front).
+    /// A caller that draws the run as it goes; the default ignores it.
+    fn isochrone(&mut self, _iso: &Isochrone) {}
 }
 
 /// Never cancels, ignores progress.

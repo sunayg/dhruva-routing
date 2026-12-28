@@ -1,0 +1,535 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The plugin: glue between the host API and the rest of the crate.
+//!
+//! Chart calls are made through [`WasmHost`], which only the Compute job
+//! builds: an event, a panel press or a quick command never asks the charts.
+
+use crate::chart::ChartCalls;
+use crate::drafts::route_draft;
+use crate::fields::{FieldSource, wind_choices};
+use crate::gps;
+use crate::job::{ForecastInfo, Host, JobIo, Pos, run_compute};
+use crate::keep::{self, Boats, Files, Last};
+use crate::layers::{self as lay, limit_features, route_features};
+use crate::offers;
+use crate::panel::{Effect, Env, Model};
+use crate::settings::Settings;
+use crate::state::ResultState;
+use crate::text;
+use dhruva_plugin_sdk::dhruva::plugin::chart_query as wit;
+use dhruva_plugin_sdk::prelude::*;
+use isochrone::geo::LatLon as GeoLatLon;
+use std::cell::RefCell;
+use std::time::Instant;
+
+fn warn(text: String) {
+    log::log(&LogLine {
+        level: LogLevel::Warn,
+        text,
+    });
+}
+
+thread_local! {
+    /// Is the last result still good. Calls come one at a time.
+    static STATE: RefCell<ResultState> = RefCell::new(ResultState::new());
+    /// What the panel shows.
+    static MODEL: RefCell<Model> = RefCell::new(Model::new());
+    /// The boats kept in the folder.
+    static BOATS: RefCell<Boats> = RefCell::new(Boats::default());
+}
+
+/// The plugin's folder, through the host.
+struct StorageFiles;
+
+impl Files for StorageFiles {
+    fn read(&self, name: &str) -> Result<Vec<u8>, String> {
+        dhruva_plugin_sdk::storage::read_file(name).map_err(|e| e.to_string())
+    }
+    fn write(&self, name: &str, data: &[u8]) -> Result<(), String> {
+        dhruva_plugin_sdk::storage::write_file(name, data).map_err(|e| e.to_string())
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        storage::remove(name).map_err(|e| format!("{e:?}"))
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn pos_of(p: LatLon) -> Pos {
+    Pos {
+        lat_deg: p.lat_deg,
+        lon_deg: p.lon_deg,
+    }
+}
+
+/// What the panel needs now: the boat, the boats kept and the forecasts
+/// that cover the start. Best effort: a refusal is "none".
+fn env() -> Env {
+    let fix = nav::latest_fix().ok().flatten().map(|f| gps::Fix {
+        at: pos_of(f.at),
+        utc_ms: f.utc_ms,
+        simulated: f.simulated,
+    });
+    // An old fix is not the boat's position, and only a simulated fix
+    // brings its own clock (the engine keeps the last fix after a loss).
+    let boat = gps::boat_and_now(fix, now_ms());
+    let (now, boat_fix) = (boat.now_ms, boat.at);
+    let start = MODEL
+        .with(|m| m.borrow().plan().from)
+        .or(boat_fix)
+        .map(|p| GeoLatLon {
+            lat_deg: p.lat_deg,
+            lon_deg: p.lon_deg,
+        });
+    let forecasts: Vec<ForecastInfo> = match (start, fields::list_fields()) {
+        (Some(at), Ok(list)) => wind_choices(&list, at)
+            .iter()
+            .map(ForecastInfo::from)
+            .collect(),
+        _ => Vec::new(),
+    };
+    Env {
+        boat_fix,
+        now_ms: now,
+        boats: BOATS.with(|b| b.borrow().clone()),
+        forecasts,
+        gps_old: boat.old,
+        settings: Settings::parse(&settings::get()),
+    }
+}
+
+fn set_panel(env: &Env) {
+    let tree = MODEL.with(|m| m.borrow().tree(env)).flatten();
+    if let Err(e) = ui::set_panel(offers::PANEL, &tree) {
+        warn(format!("Cannot set the panel: {e:?}"));
+    }
+}
+
+fn set_layer(id: &str, features: Vec<Feature>) {
+    let r = if features.is_empty() {
+        layers::remove_layer(id)
+    } else {
+        layers::set_layer(&LayerData {
+            layer: id.to_string(),
+            features,
+        })
+    };
+    if let Err(e) = r {
+        warn(format!("Cannot set layer {id}: {e:?}"));
+    }
+}
+
+/// The circles and gates, as soon as they are set.
+fn show_limits() {
+    let marks = MODEL.with(|m| m.borrow().marks());
+    set_layer(lay::LIMITS, limit_features(&marks));
+}
+
+/// The route of the last result, on the chart.
+fn show_route() {
+    let features = MODEL.with(|m| {
+        m.borrow()
+            .last_result()
+            .map(|s| route_features(&s.route))
+            .unwrap_or_default()
+    });
+    set_layer(lay::ROUTE, features);
+}
+
+/// The panel says what the state is, the layers follow.
+fn show_all() {
+    let env = env();
+    STATE.with(|s| {
+        MODEL.with(|m| {
+            m.borrow_mut()
+                .set_stale(s.borrow().freshness() == crate::state::Freshness::Stale)
+        })
+    });
+    set_panel(&env);
+    show_limits();
+}
+
+/// Compute: starts the job. The job runs after this press returns; a
+/// refusal is a short line on the panel.
+fn start_compute(spec: &crate::job::RunSpec) {
+    let Ok(json) = serde_json::to_string(spec) else {
+        return;
+    };
+    let args = [("spec".to_string(), Value::Text(json))];
+    if let Err(e) = jobs::start(offers::JOB_COMPUTE, &args) {
+        let busy = matches!(e, HostError::Busy);
+        if !busy {
+            warn(format!("Cannot start the job: {e:?}"));
+        }
+        MODEL.with(|m| m.borrow_mut().start_refused(busy));
+    }
+}
+
+/// Takes a polar from the picker into the folder.
+fn pick_boat() {
+    let picked = match files::pick_file(
+        text::PICK_POLAR,
+        &["pol".into(), "csv".into(), "txt".into()],
+    ) {
+        Ok(Some(f)) => f,
+        Ok(None) => return,
+        Err(e) => {
+            warn(format!("Cannot pick: {e:?}"));
+            return;
+        }
+    };
+    let say = |line: &str| MODEL.with(|m| m.borrow_mut().set_note(Level::Warning, line));
+    const MAX_BYTES: u64 = 8 << 20;
+    if picked.size_bytes() > MAX_BYTES {
+        say(text::POLAR_BAD);
+        return;
+    }
+    let mut bytes = Vec::new();
+    while (bytes.len() as u64) < picked.size_bytes() {
+        match picked.read(bytes.len() as u64, 1 << 20) {
+            Ok(part) if !part.is_empty() => bytes.extend(part),
+            _ => {
+                say(text::POLAR_BAD);
+                return;
+            }
+        }
+    }
+    let name = picked.name();
+    let result = BOATS.with(|b| b.borrow_mut().add(&StorageFiles, &name, &bytes));
+    if let Err(e) = result {
+        say(&e);
+    }
+}
+
+/// Save as route: a draft the person approves. Nothing is activated.
+fn save_route() {
+    let Some(d) = MODEL.with(|m| m.borrow().last_result().and_then(route_draft)) else {
+        return;
+    };
+    let points: Vec<route_drafts::RoutePoint> = d
+        .points
+        .iter()
+        .map(|p| route_drafts::RoutePoint {
+            at: LatLon {
+                lat_deg: p.lat_deg,
+                lon_deg: p.lon_deg,
+            },
+            name: p.name.clone(),
+            note: None,
+            eta_ms: p.eta_ms,
+        })
+        .collect();
+    match route_drafts::propose_route(&d.name, &points, Some(&d.note)) {
+        Ok(_) => {
+            MODEL.with(|m| m.borrow_mut().mark_drafted());
+            keep_last();
+        }
+        Err(e) => {
+            warn(format!("Cannot save the route: {e:?}"));
+            MODEL.with(|m| {
+                m.borrow_mut()
+                    .set_note(Level::Warning, &text::failed("save"))
+            });
+        }
+    }
+}
+
+/// Keeps the last result (and whether it is in drafts) in the folder.
+fn keep_last() {
+    let last = MODEL.with(|m| {
+        let m = m.borrow();
+        m.last_result().map(|s| Last {
+            saved_ms: now_ms(),
+            drafted: m.is_drafted(),
+            summary: s.clone(),
+        })
+    });
+    if let Some(l) = last
+        && let Err(e) = l.save(&StorageFiles)
+    {
+        warn(format!("Cannot keep the result: {e}"));
+    }
+}
+
+fn clear_all() {
+    for id in [lay::ISOCHRONES, lay::ROUTE] {
+        let _ = layers::remove_layer(id);
+    }
+    let _ = StorageFiles.remove("last.json");
+    MODEL.with(|m| m.borrow_mut().forget_result());
+    STATE.with(|s| *s.borrow_mut() = ResultState::new());
+}
+
+/// The host's side of one running job.
+struct WasmHost {
+    job: u64,
+    started: Instant,
+}
+
+impl JobIo for WasmHost {
+    fn cancelled(&self) -> bool {
+        jobs::is_cancelled(self.job)
+    }
+
+    fn report(&self, fraction: Option<f32>, text: &str) {
+        // A refusal (too many calls) only costs a line.
+        let _ = jobs::progress(self.job, fraction, text);
+        MODEL.with(|m| m.borrow_mut().run_report(fraction, text));
+        set_panel(&Env::bare(now_ms()));
+    }
+
+    fn show_isochrones(&self, features: Vec<timed_layers::TimedFeature>) {
+        let r = timed_layers::set_timed_layer(&timed_layers::TimedLayerData {
+            layer: lay::ISOCHRONES.to_string(),
+            features,
+        });
+        if let Err(e) = r {
+            warn(format!("Cannot set the isochrones: {e:?}"));
+        }
+    }
+
+    fn elapsed_s(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+
+    fn sleep_ms(&self, ms: u64) {
+        // In slices, so a cancel is seen within 100 ms, not after the pause.
+        crate::progress::sleep_in_slices(
+            ms,
+            100,
+            || jobs::is_cancelled(self.job),
+            |s| std::thread::sleep(std::time::Duration::from_millis(s)),
+        );
+    }
+}
+
+impl ChartCalls for WasmHost {
+    fn check_segments(
+        &self,
+        segments: &[wit::Segment],
+        options: &wit::CheckOptions,
+    ) -> Result<Vec<wit::SegmentResult>, HostError> {
+        chart_query::check_segments(segments, *options)
+    }
+
+    fn safety_mask(
+        &self,
+        area: wit::MaskArea,
+        cell_deg: f64,
+        options: &wit::CheckOptions,
+    ) -> Result<wit::SafetyGrid, HostError> {
+        chart_query::safety_mask(area, cell_deg, *options)
+    }
+
+    fn safety_depth_m(&self) -> Result<f64, HostError> {
+        chart_query::safety_depth_m()
+    }
+}
+
+impl FieldSource for WasmHost {
+    fn list_fields(&self) -> Result<Vec<fields::FieldInfo>, HostError> {
+        fields::list_fields()
+    }
+
+    fn read_grid(
+        &self,
+        field_id: &str,
+        area: fields::Bbox,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<fields::GridSet, HostError> {
+        fields::read_grid(field_id, area, from_ms, to_ms)
+    }
+}
+
+impl Host for WasmHost {
+    fn read_file(&self, name: &str) -> Result<Vec<u8>, String> {
+        dhruva_plugin_sdk::storage::read_file(name).map_err(|e| e.to_string())
+    }
+}
+
+fn text_arg<'a>(args: &'a [Arg], name: &str) -> Result<&'a str, String> {
+    match args.iter().find(|(n, _)| n == name) {
+        Some((_, Value::Text(t))) => Ok(t),
+        _ => Err(format!("argument {name} (a text) is missing")),
+    }
+}
+
+struct Routing;
+
+impl Guest for Routing {
+    fn init(_ctx: InitContext) -> Result<Offers, String> {
+        let files = StorageFiles;
+        BOATS.with(|b| *b.borrow_mut() = Boats::load(&files));
+        // The last result is still there after a restart, with its age.
+        let restored = Last::load(&files);
+        if let Some(l) = restored {
+            MODEL.with(|m| {
+                let mut m = m.borrow_mut();
+                m.finish(l.summary, Some((now_ms() - l.saved_ms).max(0)));
+                if l.drafted {
+                    m.mark_drafted();
+                }
+            });
+            show_route();
+        }
+        // A run mark left behind: the run was cut short, the app was in the
+        // background (the plugin cannot tell it from other stops).
+        if keep::was_running(&files) {
+            keep::clear_running(&files);
+            MODEL.with(|m| m.borrow_mut().background_stop());
+        }
+        show_all();
+        Ok(offers::offers())
+    }
+
+    fn on_event(_e: Event) {}
+
+    fn on_ui(_panel: String, node: String, action: UiAction) {
+        let mut env = env();
+        let effects = MODEL.with(|m| m.borrow_mut().act(&env, &node, action));
+        for e in effects {
+            match e {
+                Effect::Start(spec) => start_compute(&spec),
+                Effect::PickBoat => pick_boat(),
+                Effect::ChooseBoat(i) => BOATS.with(|b| b.borrow_mut().choose(&StorageFiles, i)),
+                Effect::Save => save_route(),
+                Effect::Clear => clear_all(),
+            }
+        }
+        env.boats = BOATS.with(|b| b.borrow().clone());
+        set_panel(&env);
+        show_limits();
+    }
+
+    fn run_command(name: String, args: Vec<Arg>) -> Result<Value, String> {
+        match name.as_str() {
+            offers::COMMAND_STATUS => Ok(Value::Text(
+                STATE.with(|s| s.borrow().status_text().to_string()),
+            )),
+            #[cfg(feature = "test-probe")]
+            offers::COMMAND_TEST_SEED => test_seed(&args),
+            other => {
+                let _ = &args;
+                Err(format!("unknown command {other}"))
+            }
+        }
+    }
+
+    fn run_job(job: u64, name: String, args: Vec<Arg>) -> Result<Value, String> {
+        match name.as_str() {
+            offers::JOB_COMPUTE => {
+                let spec = text_arg(&args, "spec")?;
+                let host = WasmHost {
+                    job,
+                    started: Instant::now(),
+                };
+                keep::mark_running(&StorageFiles);
+                MODEL.with(|m| m.borrow_mut().start_run(job));
+                // the last run's lines go; the new isochrones come
+                let _ = layers::remove_layer(lay::ISOCHRONES);
+                let _ = layers::remove_layer(lay::ROUTE);
+                set_panel(&Env::bare(now_ms()));
+                let result = run_compute(&host, spec);
+                keep::clear_running(&StorageFiles);
+                match result {
+                    Ok(done) => {
+                        let offered = done.summary.is_offered();
+                        MODEL.with(|m| m.borrow_mut().finish(done.summary.clone(), None));
+                        // Only a result is kept; a cancelled or failed run
+                        // leaves the last result as it was.
+                        if offered {
+                            STATE.with(|s| s.borrow_mut().finished(done.used.clone()));
+                            keep_last();
+                            show_route();
+                        }
+                        show_all();
+                        Ok(Value::Text(done.text))
+                    }
+                    Err(e) => {
+                        MODEL.with(|m| m.borrow_mut().fail(&e));
+                        show_all();
+                        Err(e)
+                    }
+                }
+            }
+            #[cfg(feature = "test-probe")]
+            offers::JOB_TEST_GOLDEN => test_golden(&args),
+            other => {
+                let _ = &args;
+                Err(format!("unknown job {other}"))
+            }
+        }
+    }
+}
+
+impl TimeGuest for Routing {
+    // A field the last run read was replaced or dropped: its result is
+    // stale. The list of fields changed (a forecast came, went or was
+    // replaced): the panel is drawn again, so a new forecast shows at once
+    // and a gone one is said. Nothing re-runs by itself (`jobs.start` is
+    // refused here anyway).
+    fn on_time_event(e: TimeEvent) {
+        let changed = match e {
+            TimeEvent::FieldReplaced(id) => STATE.with(|s| s.borrow_mut().field_replaced(&id)),
+            TimeEvent::FieldDropped(id) => STATE.with(|s| s.borrow_mut().field_dropped(&id)),
+            TimeEvent::FieldsChanged => true,
+            _ => false,
+        };
+        if changed {
+            show_all();
+        }
+    }
+}
+
+dhruva_plugin_sdk::export_plugin_with_time!(Routing);
+
+/// Runs the golden scenario in the params and answers with its fingerprint.
+#[cfg(feature = "test-probe")]
+fn test_golden(args: &[Arg]) -> Result<Value, String> {
+    use crate::probe::{Params, golden_run, probe_of};
+    let params: Params =
+        serde_json::from_str(text_arg(args, "params")?).map_err(|e| format!("params: {e}"))?;
+    let polar = dhruva_plugin_sdk::storage::read_file(&params.polar)
+        .map_err(|e| format!("{}: {e}", params.polar))?;
+    let wgrid = dhruva_plugin_sdk::storage::read_file(&params.wgrid)
+        .map_err(|e| format!("{}: {e}", params.wgrid))?;
+    let outcome = golden_run(&params, &polar, &wgrid)?;
+    serde_json::to_string(&probe_of(&outcome))
+        .map(Value::Text)
+        .map_err(|e| e.to_string())
+}
+
+/// Publishes the wind of a `.wgrid` file (in the plugin's storage) as the
+/// plugin's own field, because the test kit cannot put another plugin's
+/// fields in the store. Answers with the field's id.
+#[cfg(feature = "test-probe")]
+fn test_seed(args: &[Arg]) -> Result<Value, String> {
+    use crate::fields::grid_set_from_wgrid;
+    use isochrone::wgrid::Grid;
+    let file = text_arg(args, "wgrid")?;
+    let dataset = text_arg(args, "dataset")?;
+    let run_time_ms: i64 = text_arg(args, "run_time_ms")?
+        .parse()
+        .map_err(|_| "run_time_ms is not a number".to_string())?;
+    let bytes = dhruva_plugin_sdk::storage::read_file(file).map_err(|e| format!("{file}: {e}"))?;
+    let g = Grid::parse(&bytes).map_err(|e| format!("{file}: {e:?}"))?;
+    let set = grid_set_from_wgrid(&g, run_time_ms);
+    let meta = fields::FieldMeta {
+        dataset: dataset.to_string(),
+        quantity: fields::FieldQuantity::WindMps,
+        level: fields::FieldLevel::HeightM(10.0),
+        part: 0,
+        run_time_ms,
+        valid_times_ms: set.valid_times_ms.clone(),
+        source: "GFS test".to_string(),
+    };
+    fields::publish(&meta, &set.grids)
+        .map(Value::Text)
+        .map_err(|e| format!("{e:?}"))
+}

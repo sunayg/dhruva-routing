@@ -38,6 +38,9 @@ impl Control for Pass<'_> {
     fn progress(&mut self, p: &Progress) {
         self.0.progress(p);
     }
+    fn isochrone(&mut self, iso: &Isochrone) {
+        self.0.isochrone(iso);
+    }
 }
 
 fn finite(p: LatLon) -> bool {

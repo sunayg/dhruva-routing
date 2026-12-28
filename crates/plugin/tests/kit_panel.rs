@@ -1,0 +1,680 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! B4 wiring under the Dhruva test kit, with the wasm component: the plan
+//! panel at start, the run and result panels and layers, Save as route,
+//! the picked polar kept in storage, the last result across a restart.
+//! The trees themselves are checked natively in `panel.rs`.
+//!
+//! Needs the wasm: `scripts/build-plugin.sh` first.
+
+mod common;
+
+use common::*;
+use dhruva_plugin_testkit::protocol::PickedPlace;
+use dhruva_plugin_testkit::protocol::{ColourRole, Geometry, ProposedData, UiKind, UiNode, Value};
+use dhruva_plugin_testkit::{FixData, Kit, KitBuilder, LatLon, Permission, UiAction};
+use std::path::{Path, PathBuf};
+
+const ALL: &[Permission] = &[
+    Permission::FieldsRead,
+    Permission::ChartQuery,
+    Permission::RoutesRead,
+    Permission::Position,
+    Permission::Propose,
+    Permission::Files,
+];
+const ME: &str = "org.dhruva.routing";
+const RUN_MS: i64 = T0 - 6 * 3_600_000;
+
+fn wasm_path(name: &str) -> PathBuf {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    target.join(format!("plugins/{name}.wasm"))
+}
+
+/// The wall clock the component sees (the kit gives it the host's clock).
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// A real (not simulated) fix of the boat, `age_ms` old by the wall clock.
+fn real_fix(age_ms: i64) -> FixData {
+    FixData {
+        at: LatLon {
+            lat_deg: 50.0,
+            lon_deg: -5.0,
+        },
+        cog_deg: None,
+        sog_kn: None,
+        accuracy_m: Some(5.0),
+        utc_ms: wall_ms() - age_ms,
+        simulated: false,
+    }
+}
+
+/// The boat for most tests: a simulated fix at T0. It is always fresh and
+/// brings its own clock, so a slow runner or today's date changes nothing.
+fn sim_fix() -> FixData {
+    let mut f = real_fix(0);
+    f.simulated = true;
+    f.utc_ms = T0;
+    f
+}
+
+/// A data folder outside /tmp (RAM), removed at the end.
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir(name: &str) -> Dir {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap();
+    let d = home
+        .join(".cache/dhruva-scratch/routing-plugin-data")
+        .join(format!("{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(
+        d.join("uniform-w.wgrid"),
+        read("testdata/wgrid/uniform-w.wgrid"),
+    )
+    .unwrap();
+    Dir(d)
+}
+
+fn builder(d: &Path) -> KitBuilder {
+    let wasm = Kit::read_wasm(&wasm_path("routing-probe"))
+        .unwrap_or_else(|e| panic!("{e} (run scripts/build-plugin.sh first)"));
+    Kit::builder(wasm)
+        .plugin_id(ME)
+        .permissions(ALL)
+        .data_dir(d)
+        .fix_data(sim_fix())
+        .memory_bytes(256 * 1024 * 1024)
+        .call_timeout(std::time::Duration::from_secs(600))
+}
+
+fn text(v: Value) -> String {
+    match v {
+        Value::Text(t) => t,
+        other => panic!("not a text: {other:?}"),
+    }
+}
+
+fn seed(kit: &mut Kit) -> String {
+    text(
+        kit.command(
+            "test-seed",
+            &[
+                ("wgrid", Value::Text("uniform-w.wgrid".into())),
+                ("dataset", Value::Text("gfs-00".into())),
+                ("run_time_ms", Value::Text(RUN_MS.to_string())),
+            ],
+        )
+        .unwrap(),
+    )
+}
+
+fn find<'a>(n: &'a UiNode, id: &str) -> Option<&'a UiNode> {
+    if n.id == id {
+        return Some(n);
+    }
+    n.children.iter().find_map(|c| find(c, id))
+}
+
+fn panel(kit: &Kit) -> UiNode {
+    kit.panel("routing").expect("the panel is set")
+}
+
+fn ids(kit: &Kit) -> Vec<String> {
+    panel(kit).children.iter().map(|c| c.id.clone()).collect()
+}
+
+fn texts(kit: &Kit) -> Vec<String> {
+    fn walk(n: &UiNode, out: &mut Vec<String>) {
+        match &n.kind {
+            UiKind::Text { text, .. } | UiKind::Status { text, .. } => out.push(text.clone()),
+            UiKind::Button { label, .. } => out.push(label.clone()),
+            _ => {}
+        }
+        n.children.iter().for_each(|c| walk(c, out));
+    }
+    let mut v = Vec::new();
+    walk(&panel(kit), &mut v);
+    v
+}
+
+fn press(kit: &mut Kit, id: &str) {
+    kit.ui("routing", id, UiAction::Press).unwrap();
+}
+
+fn set_to(kit: &mut Kit) {
+    kit.ui(
+        "routing",
+        "to",
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg: 49.989615385,
+                lon_deg: -3.445548393,
+            },
+            name: None,
+        }),
+    )
+    .unwrap();
+}
+
+/// A boat picked, a forecast seeded, a place to go.
+fn ready(d: &Dir) -> Kit {
+    ready_with(d, "{}")
+}
+
+/// The same, with the settings page's values.
+fn ready_with(d: &Dir, settings: &str) -> Kit {
+    let polar = read("testdata/polars/cruiser-35ft.pol");
+    let mut kit = builder(&d.0)
+        .settings_json(settings)
+        .picked_file("cruiser-35ft.pol", polar)
+        .start()
+        .unwrap();
+    seed(&mut kit);
+    press(&mut kit, "boat");
+    set_to(&mut kit);
+    kit
+}
+
+fn spec(polar: &str) -> String {
+    format!(
+        r#"{{"start":{{"lat_deg":50.0,"lon_deg":-5.0}},
+            "end":{{"lat_deg":49.989615385,"lon_deg":-3.445548393}},
+            "departure_ms":{T0},"polar":"{polar}","delta_time_s":3600,
+            "waypoints":[{{"kind":"stop","at":{{"lat_deg":50.0,"lon_deg":-4.4}},
+                           "name":"Cowes","stay_h":12.0}}]}}"#
+    )
+}
+
+fn run_job(kit: &mut Kit, job: u64) -> routing_plugin::job::Summary {
+    let polar = kit_polar(kit);
+    let v = kit
+        .job(job, "compute", &[("spec", Value::Text(spec(&polar)))])
+        .unwrap();
+    serde_json::from_str(&text(v)).unwrap()
+}
+
+/// The kept copy's name, from the folder.
+fn kit_polar(kit: &Kit) -> String {
+    let p = kit.data_path().unwrap().join("polars");
+    let mut v: Vec<_> = std::fs::read_dir(p)
+        .expect("a kept polar")
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    v.sort();
+    format!("polars/{}", v[0])
+}
+
+#[test]
+fn at_the_start_the_plan_is_set_and_the_layers_are_offered() {
+    let d = dir("kp-init");
+    let kit = builder(&d.0).start().unwrap();
+    assert_eq!(
+        ids(&kit),
+        [
+            "from", "to", "addStop", "leave", "boat", "wx", "compute", "settings"
+        ]
+    );
+    let layers: Vec<_> = kit.offers().layers.iter().map(|l| l.id.as_str()).collect();
+    assert_eq!(layers, ["isochrones", "route", "limits"]);
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn the_picked_polar_is_copied_into_storage_and_the_panel_names_it() {
+    let d = dir("kp-pick");
+    let kit = ready(&d);
+    let kept = kit.data_path().unwrap().join("polars/cruiser-35ft.pol");
+    assert_eq!(
+        std::fs::read(kept).unwrap(),
+        read("testdata/polars/cruiser-35ft.pol")
+    );
+    match &find(&panel(&kit), "boat").unwrap().kind {
+        UiKind::File { name, .. } => assert_eq!(name.as_deref(), Some("cruiser-35ft.pol")),
+        other => panic!("{other:?}"),
+    }
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn a_file_that_is_not_a_polar_is_refused_in_a_few_words() {
+    let d = dir("kp-badpolar");
+    let mut kit = builder(&d.0)
+        .picked_file("notes.txt", b"hello".to_vec())
+        .start()
+        .unwrap();
+    press(&mut kit, "boat");
+    assert!(
+        texts(&kit).contains(&"Not a polar file".to_string()),
+        "{:?}",
+        texts(&kit)
+    );
+    assert!(!kit.data_path().unwrap().join("polars").exists());
+}
+
+#[test]
+fn the_compute_press_starts_the_job_and_the_panel_shows_the_result() {
+    let d = dir("kp-compute");
+    let mut kit = ready(&d);
+    // The leave time is set here, so the test depends on neither the
+    // kit's clock nor the wall clock.
+    kit.ui("routing", "leave", UiAction::SetDateTime(T0))
+        .unwrap();
+    press(&mut kit, "compute");
+    let started = kit.started_jobs();
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0].name, "compute");
+    assert!(started[0].args.iter().any(|(k, _)| k == "spec"));
+    let s: routing_plugin::job::Summary = serde_json::from_str(&text(
+        started[0].result.clone().expect("the job ran to its end"),
+    ))
+    .unwrap();
+    assert_eq!(s.status, "reached", "{}", s.message);
+    // the run state was shown on the way (progress went to this job)
+    assert!(
+        kit.progress().iter().any(|(j, _, _)| *j == started[0].job),
+        "{:?}",
+        kit.progress()
+    );
+    // and the panel now shows the result
+    let t = texts(&kit);
+    assert!(t[0].starts_with("Arrive "), "{t:?}");
+    assert!(!t.contains(&"Needs host support".to_string()));
+    assert!(kit.layer("route").is_some());
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn a_blocked_compute_press_starts_nothing() {
+    let d = dir("kp-blocked");
+    let mut kit = builder(&d.0).start().unwrap();
+    press(&mut kit, "compute");
+    assert!(kit.started_jobs().is_empty());
+    // the button is greyed out with its reason; nothing warns after a press
+    assert_eq!(
+        find(&panel(&kit), "compute").unwrap().off.as_deref(),
+        Some("Choose where to go")
+    );
+    assert!(!texts(&kit).contains(&"Choose where to go".to_string()));
+}
+
+#[test]
+fn a_run_sets_the_run_panel_the_isochrones_then_the_result_and_the_route() {
+    let d = dir("kp-run");
+    let mut kit = ready(&d);
+    let s = run_job(&mut kit, 3);
+    assert_eq!(s.status, "reached", "{}", s.message);
+    // the isochrones are a timed layer
+    let iso = kit.layer("isochrones").expect("isochrones");
+    assert!(iso.features.len() > 10);
+    assert_eq!(iso.times.len(), iso.features.len());
+    assert!(kit.layer_replacements("isochrones") >= 1);
+    // the route: primary, one line when depths are known
+    let route = kit.layer("route").expect("the route");
+    assert!(
+        route
+            .features
+            .iter()
+            .all(|f| matches!(f.role, ColourRole::Primary | ColourRole::Caution))
+    );
+    // the stop is on the chart's limits? (a stop has no circle) none drawn
+    assert!(kit.layer("limits").is_none() || kit.layer("limits").unwrap().features.is_empty());
+    // the panel now shows the result
+    let t = texts(&kit);
+    assert!(t[0].starts_with("Arrive "), "{t:?}");
+    assert!(t.contains(&"Save as route".to_string()));
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+    assert!(kit.faults().is_empty());
+}
+
+#[test]
+fn unknown_depth_legs_are_dashed_in_caution_on_the_chart() {
+    let d = dir("kp-dash");
+    let mut kit = ready(&d);
+    run_job(&mut kit, 4);
+    let route = kit.layer("route").unwrap();
+    // no charts in this kit: every leg is of unknown depth
+    assert!(
+        route
+            .features
+            .iter()
+            .any(|f| matches!(f.role, ColourRole::Caution)
+                && matches!(&f.geometry, Geometry::Polyline { style, .. }
+            if matches!(style, dhruva_plugin_testkit::protocol::LineStyle::Dash)))
+    );
+}
+
+#[test]
+fn save_as_route_proposes_a_named_draft_with_etas_and_activates_nothing() {
+    let d = dir("kp-save");
+    let mut kit = ready(&d);
+    run_job(&mut kit, 5);
+    assert!(kit.drafts().is_empty());
+    press(&mut kit, "save");
+    let drafts = kit.drafts();
+    assert_eq!(drafts.len(), 1);
+    match &drafts[0].proposal.data {
+        ProposedData::NewNamedRoute(r) => {
+            assert!(r.name.starts_with("Weather route to "), "{}", r.name);
+            let names: Vec<_> = r.points.iter().filter_map(|p| p.name.as_deref()).collect();
+            assert!(names.contains(&"Cowes, stop 12 h"), "{names:?}");
+            assert_eq!(r.points[0].eta_ms, Some(T0));
+            assert!(r.points.iter().all(|p| p.eta_ms.is_some()));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        drafts[0]
+            .proposal
+            .note
+            .as_deref()
+            .unwrap()
+            .starts_with("Leave ")
+    );
+    assert!(texts(&kit).contains(&"In drafts".to_string()));
+    // pressing again does not propose again
+    press(&mut kit, "save");
+    assert_eq!(kit.drafts().len(), 1);
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn a_mark_to_round_draws_its_circle_as_soon_as_it_is_set() {
+    let d = dir("kp-limits");
+    let mut kit = builder(&d.0).start().unwrap();
+    press(&mut kit, "addStop");
+    kit.ui("routing", "stop0-kind", UiAction::SetChoice(2))
+        .unwrap();
+    assert!(kit.layer("limits").is_none());
+    kit.ui(
+        "routing",
+        "stop0-at",
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg: 50.0,
+                lon_deg: -4.2,
+            },
+            name: None,
+        }),
+    )
+    .unwrap();
+    let l = kit.layer("limits").expect("the circle");
+    assert!(matches!(l.features[0].geometry, Geometry::Polygon { .. }));
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn the_last_result_and_the_boats_survive_a_restart() {
+    let d = dir("kp-restart");
+    {
+        let mut kit = ready(&d);
+        run_job(&mut kit, 6);
+        press(&mut kit, "save");
+    }
+    let kit = builder(&d.0).start().unwrap();
+    let t = texts(&kit);
+    assert!(t.iter().any(|x| x.starts_with("Last run, ")), "{t:?}");
+    assert!(
+        t.contains(&"In drafts".to_string()),
+        "drafted survives: {t:?}"
+    );
+    assert!(
+        kit.layer("route").is_some(),
+        "the route is back on the chart"
+    );
+    // and the boat is still chosen once the person goes back to the plan
+    let mut kit = kit;
+    press(&mut kit, "edit");
+    match &find(&panel(&kit), "boat").unwrap().kind {
+        UiKind::File { name, .. } => assert_eq!(name.as_deref(), Some("cruiser-35ft.pol")),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn clear_takes_the_run_off_the_chart_and_forgets_it() {
+    let d = dir("kp-clear");
+    let mut kit = ready(&d);
+    run_job(&mut kit, 7);
+    press(&mut kit, "clear");
+    assert!(kit.layer("route").is_none() || kit.layer("route").unwrap().features.is_empty());
+    assert!(!kit.data_path().unwrap().join("last.json").exists());
+    assert!(ids(&kit).contains(&"compute".to_string()));
+    let kit2 = builder(&d.0).start().unwrap();
+    assert!(
+        ids(&kit2).contains(&"compute".to_string()),
+        "nothing comes back"
+    );
+}
+
+#[test]
+fn a_run_mark_left_behind_says_the_app_was_in_the_background() {
+    let d = dir("kp-bg");
+    std::fs::write(d.0.join("running"), b"1").unwrap();
+    let kit = builder(&d.0).start().unwrap();
+    assert!(
+        texts(&kit).contains(&"Stopped: app in background".to_string()),
+        "{:?}",
+        texts(&kit)
+    );
+    assert!(texts(&kit).contains(&"Run again".to_string()));
+    // told once
+    assert!(!d.0.join("running").exists());
+    let kit2 = builder(&d.0).start().unwrap();
+    assert!(ids(&kit2).contains(&"compute".to_string()));
+}
+
+#[test]
+fn a_cancelled_run_is_a_status_with_compute_again_and_clear() {
+    let d = dir("kp-cancel");
+    let mut kit = ready(&d);
+    kit.cancel_job(8);
+    let polar = kit_polar(&kit);
+    let v = kit
+        .job(8, "compute", &[("spec", Value::Text(spec(&polar)))])
+        .unwrap();
+    let s: routing_plugin::job::Summary = serde_json::from_str(&text(v)).unwrap();
+    assert_eq!(s.status, "cancelled");
+    assert_eq!(texts(&kit), ["Cancelled", "Compute again", "Clear"]);
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+fn from_at(kit: &Kit) -> Option<(f64, f64)> {
+    match &find(&panel(kit), "from").unwrap().kind {
+        UiKind::Position { at, .. } => at.map(|a| (a.lat_deg, a.lon_deg)),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn leave_ms(kit: &Kit) -> i64 {
+    match &find(&panel(kit), "leave").unwrap().kind {
+        UiKind::DateTime { utc_ms, .. } => *utc_ms,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_fresh_real_fix_is_the_start_and_leave_defaults_to_the_wall_clock() {
+    let d = dir("kp-fresh");
+    let kit = builder(&d.0).fix_data(real_fix(10_000)).start().unwrap();
+    assert_eq!(from_at(&kit), Some((50.0, -5.0)));
+    assert!(
+        (leave_ms(&kit) - wall_ms()).abs() < 60_000,
+        "{}",
+        leave_ms(&kit)
+    );
+    assert!(!texts(&kit).contains(&"No GPS fix".to_string()));
+}
+
+#[test]
+fn a_lost_gps_is_not_the_start_and_the_panel_says_so() {
+    let d = dir("kp-lost");
+    let kit = builder(&d.0).fix_data(real_fix(120_000)).start().unwrap();
+    assert_eq!(from_at(&kit), None, "an old fix is not the boat");
+    assert!(
+        texts(&kit).contains(&"No GPS fix".to_string()),
+        "{:?}",
+        texts(&kit)
+    );
+    // and the leave time is now, not the old fix's time
+    assert!(
+        (leave_ms(&kit) - wall_ms()).abs() < 60_000,
+        "{}",
+        leave_ms(&kit)
+    );
+}
+
+#[test]
+fn a_simulated_fix_brings_its_own_clock() {
+    let d = dir("kp-sim");
+    let mut f = real_fix(0);
+    f.simulated = true;
+    f.utc_ms = T0 + 5 * 3_600_000;
+    let kit = builder(&d.0).fix_data(f).start().unwrap();
+    assert_eq!(from_at(&kit), Some((50.0, -5.0)));
+    assert_eq!(leave_ms(&kit), T0 + 5 * 3_600_000);
+    assert!(!texts(&kit).contains(&"No GPS fix".to_string()));
+}
+
+/// The request the last Compute press sent to the job.
+fn started_spec(kit: &Kit) -> serde_json::Value {
+    let started = kit.started_jobs();
+    let (_, v) = started
+        .last()
+        .expect("a job was started")
+        .args
+        .iter()
+        .find(|(k, _)| k == "spec")
+        .expect("a spec");
+    serde_json::from_str(&text(v.clone())).unwrap()
+}
+
+#[test]
+fn the_settings_page_values_go_into_the_job_request() {
+    let d = dir("kp-settings");
+    let mut kit = ready_with(
+        &d,
+        r#"{"currents":true,"waves":true,"min_depth_m":3.5,
+            "clearance_nm":0.5,"avoid_unknown":true}"#,
+    );
+    kit.ui("routing", "leave", UiAction::SetDateTime(T0))
+        .unwrap();
+    press(&mut kit, "compute");
+    let s = started_spec(&kit);
+    assert_eq!(s["currents"], true, "currents");
+    assert_eq!(s["waves"], true, "waves");
+    assert_eq!(s["min_depth_m"], 3.5, "min depth");
+    assert_eq!(s["clearance_m"], 926.0, "clearance");
+    assert_eq!(s["avoid_unknown"], true, "avoid unknown");
+}
+
+#[test]
+fn settings_changed_later_are_used_by_the_next_press() {
+    let d = dir("kp-settings2");
+    let mut kit = ready_with(&d, "{}");
+    kit.ui("routing", "leave", UiAction::SetDateTime(T0))
+        .unwrap();
+    press(&mut kit, "compute");
+    let s = started_spec(&kit);
+    assert_eq!(s["currents"], false);
+    assert_eq!(s["avoid_unknown"], false);
+    assert!(s["min_depth_m"].is_null(), "0: the chart's safety depth");
+    let c = s["clearance_m"].as_f64().expect("a clearance");
+    assert!((c - 185.2).abs() < 1e-9, "0.1 nm, got {c}");
+    press(&mut kit, "edit");
+    kit.set_settings_json(r#"{"currents":true,"min_depth_m":2.0}"#)
+        .unwrap();
+    press(&mut kit, "compute");
+    let s = started_spec(&kit);
+    assert_eq!(s["currents"], true);
+    assert_eq!(s["min_depth_m"], 2.0);
+}
+
+#[test]
+fn route_settings_says_where_the_page_is() {
+    let d = dir("kp-where");
+    let mut kit = builder(&d.0).start().unwrap();
+    press(&mut kit, "settings");
+    assert!(
+        texts(&kit).contains(&"Settings › Plugins › Routing".to_string()),
+        "{:?}",
+        texts(&kit)
+    );
+}
+
+#[test]
+fn a_picked_marks_name_is_shown_and_goes_into_the_request_and_the_draft() {
+    let d = dir("kp-name");
+    let polar = read("testdata/polars/cruiser-35ft.pol");
+    let mut kit = builder(&d.0)
+        .picked_file("cruiser-35ft.pol", polar)
+        .start()
+        .unwrap();
+    seed(&mut kit);
+    press(&mut kit, "boat");
+    kit.ui(
+        "routing",
+        "to",
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg: 49.989615385,
+                lon_deg: -3.445548393,
+            },
+            name: Some("Cowes".to_string()),
+        }),
+    )
+    .unwrap();
+    match &find(&panel(&kit), "to").unwrap().kind {
+        UiKind::Position { name, at, .. } => {
+            assert_eq!(name.as_deref(), Some("Cowes"));
+            assert!(at.is_some());
+        }
+        other => panic!("{other:?}"),
+    }
+    kit.ui("routing", "leave", UiAction::SetDateTime(T0))
+        .unwrap();
+    press(&mut kit, "compute");
+    assert_eq!(started_spec(&kit)["end_name"], "Cowes");
+    press(&mut kit, "save");
+    match &kit.drafts()[0].proposal.data {
+        ProposedData::NewNamedRoute(r) => {
+            assert!(r.name.starts_with("Weather route to Cowes "), "{}", r.name);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_new_forecast_shows_at_once_when_the_list_of_fields_changes() {
+    let d = dir("kp-fields");
+    let mut kit = builder(&d.0).start().unwrap();
+    let wx = |kit: &Kit| find(&panel(kit), "wx").map(|n| n.kind.clone());
+    assert!(
+        matches!(wx(&kit), Some(UiKind::Status { text, .. }) if text == "No forecast here"),
+        "{:?}",
+        wx(&kit)
+    );
+    // a forecast arrives (the panel is not asked to redraw by anything else)
+    seed(&mut kit);
+    assert!(
+        matches!(wx(&kit), Some(UiKind::Status { .. })),
+        "nothing redraws it by itself"
+    );
+    kit.fields_changed().unwrap();
+    match wx(&kit) {
+        Some(UiKind::Facts { rows, .. }) => assert_eq!(rows[0].0, "Wind"),
+        other => panic!("{other:?}"),
+    }
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}

@@ -1,0 +1,501 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Every word the person reads, in one place (the user's rule: as short as
+//! possible; phrases, not sentences; never repeat what the layout shows).
+//!
+//! A text is a `const` or a small function. [`catalogue`] lists one sample
+//! of each, so a test can count the words and a file of them can be made.
+//! Times are UTC and say so (gap G18).
+
+// ---- the plan
+pub const FROM: &str = "From";
+pub const FROM_BOAT: &str = "From · boat";
+pub const TO: &str = "To";
+pub const ADD_STOP: &str = "Add stop or via";
+pub const REMOVE: &str = "Remove";
+pub const LEAVE: &str = "Leave";
+pub const BOAT: &str = "Boat";
+pub const BOATS: &str = "Boats";
+pub const ADD_BOAT: &str = "Add boat";
+pub const WIND: &str = "Wind";
+pub const RUN: &str = "Run";
+pub const UNTIL: &str = "Until";
+pub const COMPUTE: &str = "Compute";
+pub const ROUTE_SETTINGS: &str = "Route settings";
+pub const SETTINGS_WHERE: &str = "Settings › Plugins › Routing";
+
+// the settings page (titles and one note)
+pub const SET_CURRENTS: &str = "Use currents";
+pub const SET_WAVES: &str = "Use waves";
+pub const SET_MIN_DEPTH: &str = "Min depth";
+pub const SET_MIN_DEPTH_NOTE: &str = "0: chart's safety depth";
+pub const SET_CLEARANCE: &str = "Clearance from land";
+pub const SET_AVOID_UNKNOWN: &str = "Avoid unknown depth";
+
+// stops and via points
+pub const KIND_VIA: &str = "Via";
+pub const KIND_STOP: &str = "Stop";
+pub const KIND_ROUND: &str = "Round";
+pub const KIND_GATE: &str = "Gate";
+pub const START: &str = "Start";
+pub const END: &str = "End";
+pub const FORECAST_END: &str = "Forecast end";
+pub const KIND: &str = "Type";
+pub const AT: &str = "At";
+pub const POINT_A: &str = "Point A";
+pub const POINT_B: &str = "Point B";
+pub const WHY_STOP_UNSET: &str = "Set every stop";
+pub const STAY_H: &str = "Stay (h)";
+pub const SIDE: &str = "Leave to";
+pub const SIDE_PORT: &str = "Port";
+pub const SIDE_STARBOARD: &str = "Starboard";
+pub const CLEARANCE_NM: &str = "Clearance (nm)";
+
+// why Compute is off
+pub const WHY_NO_END: &str = "Choose where to go";
+pub const WHY_NO_START: &str = "No boat position";
+pub const GPS_OLD: &str = "No GPS fix";
+pub const WHY_NO_BOAT: &str = "Add a boat";
+pub const WHY_NO_WIND: &str = "No forecast here";
+pub const WHY_WIND_GONE: &str = "Forecast gone";
+pub const PICK_WIND: &str = "Choose";
+pub const BUSY: &str = "Already routing";
+pub const CANNOT_START: &str = "Cannot start";
+
+// polar files
+pub const PICK_POLAR: &str = "Boat polar";
+pub const POLAR_BAD: &str = "Not a polar file";
+pub const POLAR_NOT_KEPT: &str = "Boat not kept";
+
+// ---- run
+pub const ROUTING: &str = "Routing…";
+pub const LOADING_WEATHER: &str = "Loading weather…";
+pub const CHECKING_CHARTS: &str = "Checking charts…";
+pub const BUILDING: &str = "Building isochrones";
+
+// ---- result
+pub const SAVE_AS_ROUTE: &str = "Save as route";
+pub const IN_DRAFTS: &str = "In drafts";
+pub const CHANGE: &str = "Change";
+pub const CLEAR: &str = "Clear";
+pub const COMPUTE_AGAIN: &str = "Compute again";
+pub const RUN_AGAIN: &str = "Run again";
+pub const LEGS: &str = "Legs";
+pub const TIME: &str = "Time";
+pub const DISTANCE: &str = "Distance";
+pub const AVERAGE: &str = "Average";
+pub const REACHED: &str = "Reached";
+pub const COL_TIME: &str = "Time";
+pub const COL_WIND: &str = "Wind";
+pub const COL_TWA: &str = "TWA";
+pub const COL_SPEED: &str = "Speed";
+pub const COL_DEPTH: &str = "Depth";
+pub const DEPTH_OK: &str = "ok";
+pub const DEPTH_UNKNOWN: &str = "unknown";
+
+// ---- problems
+pub const CANCELLED: &str = "Cancelled";
+pub const BACKGROUND_STOP: &str = "Stopped: app in background";
+pub const NO_WAY: &str = "No way through";
+pub const TOO_BIG: &str = "Too big: larger step or area";
+pub const GATE_FAILED: &str = "Missed a via mark";
+pub const ROUTE_FOUND: &str = "Route found";
+pub const NO_ROUTE: &str = "No route";
+pub const BAD_REQUEST: &str = "Bad request";
+pub const WORLD_MAP_COAST: &str = "World-map coast: keep well off";
+pub const AREA_CUT: &str = "Forecast cut at pole or 180°";
+pub const NO_CURRENT: &str = "No currents";
+pub const NO_WAVES: &str = "No wave data";
+pub const NO_WAVES_DIR: &str = "No wave data: direction missing";
+pub const NO_WAVES_TIME: &str = "No wave data at departure";
+pub const WARN_NO_WIND: &str = "No wind forecast here";
+pub const WARN_CHOICE_GONE: &str = "Forecast gone: choose again";
+pub const WARN_180: &str = "Crossing 180° not supported";
+pub const WARN_BAD_POS: &str = "Start or end invalid";
+pub const NO_SAFETY_DEPTH: &str = "No safety depth";
+pub const CHARTS_BUSY: &str = "Charts busy";
+pub const ARRIVAL_ESTIMATED: &str = "Arrival estimated";
+pub const REASON_NO_PERMISSION: &str = "no permission";
+pub const REASON_RATE: &str = "rate limited";
+pub const REASON_TOO_LARGE: &str = "too large";
+pub const REASON_BUSY: &str = "busy";
+pub const GRIDS_DIFFER: &str = "grids differ";
+pub const GRIDS_NONE: &str = "no grids";
+pub const GRIDS_TIMES: &str = "times and grids differ";
+pub const GRID_INVALID: &str = "grid invalid";
+
+// ---- the state line
+pub const STATE_NONE: &str = "No route yet";
+pub const STATE_FRESH: &str = "Route ready";
+pub const STATE_STALE: &str = "Forecast updated: compute again";
+
+// ---- offers
+pub const PANEL_TITLE: &str = "Routing";
+pub const CMD_COMPUTE: &str = "Compute a route";
+pub const CMD_STATUS: &str = "Routing status";
+pub const LAYER_ISOCHRONES: &str = "Isochrones";
+pub const LAYER_ROUTE: &str = "Route";
+pub const LAYER_LIMITS: &str = "Marks and gates";
+
+// ---- with numbers
+pub fn arrive(t: &str) -> String {
+    format!("Arrive {t}")
+}
+pub fn forecast_ends(t: &str) -> String {
+    format!("Forecast ends {t}")
+}
+pub fn forecast_ends_short(t: &str, short_nm: i64) -> String {
+    format!("Forecast ends {t}, {short_nm} nm short")
+}
+pub fn forecast_starts(t: &str) -> String {
+    format!("Forecast starts {t}")
+}
+pub fn step_limit(n: u32) -> String {
+    format!("Step limit: {n} steps")
+}
+pub fn hazard_near(kind: &str, pos: &str) -> String {
+    format!("{kind} near {pos}")
+}
+pub fn land_or_shallows_near(pos: &str) -> String {
+    format!("Land or shallows near {pos}")
+}
+pub fn charts_unchecked(why: &str) -> String {
+    format!("Charts unchecked: {why}")
+}
+pub fn charts_why(why: &str) -> String {
+    format!("Charts: {why}")
+}
+pub fn charts_busy_for(s: u64) -> String {
+    format!("busy for {s} s")
+}
+pub fn charts_answered(got: usize, asked: usize) -> String {
+    format!("answered {got} of {asked} legs")
+}
+pub fn refused(t: &str) -> String {
+    format!("refused: {t}")
+}
+pub fn unavailable(t: &str) -> String {
+    format!("unavailable: {t}")
+}
+pub fn failed(t: &str) -> String {
+    format!("failed: {t}")
+}
+pub fn forecast_not_read(t: &str) -> String {
+    format!("Forecast not read: {t}")
+}
+pub fn forecast_unusable(t: &str) -> String {
+    format!("Forecast unusable: {t}")
+}
+pub fn grid_values(have: usize, want: usize) -> String {
+    format!("grid has {have} values, not {want}")
+}
+pub fn polar_unreadable(name: &str, e: &str) -> String {
+    format!("Polar {name} unreadable: {e}")
+}
+pub fn polar_unusable(name: &str) -> String {
+    format!("Polar {name} unusable")
+}
+pub fn bad_request(e: &str) -> String {
+    format!("Bad request: {e}")
+}
+pub fn cannot_run(t: &str) -> String {
+    format!("Cannot run: {t}")
+}
+pub fn merge_truncated(step: u32) -> String {
+    format!("Front slightly off at step {step}")
+}
+pub fn shortest_step_raised(set_s: f64, used_s: f64) -> String {
+    format!("Shortest step raised: {set_s:.0} to {used_s:.0} s")
+}
+pub fn thinned(step: u32, after: usize) -> String {
+    format!("Step {step} thinned to {after} points")
+}
+pub fn depth_not_checked(legs: u32) -> String {
+    format!("Depth unchecked on {legs} legs")
+}
+pub fn dropped(n: usize, step: u32) -> String {
+    format!("{n} headings dropped at step {step}")
+}
+pub fn fuel_short(needed_l: f64, usable_l: f64) -> String {
+    format!("Fuel short: need {needed_l:.0} L, have {usable_l:.0} L")
+}
+pub fn setting_invalid(what: &str) -> String {
+    format!("{what} setting invalid")
+}
+pub fn fuel_estimated(leg: u32) -> String {
+    format!("Fuel estimated on leg {leg}")
+}
+pub fn limit_broken(leg: u32) -> String {
+    format!("Limit broken on leg {leg}")
+}
+pub fn chart_check_wrong(step: u32) -> String {
+    format!("Chart check failed at step {step}: legs refused")
+}
+pub fn left_late(name: &str) -> String {
+    format!("{name}: late, left on arrival")
+}
+pub fn night_arrival(name: &str, t: &str) -> String {
+    format!("Arrive {name} after dark ({t})")
+}
+pub fn night_departure(name: &str, t: &str) -> String {
+    format!("Leave {name} in the dark ({t})")
+}
+pub fn legs_past(first: usize, last: usize, t: &str) -> String {
+    format!("Legs {first}–{last} past forecast ({t})")
+}
+pub fn draft_note(leave: &str, arrive: &str) -> String {
+    format!("Leave {leave} · arrive {arrive}")
+}
+/// A route the forecast cut short: it does not arrive, and how far short.
+pub fn draft_note_short(leave: &str, short_nm: Option<i64>) -> String {
+    match short_nm {
+        Some(n) => format!("Leave {leave} · {n} nm short"),
+        None => format!("Leave {leave} · stops short"),
+    }
+}
+/// "31 legs depth unknown" (design §6.2).
+pub fn depth_unknown_legs(n: u32) -> String {
+    if n == 1 {
+        "1 leg depth unknown".to_string()
+    } else {
+        format!("{n} legs depth unknown")
+    }
+}
+pub fn last_run(age: &str) -> String {
+    format!("Last run, {age} ago")
+}
+pub fn left_in_s(n: i64) -> String {
+    format!("{n} s left")
+}
+pub fn left_in_min(n: i64) -> String {
+    format!("{n} min left")
+}
+pub fn to_go(nm: &str) -> String {
+    format!("{nm} nm to go")
+}
+pub fn of_nm(done: i64, total: i64) -> String {
+    format!("{done} of {total} nm")
+}
+pub fn stop_name(name: &str, stay: &str) -> String {
+    format!("{name}, stop {stay}")
+}
+pub fn default_stop(n: usize) -> String {
+    format!("Stop {n}")
+}
+pub fn default_via(n: usize) -> String {
+    format!("Via {n}")
+}
+pub fn hours_min(h: i64, m: i64) -> String {
+    format!("{h} h {m} min")
+}
+pub fn age_min(m: i64) -> String {
+    format!("{m} min")
+}
+pub fn age_h(h: i64) -> String {
+    format!("{h} h")
+}
+pub fn age_d(d: i64) -> String {
+    format!("{d} d")
+}
+/// "ICON 06Z": the model and the hour of the run.
+pub fn forecast_name(model: &str, hour: i64) -> String {
+    format!("{model} {hour:02}Z")
+}
+/// "ICON Wed 06Z": when two runs would have the same name.
+pub fn forecast_name_day(model: &str, day: &str, hour: i64) -> String {
+    format!("{model} {day} {hour:02}Z")
+}
+pub fn wind_row(kn: f64, from: &str) -> String {
+    format!("{kn:.0} kn {from}")
+}
+
+/// Words, not counting the "·" separators and "›".
+pub fn word_count(s: &str) -> usize {
+    s.split_whitespace()
+        .filter(|w| !matches!(*w, "·" | "›"))
+        .count()
+}
+
+/// One sample of every text: `(name, text)`. A test counts the words and
+/// writes the list to a file.
+pub fn catalogue() -> Vec<(&'static str, String)> {
+    let c = |name, s: &str| (name, s.to_string());
+    vec![
+        c("FROM", FROM),
+        c("FROM_BOAT", FROM_BOAT),
+        c("TO", TO),
+        c("ADD_STOP", ADD_STOP),
+        c("REMOVE", REMOVE),
+        c("LEAVE", LEAVE),
+        c("BOAT", BOAT),
+        c("BOATS", BOATS),
+        c("ADD_BOAT", ADD_BOAT),
+        c("WIND", WIND),
+        c("RUN", RUN),
+        c("UNTIL", UNTIL),
+        c("COMPUTE", COMPUTE),
+        c("ROUTE_SETTINGS", ROUTE_SETTINGS),
+        c("SETTINGS_WHERE", SETTINGS_WHERE),
+        c("SET_CURRENTS", SET_CURRENTS),
+        c("SET_WAVES", SET_WAVES),
+        c("SET_MIN_DEPTH", SET_MIN_DEPTH),
+        c("SET_MIN_DEPTH_NOTE", SET_MIN_DEPTH_NOTE),
+        c("SET_CLEARANCE", SET_CLEARANCE),
+        c("SET_AVOID_UNKNOWN", SET_AVOID_UNKNOWN),
+        c("KIND_VIA", KIND_VIA),
+        c("KIND_STOP", KIND_STOP),
+        c("KIND_ROUND", KIND_ROUND),
+        c("KIND_GATE", KIND_GATE),
+        c("START", START),
+        c("END", END),
+        c("FORECAST_END", FORECAST_END),
+        c("KIND", KIND),
+        c("AT", AT),
+        c("POINT_A", POINT_A),
+        c("POINT_B", POINT_B),
+        c("WHY_STOP_UNSET", WHY_STOP_UNSET),
+        c("STAY_H", STAY_H),
+        c("SIDE", SIDE),
+        c("SIDE_PORT", SIDE_PORT),
+        c("SIDE_STARBOARD", SIDE_STARBOARD),
+        c("CLEARANCE_NM", CLEARANCE_NM),
+        c("WHY_NO_END", WHY_NO_END),
+        c("WHY_NO_START", WHY_NO_START),
+        c("GPS_OLD", GPS_OLD),
+        c("WHY_NO_BOAT", WHY_NO_BOAT),
+        c("WHY_NO_WIND", WHY_NO_WIND),
+        c("WHY_WIND_GONE", WHY_WIND_GONE),
+        c("PICK_WIND", PICK_WIND),
+        c("BUSY", BUSY),
+        c("CANNOT_START", CANNOT_START),
+        c("PICK_POLAR", PICK_POLAR),
+        c("POLAR_BAD", POLAR_BAD),
+        c("POLAR_NOT_KEPT", POLAR_NOT_KEPT),
+        c("ROUTING", ROUTING),
+        c("LOADING_WEATHER", LOADING_WEATHER),
+        c("CHECKING_CHARTS", CHECKING_CHARTS),
+        c("BUILDING", BUILDING),
+        c("SAVE_AS_ROUTE", SAVE_AS_ROUTE),
+        c("IN_DRAFTS", IN_DRAFTS),
+        c("CHANGE", CHANGE),
+        c("CLEAR", CLEAR),
+        c("COMPUTE_AGAIN", COMPUTE_AGAIN),
+        c("RUN_AGAIN", RUN_AGAIN),
+        c("LEGS", LEGS),
+        c("TIME", TIME),
+        c("DISTANCE", DISTANCE),
+        c("AVERAGE", AVERAGE),
+        c("REACHED", REACHED),
+        c("COL_WIND", COL_WIND),
+        c("COL_TWA", COL_TWA),
+        c("COL_SPEED", COL_SPEED),
+        c("COL_DEPTH", COL_DEPTH),
+        c("DEPTH_OK", DEPTH_OK),
+        c("DEPTH_UNKNOWN", DEPTH_UNKNOWN),
+        c("CANCELLED", CANCELLED),
+        c("BACKGROUND_STOP", BACKGROUND_STOP),
+        c("NO_WAY", NO_WAY),
+        c("TOO_BIG", TOO_BIG),
+        c("GATE_FAILED", GATE_FAILED),
+        c("ROUTE_FOUND", ROUTE_FOUND),
+        c("NO_ROUTE", NO_ROUTE),
+        c("BAD_REQUEST", BAD_REQUEST),
+        c("WORLD_MAP_COAST", WORLD_MAP_COAST),
+        c("AREA_CUT", AREA_CUT),
+        c("NO_CURRENT", NO_CURRENT),
+        c("NO_WAVES", NO_WAVES),
+        c("NO_WAVES_DIR", NO_WAVES_DIR),
+        c("NO_WAVES_TIME", NO_WAVES_TIME),
+        c("WARN_NO_WIND", WARN_NO_WIND),
+        c("WARN_CHOICE_GONE", WARN_CHOICE_GONE),
+        c("WARN_180", WARN_180),
+        c("WARN_BAD_POS", WARN_BAD_POS),
+        c("NO_SAFETY_DEPTH", NO_SAFETY_DEPTH),
+        c("CHARTS_BUSY", CHARTS_BUSY),
+        c("ARRIVAL_ESTIMATED", ARRIVAL_ESTIMATED),
+        c("REASON_NO_PERMISSION", REASON_NO_PERMISSION),
+        c("REASON_RATE", REASON_RATE),
+        c("REASON_TOO_LARGE", REASON_TOO_LARGE),
+        c("REASON_BUSY", REASON_BUSY),
+        c("GRIDS_DIFFER", GRIDS_DIFFER),
+        c("GRIDS_NONE", GRIDS_NONE),
+        c("GRIDS_TIMES", GRIDS_TIMES),
+        c("GRID_INVALID", GRID_INVALID),
+        c("STATE_NONE", STATE_NONE),
+        c("STATE_FRESH", STATE_FRESH),
+        c("STATE_STALE", STATE_STALE),
+        c("PANEL_TITLE", PANEL_TITLE),
+        c("CMD_COMPUTE", CMD_COMPUTE),
+        c("CMD_STATUS", CMD_STATUS),
+        c("LAYER_ISOCHRONES", LAYER_ISOCHRONES),
+        c("LAYER_ROUTE", LAYER_ROUTE),
+        c("LAYER_LIMITS", LAYER_LIMITS),
+        ("arrive", arrive("Wed 13:28 UTC")),
+        ("forecast_ends", forecast_ends("Wed 12:00 UTC")),
+        (
+            "forecast_ends_short",
+            forecast_ends_short("Wed 12:00 UTC", 7),
+        ),
+        ("forecast_starts", forecast_starts("Wed 06:00 UTC")),
+        ("step_limit", step_limit(2000)),
+        ("hazard_near", hazard_near("Land", "50.12°N 4.30°W")),
+        (
+            "land_or_shallows_near",
+            land_or_shallows_near("50.12°N 4.30°W"),
+        ),
+        ("charts_unchecked", charts_unchecked("busy for 300 s")),
+        ("charts_why", charts_why("refused: bad area")),
+        ("charts_busy_for", charts_busy_for(300)),
+        ("charts_answered", charts_answered(3, 5)),
+        ("refused", refused("bad input")),
+        ("unavailable", unavailable("offline")),
+        ("failed", failed("oops")),
+        ("forecast_not_read", forecast_not_read("busy")),
+        ("forecast_unusable", forecast_unusable(GRIDS_DIFFER)),
+        ("grid_values", grid_values(10, 12)),
+        (
+            "polar_unreadable",
+            polar_unreadable("cruiser.pol", "not found"),
+        ),
+        ("polar_unusable", polar_unusable("cruiser.pol")),
+        ("bad_request", bad_request("missing field")),
+        ("cannot_run", cannot_run("too many waypoints")),
+        ("merge_truncated", merge_truncated(12)),
+        ("shortest_step_raised", shortest_step_raised(60.0, 120.0)),
+        ("thinned", thinned(12, 500)),
+        ("depth_not_checked", depth_not_checked(3)),
+        ("dropped", dropped(4, 12)),
+        ("fuel_short", fuel_short(410.0, 380.0)),
+        ("setting_invalid", setting_invalid("Fuel burn")),
+        ("fuel_estimated", fuel_estimated(2)),
+        ("limit_broken", limit_broken(2)),
+        ("chart_check_wrong", chart_check_wrong(12)),
+        ("left_late", left_late("Cowes")),
+        ("night_arrival", night_arrival("Cowes", "Wed 23:40 UTC")),
+        ("night_departure", night_departure("Cowes", "Wed 04:00 UTC")),
+        ("legs_past", legs_past(3, 4, "Fri 06:00 UTC")),
+        ("last_run", last_run("3 h")),
+        ("draft_note", draft_note("Wed 06:00 UTC", "Wed 13:28 UTC")),
+        (
+            "draft_note_short",
+            draft_note_short("Wed 06:00 UTC", Some(42)),
+        ),
+        ("depth_unknown_legs", depth_unknown_legs(31)),
+        ("age_min", age_min(5)),
+        ("age_h", age_h(3)),
+        ("age_d", age_d(2)),
+        ("left_in_s", left_in_s(40)),
+        ("left_in_min", left_in_min(2)),
+        ("to_go", to_go("182")),
+        ("of_nm", of_nm(31, 38)),
+        ("stop_name", stop_name("Cowes", "12 h")),
+        ("default_stop", default_stop(1)),
+        ("default_via", default_via(2)),
+        ("hours_min", hours_min(7, 28)),
+        ("forecast_name", forecast_name("GFS 0.25°", 6)),
+        (
+            "forecast_name_day",
+            forecast_name_day("GFS 0.25°", "Wed", 6),
+        ),
+        ("wind_row", wind_row(14.0, "SW")),
+    ]
+}

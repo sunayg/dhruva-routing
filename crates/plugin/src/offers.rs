@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What the plugin offers the engine: one job, one panel and the field
+//! events.
+
+use crate::layers;
+use crate::text;
+use dhruva_plugin_sdk::prelude::*;
+
+/// The one panel.
+pub const PANEL: &str = "routing";
+/// The routing run (a job: it reads fields, asks the charts and computes).
+pub const JOB_COMPUTE: &str = "compute";
+/// The result's state: `none`, `fresh` or `stale`.
+pub const COMMAND_STATUS: &str = "status";
+/// Test only: publish a `.wgrid` wind as the plugin's own field.
+pub const COMMAND_TEST_SEED: &str = "test-seed";
+
+/// The answer to `init`.
+pub fn offers() -> Offers {
+    #[allow(unused_mut)]
+    let mut o = Offers {
+        layers: vec![
+            LayerInfo {
+                id: layers::ISOCHRONES.to_string(),
+                name: text::LAYER_ISOCHRONES.to_string(),
+            },
+            LayerInfo {
+                id: layers::ROUTE.to_string(),
+                name: text::LAYER_ROUTE.to_string(),
+            },
+            LayerInfo {
+                id: layers::LIMITS.to_string(),
+                name: text::LAYER_LIMITS.to_string(),
+            },
+        ],
+        panels: vec![PanelInfo {
+            id: PANEL.to_string(),
+            title: text::PANEL_TITLE.to_string(),
+        }],
+        commands: vec![
+            CommandInfo {
+                name: JOB_COMPUTE.to_string(),
+                title: text::CMD_COMPUTE.to_string(),
+                effect: EffectClass::Computes,
+                is_job: true,
+                takes_position: false,
+            },
+            // The result's state ("none", "fresh" or "stale"), for tests
+            // and for the panel.
+            CommandInfo {
+                name: COMMAND_STATUS.to_string(),
+                title: text::CMD_STATUS.to_string(),
+                effect: EffectClass::Reads,
+                is_job: false,
+                takes_position: false,
+            },
+        ],
+        settings_schema: Some(crate::settings::schema()),
+        // Told when a field the run read is replaced or dropped.
+        wants: vec![EventKind::FieldsChanged],
+    };
+    // Test commands live in the `test-probe` component only.
+    #[cfg(feature = "test-probe")]
+    o.commands.extend([
+        CommandInfo {
+            name: JOB_TEST_GOLDEN.to_string(),
+            title: "Test: run a golden scenario".to_string(),
+            effect: EffectClass::Computes,
+            is_job: true,
+            takes_position: false,
+        },
+        CommandInfo {
+            name: COMMAND_TEST_SEED.to_string(),
+            title: "Test: publish a wind field".to_string(),
+            effect: EffectClass::Computes,
+            is_job: false,
+            takes_position: false,
+        },
+    ]);
+    o
+}
+
+/// Test only: run a golden scenario and fingerprint it (the bit-identity
+/// check). Offered by the `test-probe` component.
+pub const JOB_TEST_GOLDEN: &str = "test-golden";

@@ -820,6 +820,9 @@ pub fn route(
             } else {
                 0.0
             };
+            if let Some(iso) = isos.last() {
+                ctl.isochrone(iso);
+            }
             ctl.progress(&Progress {
                 step: k,
                 time_ms: isos.last().map_or(req.departure_ms, |i| i.time_ms),
@@ -2010,7 +2013,7 @@ fn leg_data(
                     w.dir_from_deg,
                 )
             }),
-            burn_ok(p).then(|| p.burn_l_h * dt_s / 3600.0),
+            burn_ok(p).then_some(p.burn_l_h * dt_s / 3600.0),
         ),
         BoatModel::Sail(_) => (None, None),
     };

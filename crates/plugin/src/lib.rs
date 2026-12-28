@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The routing plugin: the isochrone engine and trips, run as a job inside
+//! the Dhruva plugin host (design routing-plugin §7, §11).
+//!
+//! Everything but the glue to the host API is plain Rust with native tests;
+//! the glue (the guest exports) builds only for the component target.
+
+pub mod chart;
+pub mod digest;
+pub mod drafts;
+pub mod fields;
+pub mod gps;
+pub mod job;
+pub mod keep;
+pub mod layers;
+pub mod offers;
+pub mod panel;
+#[cfg(any(test, feature = "test-probe"))]
+pub mod probe;
+pub mod progress;
+pub mod settings;
+pub mod state;
+pub mod text;
+
+#[cfg(target_arch = "wasm32")]
+mod plugin;
