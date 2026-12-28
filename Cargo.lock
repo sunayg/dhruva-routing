@@ -1232,6 +1232,7 @@ dependencies = [
  "isochrone",
  "libm",
  "polar",
+ "routing-plugin",
  "serde",
  "serde_json",
  "toml",

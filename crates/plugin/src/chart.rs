@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `Hazards` over `chart-query` (design §6.2, G17).
+//!
+//! The engine asks, this asks the service. Three rules that keep it safe:
+//!
+//! - **By name, never by number.** The service's classes and mask cells
+//!   have other numbers than the engine's (and the mask has its rows the
+//!   other way up), so each one is translated by what it is called.
+//! - **Busy is waited for, never skipped.** A busy service gets a growing
+//!   pause and a smaller batch, and the progress line says "Checking
+//!   charts…". Only a cancel, or a service that stays busy for minutes,
+//!   ends the wait.
+//! - **What cannot be answered is a short answer.** The engine refuses an
+//!   answer of the wrong length whole (every leg counts as failed), so
+//!   nothing is ever padded with `Clear`; the reason is kept in
+//!   [`ChartHazards::failure`] for the job to tell the person.
+//!
+//! This is built inside the job only: the calls are slow and go through the
+//! engine's CPU budget, so a quick call (an event, a panel press) never
+//! makes one.
+
+use crate::job::JobIo;
+use crate::progress::CHECKING_CHARTS;
+use dhruva_plugin_sdk::dhruva::plugin::chart_query as wit;
+use dhruva_plugin_sdk::dhruva::plugin::types::{HostError, LatLon as WitLatLon};
+use isochrone::geo::LatLon;
+use isochrone::hazards::{
+    Cell, CheckOptions, Hazards, MaskRequest, Segment, SegmentCheck, SegmentClass,
+};
+use isochrone::mask::Mask;
+use std::cell::{Cell as StdCell, RefCell};
+
+/// Most legs in one `check-segments` call (the service's limit).
+pub const MAX_BATCH: usize = 10_000;
+
+/// The three calls of `chart-query`.
+pub trait ChartCalls {
+    fn check_segments(
+        &self,
+        segments: &[wit::Segment],
+        options: &wit::CheckOptions,
+    ) -> Result<Vec<wit::SegmentResult>, HostError>;
+    fn safety_mask(
+        &self,
+        area: wit::MaskArea,
+        cell_deg: f64,
+        options: &wit::CheckOptions,
+    ) -> Result<wit::SafetyGrid, HostError>;
+    fn safety_depth_m(&self) -> Result<f64, HostError>;
+}
+
+/// How long to wait for a busy service.
+#[derive(Clone, Copy, Debug)]
+pub struct Policy {
+    pub first_backoff_ms: u64,
+    pub max_backoff_ms: u64,
+    /// Give up when this much waiting has gone by with no answer.
+    pub give_up_after_ms: u64,
+    /// A busy service gets smaller batches, down to this.
+    pub min_batch: usize,
+}
+
+impl Default for Policy {
+    fn default() -> Policy {
+        Policy {
+            first_backoff_ms: 100,
+            max_backoff_ms: 2_000,
+            give_up_after_ms: 300_000,
+            min_batch: 100,
+        }
+    }
+}
+
+/// Why the charts cannot be used. The text is for the person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChartError(pub String);
+
+impl core::fmt::Display for ChartError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn describe(e: &HostError) -> String {
+    match e {
+        HostError::NotAllowed => "not allowed: the chart check permission is off".to_string(),
+        HostError::InvalidInput(t) => format!("the chart service refused the request ({t})"),
+        HostError::RateLimited => "the chart service is rate limited".to_string(),
+        HostError::TooLarge => "the request was too large".to_string(),
+        HostError::Busy => "the chart service is busy".to_string(),
+        HostError::Unavailable(t) => format!("the chart service is not available ({t})"),
+        HostError::Failed(t) => format!("the chart service failed ({t})"),
+    }
+}
+
+pub struct ChartHazards<'a> {
+    calls: &'a dyn ChartCalls,
+    io: &'a dyn JobIo,
+    policy: Policy,
+    depth_m: f64,
+    failure: RefCell<Option<String>>,
+    cancelled: StdCell<bool>,
+}
+
+/// Waits for a busy service: the pause, and what has been waited so far.
+struct Backoff {
+    pause_ms: u64,
+    waited_ms: u64,
+}
+
+impl<'a> ChartHazards<'a> {
+    /// Asks the charts for their safety depth, which also finds out that
+    /// there is no `chart-query` at all (then the run must not start: it
+    /// would only say "no route").
+    pub fn open(
+        calls: &'a dyn ChartCalls,
+        io: &'a dyn JobIo,
+        policy: Policy,
+    ) -> Result<ChartHazards<'a>, ChartError> {
+        let mut h = ChartHazards {
+            calls,
+            io,
+            policy,
+            depth_m: 0.0,
+            failure: RefCell::new(None),
+            cancelled: StdCell::new(false),
+        };
+        let mut wait = h.backoff();
+        let depth = loop {
+            match calls.safety_depth_m() {
+                Ok(d) if d.is_finite() && d >= 0.0 => break d,
+                Ok(_) => {
+                    return Err(ChartError(
+                        "The charts cannot be checked: no usable safety depth".to_string(),
+                    ));
+                }
+                Err(HostError::Busy) => {
+                    if !h.wait_busy(&mut wait) {
+                        return Err(ChartError(
+                            "The charts cannot be checked: the chart service stayed busy"
+                                .to_string(),
+                        ));
+                    }
+                }
+                Err(e) => {
+                    return Err(ChartError(format!(
+                        "The charts cannot be checked: {}",
+                        describe(&e)
+                    )));
+                }
+            }
+        };
+        h.depth_m = depth;
+        Ok(h)
+    }
+
+    /// Why a call went unanswered, if one did (the person is told).
+    pub fn failure(&self) -> Option<String> {
+        self.failure.borrow().clone()
+    }
+
+    /// True if the job was cancelled while the charts were being asked.
+    pub fn was_cancelled(&self) -> bool {
+        self.cancelled.get()
+    }
+
+    fn backoff(&self) -> Backoff {
+        Backoff {
+            pause_ms: self.policy.first_backoff_ms,
+            waited_ms: 0,
+        }
+    }
+
+    fn fail(&self, why: String) {
+        let mut f = self.failure.borrow_mut();
+        if f.is_none() {
+            *f = Some(why);
+        }
+    }
+
+    /// One wait on a busy service. False: stop asking (cancelled, or
+    /// busy for too long; the reason is kept).
+    fn wait_busy(&self, wait: &mut Backoff) -> bool {
+        if self.io.cancelled() {
+            self.cancelled.set(true);
+            return false;
+        }
+        if wait.waited_ms >= self.policy.give_up_after_ms {
+            self.fail(format!(
+                "the chart service stayed busy for {} s",
+                wait.waited_ms / 1000
+            ));
+            return false;
+        }
+        self.io.report(None, CHECKING_CHARTS);
+        self.io.sleep_ms(wait.pause_ms);
+        wait.waited_ms += wait.pause_ms;
+        wait.pause_ms = (wait.pause_ms * 2).min(self.policy.max_backoff_ms);
+        true
+    }
+}
+
+fn wit_point(p: LatLon) -> WitLatLon {
+    WitLatLon {
+        lat_deg: p.lat_deg,
+        lon_deg: p.lon_deg,
+    }
+}
+
+fn engine_point(p: WitLatLon) -> LatLon {
+    LatLon {
+        lat_deg: p.lat_deg,
+        lon_deg: p.lon_deg,
+    }
+}
+
+fn wit_options(o: &CheckOptions) -> wit::CheckOptions {
+    wit::CheckOptions {
+        min_depth_m: o.min_depth_m,
+        clearance_m: o.clearance_m,
+    }
+}
+
+/// By name. (The service's enum runs land first; the engine's, clear first.)
+fn engine_class(c: wit::SegmentClass) -> SegmentClass {
+    match c {
+        wit::SegmentClass::Land => SegmentClass::Land,
+        wit::SegmentClass::Shallow => SegmentClass::Shallow,
+        wit::SegmentClass::Unknown => SegmentClass::Unknown,
+        wit::SegmentClass::Clear => SegmentClass::Clear,
+    }
+}
+
+impl Hazards for ChartHazards<'_> {
+    fn check_segments(&self, segments: &[Segment], options: &CheckOptions) -> Vec<SegmentCheck> {
+        let n = segments.len();
+        let opts = wit_options(options);
+        let mut out = Vec::with_capacity(n);
+        let mut batch = n.clamp(1, MAX_BATCH);
+        let mut wait = self.backoff();
+        let mut i = 0;
+        while i < n {
+            if self.io.cancelled() {
+                self.cancelled.set(true);
+                return out;
+            }
+            let end = (i + batch).min(n);
+            let asked: Vec<wit::Segment> = segments[i..end]
+                .iter()
+                .map(|s| wit::Segment {
+                    from: wit_point(s.from),
+                    to: wit_point(s.to),
+                })
+                .collect();
+            match self.calls.check_segments(&asked, &opts) {
+                Ok(answers) if answers.len() == asked.len() => {
+                    out.extend(answers.into_iter().map(|a| SegmentCheck {
+                        class: engine_class(a.class),
+                        first_failure: a.first_fail.map(engine_point),
+                    }));
+                    i = end;
+                    wait = self.backoff();
+                }
+                Ok(answers) => {
+                    self.fail(format!(
+                        "the chart service answered {} legs of {}",
+                        answers.len(),
+                        asked.len()
+                    ));
+                    return out;
+                }
+                Err(HostError::Busy) => {
+                    if !self.wait_busy(&mut wait) {
+                        return out;
+                    }
+                    batch = (batch / 2).max(self.policy.min_batch).max(1);
+                }
+                Err(HostError::TooLarge) if end - i > 1 => {
+                    batch = (end - i) / 2;
+                }
+                Err(e) => {
+                    self.fail(describe(&e));
+                    return out;
+                }
+            }
+        }
+        out
+    }
+
+    fn mask(&self, request: &MaskRequest) -> Option<Mask> {
+        let area = wit_area(request)?;
+        let opts = wit_options(&request.options);
+        let mut wait = self.backoff();
+        let grid = loop {
+            match self.calls.safety_mask(area.clone(), request.cell_deg, &opts) {
+                Ok(g) => break g,
+                Err(HostError::Busy) => {
+                    if !self.wait_busy(&mut wait) {
+                        return None;
+                    }
+                }
+                // No mask is safe: every leg is then checked.
+                Err(_) => return None,
+            }
+        };
+        decode_mask(&grid, request.west_deg)
+    }
+
+    fn safety_depth_m(&self) -> Option<f64> {
+        Some(self.depth_m)
+    }
+}
+
+/// The request as the service wants it: longitudes in -180…180, a box
+/// that crosses 180° written with west above east.
+fn wit_area(r: &MaskRequest) -> Option<wit::MaskArea> {
+    if ![r.south_deg, r.west_deg, r.north_deg, r.east_deg, r.cell_deg]
+        .iter()
+        .all(|v| v.is_finite())
+        || r.cell_deg <= 0.0
+    {
+        return None;
+    }
+    let (mut west, mut east) = (r.west_deg, r.east_deg);
+    if west < -180.0 {
+        west += 360.0;
+        east += 360.0;
+    }
+    if west > 180.0 {
+        west -= 360.0;
+        east -= 360.0;
+    }
+    if east > 180.0 {
+        east -= 360.0;
+    }
+    if !(-180.0..=180.0).contains(&west) || !(-180.0..=180.0).contains(&east) {
+        return None;
+    }
+    Some(wit::MaskArea {
+        south_deg: r.south_deg,
+        west_deg: west,
+        north_deg: r.north_deg,
+        east_deg: east,
+    })
+}
+
+/// The service's grid (row 0 north, 2 bits a cell with `check` 0, `land`
+/// 1, `open` 2, `open-uncharted` 3) as the engine's mask (row 0 south,
+/// its own codes). The grid hangs from the north edge, so the engine's
+/// south edge is `north - rows * cell`, which may lie past the asked
+/// south (those rows are `check` from the service).
+fn decode_mask(g: &wit::SafetyGrid, engine_west_deg: f64) -> Option<Mask> {
+    let (columns, rows) = (g.columns, g.rows);
+    let cells = u64::from(columns) * u64::from(rows);
+    if cells == 0 || g.cells.len() as u64 != cells.div_ceil(4) {
+        return None;
+    }
+    let south = g.area.north_deg - f64::from(rows) * g.cell_deg;
+    let mut mask = Mask::new(south, engine_west_deg, g.cell_deg, columns, rows).ok()?;
+    for row in 0..rows {
+        for col in 0..columns {
+            let i = (u64::from(row) * u64::from(columns) + u64::from(col)) as usize;
+            let code = (g.cells[i / 4] >> ((i % 4) * 2)) & 3;
+            let cell = match code {
+                0 => Cell::Check,
+                1 => Cell::Land,
+                2 => Cell::Open,
+                _ => Cell::OpenUncharted,
+            };
+            mask.set(col, rows - 1 - row, cell);
+        }
+    }
+    Some(mask)
+}

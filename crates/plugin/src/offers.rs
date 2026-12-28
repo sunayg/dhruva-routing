@@ -13,7 +13,8 @@ pub const PANEL_PLACEHOLDER: &str = "Routing panel coming soon.";
 
 /// The answer to `init`.
 pub fn offers() -> Offers {
-    Offers {
+    #[allow(unused_mut)]
+    let mut o = Offers {
         layers: Vec::new(),
         panels: vec![PanelInfo {
             id: PANEL.to_string(),
@@ -40,8 +41,22 @@ pub fn offers() -> Offers {
         settings_schema: None,
         // Told when a field the run read is replaced or dropped.
         wants: vec![EventKind::FieldsChanged],
-    }
+    };
+    // Test commands live in the `test-probe` component only.
+    #[cfg(feature = "test-probe")]
+    o.commands.push(CommandInfo {
+        name: JOB_TEST_GOLDEN.to_string(),
+        title: "Test: run a golden scenario".to_string(),
+        effect: EffectClass::Computes,
+        is_job: true,
+        takes_position: false,
+    });
+    o
 }
+
+/// Test only: run a golden scenario and fingerprint it (the bit-identity
+/// check). Offered by the `test-probe` component.
+pub const JOB_TEST_GOLDEN: &str = "test-golden";
 
 /// The placeholder panel: a line of text and a Compute button for testing.
 /// The real panel waits for the user's OK on the prototype.

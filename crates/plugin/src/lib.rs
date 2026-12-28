@@ -5,7 +5,13 @@
 //! Everything but the glue to the host API is plain Rust with native tests;
 //! the glue (the guest exports) builds only for the component target.
 
+pub mod chart;
+pub mod digest;
+pub mod job;
 pub mod offers;
+pub mod progress;
+#[cfg(any(test, feature = "test-probe"))]
+pub mod probe;
 
 #[cfg(target_arch = "wasm32")]
 mod plugin;

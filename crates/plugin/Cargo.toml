@@ -29,4 +29,5 @@ serde_json = "1"
 [dev-dependencies]
 dhruva-plugin-testkit = { git = "https://github.com/sunayg/dhruva-nav", rev = "fa98df4692cbd962444dc5da96bf7fcf06cd0667" }
 golden = { path = "../golden" }
+routing-plugin = { path = ".", features = ["test-probe"] }
 toml = "0.8"
