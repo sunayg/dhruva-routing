@@ -252,6 +252,10 @@ fn a_file_that_is_not_a_polar_is_refused_in_a_few_words() {
 fn the_compute_press_starts_the_job_and_the_panel_shows_the_result() {
     let d = dir("kp-compute");
     let mut kit = ready(&d);
+    // The leave time is set here, so the test depends on neither the
+    // kit's clock nor the wall clock.
+    kit.ui("routing", "leave", UiAction::SetDateTime(T0))
+        .unwrap();
     press(&mut kit, "compute");
     let started = kit.started_jobs();
     assert_eq!(started.len(), 1, "{started:?}");
