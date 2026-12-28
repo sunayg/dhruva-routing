@@ -297,7 +297,7 @@ pub enum Effect {
     PickBoat,
     ChooseBoat(usize),
     /// Start the compute job with this request (`jobs.start`).
-    Start(RunSpec),
+    Start(Box<RunSpec>),
     /// Propose the result as a draft route.
     Save,
     /// Take the run off the chart.
@@ -642,7 +642,7 @@ impl Model {
             // The button was off, so the person was told why before the
             // press. A press that crosses with an update is dropped quietly.
             ComputeRequest::Blocked(_) => Vec::new(),
-            ComputeRequest::Ready(spec) => vec![Effect::Start(spec)],
+            ComputeRequest::Ready(spec) => vec![Effect::Start(Box::new(spec))],
         }
     }
 

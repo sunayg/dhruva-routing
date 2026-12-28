@@ -263,14 +263,6 @@ fn an_old_gps_fix_is_said_while_from_is_the_boat_and_not_silently_dropped() {
     assert!(!has(&m.tree(&env), "gps"));
 }
 
-fn status_or_text(n: &Node, id: &str) -> String {
-    match &find(n, id).unwrap_or_else(|| panic!("no node {id}")).kind {
-        UiKind::Text(t) => t.text.clone(),
-        UiKind::Status(s) => s.text.clone(),
-        other => panic!("{other:?}"),
-    }
-}
-
 #[test]
 fn the_boat_row_shows_the_chosen_boat_and_several_make_a_choice() {
     let files = MemFiles::new();
