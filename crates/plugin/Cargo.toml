@@ -17,8 +17,8 @@ crate-type = ["cdylib", "rlib"]
 test-probe = []
 
 [dependencies]
-# TEMP rev: see the [patch] in the workspace Cargo.toml.
-dhruva-plugin-sdk = { git = "https://github.com/sunayg/dhruva-nav", rev = "fa98df4692cbd962444dc5da96bf7fcf06cd0667" }
+# Pinned to the head of dhruva-nav PR #204 until it merges; then re-pin to the merge commit on main.
+dhruva-plugin-sdk = { git = "https://github.com/sunayg/dhruva-nav", rev = "804a2e604d7aadfd2f57e442df1123c43779c122" }
 isochrone = { path = "../isochrone" }
 polar = { path = "../polar" }
 trip = { path = "../trip" }
@@ -27,8 +27,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]
-dhruva-plugin-testkit = { git = "https://github.com/sunayg/dhruva-nav", rev = "fa98df4692cbd962444dc5da96bf7fcf06cd0667" }
-dhruva-plugin-host = { git = "https://github.com/sunayg/dhruva-nav", rev = "fa98df4692cbd962444dc5da96bf7fcf06cd0667", features = ["testkit"] }
+dhruva-plugin-testkit = { git = "https://github.com/sunayg/dhruva-nav", rev = "804a2e604d7aadfd2f57e442df1123c43779c122" }
+dhruva-plugin-host = { git = "https://github.com/sunayg/dhruva-nav", rev = "804a2e604d7aadfd2f57e442df1123c43779c122", features = ["testkit"] }
 golden = { path = "../golden" }
 routing-plugin = { path = ".", features = ["test-probe"] }
 toml = "0.8"
