@@ -14,6 +14,7 @@ pub mod offers;
 pub mod probe;
 pub mod progress;
 pub mod state;
+pub mod text;
 
 #[cfg(target_arch = "wasm32")]
 mod plugin;

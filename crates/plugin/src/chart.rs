@@ -21,6 +21,7 @@
 
 use crate::job::JobIo;
 use crate::progress::CHECKING_CHARTS;
+use crate::text;
 use dhruva_plugin_sdk::dhruva::plugin::chart_query as wit;
 use dhruva_plugin_sdk::dhruva::plugin::types::{HostError, LatLon as WitLatLon};
 use isochrone::geo::LatLon;
@@ -91,13 +92,13 @@ impl core::fmt::Display for ChartError {
 
 fn describe(e: &HostError) -> String {
     match e {
-        HostError::NotAllowed => "not allowed: the chart check permission is off".to_string(),
-        HostError::InvalidInput(t) => format!("the chart service refused the request ({t})"),
-        HostError::RateLimited => "the chart service is rate limited".to_string(),
-        HostError::TooLarge => "the request was too large".to_string(),
-        HostError::Busy => "the chart service is busy".to_string(),
-        HostError::Unavailable(t) => format!("the chart service is not available ({t})"),
-        HostError::Failed(t) => format!("the chart service failed ({t})"),
+        HostError::NotAllowed => text::REASON_NO_PERMISSION.to_string(),
+        HostError::InvalidInput(t) => text::refused(t),
+        HostError::RateLimited => text::REASON_RATE.to_string(),
+        HostError::TooLarge => text::REASON_TOO_LARGE.to_string(),
+        HostError::Busy => text::REASON_BUSY.to_string(),
+        HostError::Unavailable(t) => text::unavailable(t),
+        HostError::Failed(t) => text::failed(t),
     }
 }
 
@@ -156,27 +157,20 @@ impl<'a> ChartHazards<'a> {
                 Ok(d) if d.is_finite() && d >= 0.0 => break d,
                 Ok(_) => {
                     return Err(ChartError(
-                        "The charts cannot be checked: no usable safety depth".to_string(),
+                        text::charts_unchecked(text::NO_SAFETY_DEPTH),
                         false,
                     ));
                 }
                 Err(HostError::Busy) => {
                     if !h.wait_busy(&mut wait) {
                         if h.cancelled.get() {
-                            return Err(ChartError("Cancelled.".to_string(), true));
+                            return Err(ChartError(text::CANCELLED.to_string(), true));
                         }
-                        return Err(ChartError(
-                            "The charts cannot be checked: the chart service stayed busy"
-                                .to_string(),
-                            false,
-                        ));
+                        return Err(ChartError(text::charts_unchecked(text::CHARTS_BUSY), false));
                     }
                 }
                 Err(e) => {
-                    return Err(ChartError(
-                        format!("The charts cannot be checked: {}", describe(&e)),
-                        false,
-                    ));
+                    return Err(ChartError(text::charts_unchecked(&describe(&e)), false));
                 }
             }
         };
@@ -247,10 +241,7 @@ impl<'a> ChartHazards<'a> {
             return false;
         }
         if wait.waited_ms >= self.policy.give_up_after_ms {
-            self.fail(format!(
-                "the chart service stayed busy for {} s",
-                wait.waited_ms / 1000
-            ));
+            self.fail(text::charts_busy_for(wait.waited_ms / 1000));
             return false;
         }
         // The pause in pieces, each with its line, so the row never goes
@@ -342,11 +333,7 @@ impl Hazards for ChartHazards<'_> {
                     wait = self.backoff();
                 }
                 Ok(answers) => {
-                    self.fail(format!(
-                        "the chart service answered {} legs of {}",
-                        answers.len(),
-                        asked.len()
-                    ));
+                    self.fail(text::charts_answered(answers.len(), asked.len()));
                     return out;
                 }
                 Err(HostError::Busy) => {

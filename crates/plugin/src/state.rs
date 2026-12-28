@@ -3,8 +3,10 @@
 //!
 //! A run remembers which fields it read. When one of those is replaced by a
 //! newer run or dropped (`field-replaced`, `field-dropped`), the result is
-//! **stale** and the panel says "The forecast has been updated. Compute
-//! again?". Nothing ever re-runs by itself.
+//! **stale** and the panel says "Forecast updated: compute
+//! again". Nothing ever re-runs by itself.
+
+use crate::text;
 
 /// What the last result is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,12 +75,12 @@ impl ResultState {
         }
     }
 
-    /// The line the placeholder panel shows.
+    /// The line the panel shows.
     pub fn panel_line(&self) -> &'static str {
         match self.freshness() {
-            Freshness::None => "No route yet.",
-            Freshness::Fresh => "Route ready.",
-            Freshness::Stale => "The forecast has been updated. Compute again?",
+            Freshness::None => text::STATE_NONE,
+            Freshness::Fresh => text::STATE_FRESH,
+            Freshness::Stale => text::STATE_STALE,
         }
     }
 }

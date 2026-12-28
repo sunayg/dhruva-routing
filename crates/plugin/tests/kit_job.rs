@@ -257,7 +257,7 @@ fn without_chart_query_the_job_says_so_and_there_is_no_result() {
     };
     seed(&mut r.kit, "gfs-00", RUN_MS);
     let e = compute(&mut r.kit, 1, &uniform_w_spec("")).unwrap_err();
-    assert!(e.to_string().contains("charts cannot be checked"), "{e}");
+    assert!(e.to_string().contains("Charts unchecked"), "{e}");
     assert_eq!(status(&mut r.kit), "none");
 }
 
@@ -265,11 +265,7 @@ fn without_chart_query_the_job_says_so_and_there_is_no_result() {
 fn with_no_forecast_the_job_says_what_is_needed() {
     let mut r = rig("nowind", None);
     let e = compute(&mut r.kit, 1, &uniform_w_spec("")).unwrap_err();
-    assert!(
-        e.to_string()
-            .contains("Routing needs a wind forecast for this area."),
-        "{e}"
-    );
+    assert!(e.to_string().contains("No wind forecast here"), "{e}");
 }
 
 #[test]

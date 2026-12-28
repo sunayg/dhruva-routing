@@ -266,7 +266,7 @@ fn no_chart_query_at_all_is_an_error_at_the_start_not_an_empty_route() {
     let e = ChartHazards::open(&calls, &io, policy())
         .err()
         .expect("an error");
-    assert!(e.0.contains("chart"), "{}", e.0);
+    assert_eq!(e.0, "Charts unchecked: no permission");
     let mut calls = FakeCalls::new();
     calls.depth = Err(HostError::Unavailable("no charts".into()));
     assert!(ChartHazards::open(&calls, &io, policy()).is_err());

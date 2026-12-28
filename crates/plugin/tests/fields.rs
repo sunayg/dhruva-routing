@@ -254,10 +254,7 @@ fn a_choice_that_is_gone_is_a_problem_and_not_a_silent_fallback() {
 fn no_wind_over_the_start_says_what_the_design_says() {
     let c = wind_choices(&[], ll(50.0, -5.0));
     let e = pick_wind(&c, None).unwrap_err();
-    assert_eq!(
-        e.to_string(),
-        "Routing needs a wind forecast for this area."
-    );
+    assert_eq!(e.to_string(), "No wind forecast here");
 }
 
 // ---------------------------------------------------------------- area
@@ -476,7 +473,7 @@ fn no_waves_in_the_forecast_is_a_note_not_an_error() {
     .unwrap();
     assert!(w.waves(ll(50.5, -4.0), T0).is_none());
     assert!(
-        w.notes.iter().any(|n| n.contains("No wave forecast")),
+        w.notes.iter().any(|n| n.contains("No wave data")),
         "{:?}",
         w.notes
     );
@@ -643,7 +640,7 @@ fn a_wave_forecast_that_does_not_cover_the_departure_is_no_waves() {
     assert!(
         w.notes
             .iter()
-            .any(|n| n.contains("wave limits not checked")),
+            .any(|n| n.contains("No wave data at departure")),
         "{:?}",
         w.notes
     );
@@ -674,14 +671,12 @@ fn waves_with_height_but_no_direction_say_the_direction_is_missing() {
     assert!(w.waves(ll(50.5, -4.0), T0).is_none());
     assert_eq!(w.used, ["w1"]);
     assert!(
-        w.notes.iter().any(|n| n.contains("wave direction missing")),
+        w.notes.iter().any(|n| n.contains("direction missing")),
         "{:?}",
         w.notes
     );
     assert!(
-        w.notes
-            .iter()
-            .any(|n| n.contains("wave limits not checked")),
+        w.notes.iter().all(|n| n.split_whitespace().count() <= 6),
         "{:?}",
         w.notes
     );
@@ -783,7 +778,7 @@ fn a_read_that_would_pass_the_budget_is_too_big_before_it_is_made() {
         other => panic!("{other:?}"),
     }
     assert!(src.reads.borrow().is_empty(), "nothing was copied");
-    assert!(e.to_string().contains("too big"), "{e}");
+    assert!(e.to_string().contains("Too big"), "{e}");
 }
 
 #[test]

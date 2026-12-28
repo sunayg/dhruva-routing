@@ -86,7 +86,7 @@ fn progress_line_reads_time_then_nm_to_go() {
     );
     assert_eq!(
         progress_line(FRI_0000, 182.4, Some(130.0)),
-        "Fri 00:00 UTC · 182 nm to go · about 2 min left"
+        "Fri 00:00 UTC · 182 nm to go · 2 min left"
     );
 }
 
@@ -112,16 +112,16 @@ fn time_left_is_the_time_per_step_times_the_steps_still_needed() {
 
 #[test]
 fn left_text_rounds_to_ten_seconds_under_a_minute_and_a_half() {
-    assert_eq!(left_text(4.0), "about 10 s left");
-    assert_eq!(left_text(34.0), "about 30 s left");
-    assert_eq!(left_text(86.0), "about 90 s left");
+    assert_eq!(left_text(4.0), "10 s left");
+    assert_eq!(left_text(34.0), "30 s left");
+    assert_eq!(left_text(86.0), "90 s left");
 }
 
 #[test]
 fn left_text_rounds_to_whole_minutes_after_that() {
-    assert_eq!(left_text(95.0), "about 2 min left");
-    assert_eq!(left_text(130.0), "about 2 min left");
-    assert_eq!(left_text(3000.0), "about 50 min left");
+    assert_eq!(left_text(95.0), "2 min left");
+    assert_eq!(left_text(130.0), "2 min left");
+    assert_eq!(left_text(3000.0), "50 min left");
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn past_ten_seconds_the_line_adds_time_left() {
     r.progress(&step(4, FRI_0000 + 4 * 3_600_000, 60.0));
     let t = io.texts();
     assert!(!t[0].contains("left"), "{t:?}");
-    assert_eq!(t[1], "Fri 04:00 UTC · 60 nm to go · about 30 s left");
+    assert_eq!(t[1], "Fri 04:00 UTC · 60 nm to go · 30 s left");
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn with_via_points_the_time_left_counts_steps_of_all_legs() {
     r.progress(&step(5, FRI_0000, 25.0));
     let t = io.texts();
     // 25 nm left at 7.5 nm a step is 3.33 steps, 2 s a step: about 10 s
-    assert!(t[1].ends_with("about 10 s left"), "{t:?}");
+    assert!(t[1].ends_with("10 s left"), "{t:?}");
 }
 
 #[test]

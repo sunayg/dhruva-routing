@@ -8,11 +8,11 @@
 //! zone (gap G18).
 
 use crate::job::JobIo;
+use crate::text;
 use isochrone::result::{Control, Progress};
 use trip::TripControl;
 
-pub const LOADING_WEATHER: &str = "Loading weather…";
-pub const CHECKING_CHARTS: &str = "Checking charts…";
+pub use crate::text::{CHECKING_CHARTS, LOADING_WEATHER};
 
 /// The run has to be this old before it estimates the time left.
 const ESTIMATE_AFTER_S: f64 = 10.0;
@@ -43,9 +43,13 @@ fn nm_text(nm: f64) -> String {
     }
 }
 
-/// "Wed 14:00 UTC · 182 nm to go", with " · about 2 min left" if known.
+/// "Wed 14:00 UTC · 182 nm to go", with " · 2 min left" if known.
 pub fn progress_line(time_ms: i64, nm_to_go: f64, left_s: Option<f64>) -> String {
-    let mut s = format!("{} · {} nm to go", clock_text(time_ms), nm_text(nm_to_go));
+    let mut s = format!(
+        "{} · {}",
+        clock_text(time_ms),
+        text::to_go(&nm_text(nm_to_go))
+    );
     if let Some(left) = left_s {
         s.push_str(" · ");
         s.push_str(&left_text(left));
@@ -70,14 +74,13 @@ pub fn time_left_s(elapsed_s: f64, step: u32, total_nm: f64, nm_to_go: f64) -> O
     left.is_finite().then_some(left)
 }
 
-/// "about 40 s left" (to the nearest 10 s) under a minute and a half,
-/// "about 2 min left" after.
+/// "40 s left" (to the nearest 10 s) under a minute and a half,
+/// "2 min left" after.
 pub fn left_text(left_s: f64) -> String {
     if left_s < 90.0 {
-        let n = ((left_s / 10.0).round() as i64 * 10).max(10);
-        format!("about {n} s left")
+        text::left_in_s(((left_s / 10.0).round() as i64 * 10).max(10))
     } else {
-        format!("about {} min left", (left_s / 60.0).round() as i64)
+        text::left_in_min((left_s / 60.0).round() as i64)
     }
 }
 

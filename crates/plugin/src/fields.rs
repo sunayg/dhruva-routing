@@ -11,6 +11,7 @@
 //! The weather plugin need not be running: the store answers from what was
 //! published.
 
+use crate::text;
 use dhruva_plugin_sdk::dhruva::plugin::fields::{
     Bbox, FieldInfo, FieldLevel, FieldQuantity, Grid as WitGrid, GridSet,
 };
@@ -86,32 +87,26 @@ pub enum WeatherProblem {
 impl core::fmt::Display for WeatherProblem {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            WeatherProblem::NoWind => f.write_str("Routing needs a wind forecast for this area."),
-            WeatherProblem::ChoiceGone(_) => {
-                f.write_str("The forecast you chose is not there any more. Choose again.")
-            }
-            WeatherProblem::Crosses180 => {
-                f.write_str("Routing across 180° longitude is not supported yet.")
-            }
-            WeatherProblem::BadPosition => f.write_str("The start or end is not a place."),
-            WeatherProblem::Read(t) => write!(f, "Could not read the forecast: {t}"),
-            WeatherProblem::Grid(t) => write!(f, "The forecast cannot be used: {t}"),
-            WeatherProblem::TooBig { .. } => f.write_str(
-                "Route too big for this device: use a larger time step or a smaller area.",
-            ),
+            WeatherProblem::NoWind => f.write_str(text::WARN_NO_WIND),
+            WeatherProblem::ChoiceGone(_) => f.write_str(text::WARN_CHOICE_GONE),
+            WeatherProblem::Crosses180 => f.write_str(text::WARN_180),
+            WeatherProblem::BadPosition => f.write_str(text::WARN_BAD_POS),
+            WeatherProblem::Read(t) => f.write_str(&text::forecast_not_read(t)),
+            WeatherProblem::Grid(t) => f.write_str(&text::forecast_unusable(t)),
+            WeatherProblem::TooBig { .. } => f.write_str(text::TOO_BIG),
         }
     }
 }
 
 fn read_problem(e: &HostError) -> WeatherProblem {
     WeatherProblem::Read(match e {
-        HostError::NotAllowed => "not allowed: the forecast permission is off".to_string(),
-        HostError::InvalidInput(t) => format!("refused ({t})"),
-        HostError::RateLimited => "too many requests".to_string(),
-        HostError::TooLarge => "the forecast is too large".to_string(),
-        HostError::Busy => "the field store is busy".to_string(),
-        HostError::Unavailable(t) => format!("not available ({t})"),
-        HostError::Failed(t) => format!("failed ({t})"),
+        HostError::NotAllowed => text::REASON_NO_PERMISSION.to_string(),
+        HostError::InvalidInput(t) => text::refused(t),
+        HostError::RateLimited => text::REASON_RATE.to_string(),
+        HostError::TooLarge => text::REASON_TOO_LARGE.to_string(),
+        HostError::Busy => text::REASON_BUSY.to_string(),
+        HostError::Unavailable(t) => text::unavailable(t),
+        HostError::Failed(t) => text::failed(t),
     })
 }
 
@@ -188,14 +183,10 @@ fn append_grid(
     let (columns, rows, area) = first;
     let (cols, nrows) = (columns as usize, rows as usize);
     if (g.columns, g.rows) != (columns, rows) || !same_box(&g.area, area) {
-        return Err("the grids differ in shape or area".to_string());
+        return Err(text::GRIDS_DIFFER.to_string());
     }
     if g.values.len() != comps * cols * nrows {
-        return Err(format!(
-            "a grid has {} values, {} expected",
-            g.values.len(),
-            comps * cols * nrows
-        ));
+        return Err(text::grid_values(g.values.len(), comps * cols * nrows));
     }
     for comp in 0..comps {
         for south_row in 0..nrows {
@@ -222,15 +213,15 @@ fn finish_grid(
         times,
         values,
     )
-    .map_err(|e| format!("{e:?}"))
+    .map_err(|_| text::GRID_INVALID.to_string())
 }
 
 /// The field store's grids as the engine's grid: the other way round, and
 /// checked.
 pub fn wgrid_from_grid_set(set: &GridSet, quantity: Quantity) -> Result<Grid, String> {
-    let first = set.grids.first().ok_or("no grids")?;
+    let first = set.grids.first().ok_or(text::GRIDS_NONE)?;
     if set.valid_times_ms.len() != set.grids.len() {
-        return Err("the times and the grids do not match".to_string());
+        return Err(text::GRIDS_TIMES.to_string());
     }
     let comps = components(quantity);
     let shape = (first.columns, first.rows, &first.area);
@@ -251,10 +242,10 @@ pub fn grid_from_set(set: GridSet, quantity: Quantity) -> Result<Grid, String> {
         ..
     } = set;
     if grids.is_empty() {
-        return Err("no grids".to_string());
+        return Err(text::GRIDS_NONE.to_string());
     }
     if valid_times_ms.len() != grids.len() {
-        return Err("the times and the grids do not match".to_string());
+        return Err(text::GRIDS_TIMES.to_string());
     }
     let comps = components(quantity);
     let (columns, rows, area) = (grids[0].columns, grids[0].rows, grids[0].area);
@@ -272,7 +263,7 @@ pub fn grid_from_set(set: GridSet, quantity: Quantity) -> Result<Grid, String> {
             });
         }
     }
-    let first = head.ok_or("no grids")?;
+    let first = head.ok_or(text::GRIDS_NONE)?;
     finish_grid(&first, valid_times_ms, values, quantity)
 }
 
@@ -567,7 +558,7 @@ impl FieldWeather {
         let (area, clipped) = read_area(start, end)?;
         let mut notes = Vec::new();
         if clipped {
-            notes.push("The forecast area was cut at the pole or at 180°.".to_string());
+            notes.push(text::AREA_CUT.to_string());
         }
         let to_of = |c: &Choice| c.last_valid_ms.min(limits.until_ms);
 
@@ -586,7 +577,7 @@ impl FieldWeather {
                     quantity: Quantity::Current,
                     comps: 2,
                 }),
-                None => notes.push("No current forecast: currents are not used.".to_string()),
+                None => notes.push(text::NO_CURRENT.to_string()),
             }
         }
         if want.waves {
@@ -609,25 +600,19 @@ impl FieldWeather {
                         comps: 1,
                     });
                 }
-                (Some(_), None) => notes.push(
-                    "No wave forecast: wave direction missing, speed not reduced for waves, wave limits not checked"
-                        .to_string(),
-                ),
+                (Some(_), None) => notes.push(text::NO_WAVES_DIR.to_string()),
                 (None, _) => {
-                    let any = same_dataset_first(
-                        &fields,
-                        FieldQuantity::WaveHeightM,
-                        start,
-                        &wind,
-                        None,
-                    )
-                    .is_some();
-                    notes.push(if any {
-                        "No wave forecast for the departure time: speed not reduced for waves, wave limits not checked"
-                    } else {
-                        "No wave forecast: speed not reduced for waves, wave limits not checked"
-                    }
-                    .to_string());
+                    let any =
+                        same_dataset_first(&fields, FieldQuantity::WaveHeightM, start, &wind, None)
+                            .is_some();
+                    notes.push(
+                        if any {
+                            text::NO_WAVES_TIME
+                        } else {
+                            text::NO_WAVES
+                        }
+                        .to_string(),
+                    );
                 }
             }
         }

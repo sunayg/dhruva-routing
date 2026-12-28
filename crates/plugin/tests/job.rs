@@ -102,7 +102,7 @@ fn no_wind_forecast_is_a_plain_sentence_and_no_chart_call_is_made() {
     let mut h = FakeHost::uniform_w();
     h.fields.clear();
     let e = run(&h, &uniform_w_spec("")).unwrap_err();
-    assert_eq!(e, "Routing needs a wind forecast for this area.");
+    assert_eq!(e, "No wind forecast here");
     assert_eq!(h.chart_calls.get(), 0);
 }
 
@@ -111,14 +111,14 @@ fn without_chart_query_the_run_does_not_start_and_says_why() {
     let mut h = FakeHost::uniform_w();
     h.charts = None;
     let e = run(&h, &uniform_w_spec("")).unwrap_err();
-    assert!(e.contains("charts cannot be checked"), "{e}");
+    assert!(e.contains("Charts unchecked"), "{e}");
 }
 
 #[test]
 fn a_bad_request_is_a_sentence_not_a_panic() {
     let h = FakeHost::uniform_w();
     let e = run(&h, "{").unwrap_err();
-    assert!(e.starts_with("The request is not usable"), "{e}");
+    assert!(e.starts_with("Bad request"), "{e}");
     let e = run(&h, &uniform_w_spec(r#","speed":3"#)).unwrap_err();
     assert!(e.contains("speed"), "{e}");
 }
@@ -133,7 +133,7 @@ fn a_missing_or_bad_polar_is_named() {
         .insert("cruiser-35ft.pol".into(), b"nonsense".to_vec());
     let e = run(&h, &uniform_w_spec("")).unwrap_err();
     assert!(
-        e.contains("cruiser-35ft.pol") && e.contains("cannot be used"),
+        e.contains("cruiser-35ft.pol") && e.contains("unusable"),
         "{e}"
     );
 }
@@ -244,7 +244,7 @@ fn charts_that_stop_answering_mid_run_give_no_route_and_say_why() {
     );
     assert!(s.arrival_ms.is_none());
     assert!(
-        s.message.contains("busy") && s.message.contains("No route"),
+        s.message.contains("busy") && s.message.starts_with("Charts unchecked"),
         "{}",
         s.message
     );
@@ -288,9 +288,8 @@ fn a_final_check_that_finds_land_gives_no_route_even_when_the_mask_lied() {
     assert!(s.route.is_empty(), "a route through land is never offered");
     assert!(s.arrival_ms.is_none());
     assert!(
-        s.message
-            .starts_with("The route touches land or shallow water near ")
-            && s.message.contains("; not offered"),
+        s.message.starts_with("Land or shallows near ")
+            && s.message.split_whitespace().count() <= 6,
         "{}",
         s.message
     );
@@ -316,7 +315,7 @@ fn the_summary_carries_the_engines_warnings_as_data() {
         .iter()
         .find(|w| w.code == "depth-not-checked")
         .unwrap_or_else(|| panic!("{:?}", s.warnings));
-    assert!(w.text.starts_with("Depths not checked on "), "{}", w.text);
+    assert!(w.text.starts_with("Depth unchecked on "), "{}", w.text);
     // it survives the JSON the job answers with
     let d = run_compute(&h, &uniform_w_spec("")).unwrap();
     assert!(d.text.contains("\"warnings\":[{"), "{}", d.text);
@@ -326,10 +325,7 @@ fn the_summary_carries_the_engines_warnings_as_data() {
 fn warnings_that_were_dropped_before_now_have_words() {
     let w = describe_warning(&Warning::WavesMissing);
     assert_eq!(w.code, "waves-missing");
-    assert_eq!(
-        w.text,
-        "No wave forecast: speed not reduced for waves, wave limits not checked"
-    );
+    assert_eq!(w.text, "No wave data");
     let w = describe_warning(&Warning::ArrivalEstimated);
     assert_eq!(w.code, "arrival-estimated");
     assert!(w.text.contains("estimated"), "{}", w.text);
@@ -349,7 +345,7 @@ fn warnings_that_were_dropped_before_now_have_words() {
     assert_eq!((w.lat_deg, w.lon_deg), (Some(50.5), Some(-4.25)));
     let w = describe_trip_warning(&trip::TripWarning::NoWaveForecast { leg: 1 });
     assert_eq!(w.code, "no-wave-forecast");
-    assert!(w.text.contains("wave limits not checked"), "{}", w.text);
+    assert!(w.text == "No wave data", "{}", w.text);
 }
 
 #[test]
@@ -362,7 +358,7 @@ fn a_leg_flagged_base_map_only_says_the_coast_is_from_the_world_map() {
         .iter()
         .find(|w| w.code == "base-map-only")
         .unwrap_or_else(|| panic!("{:?}", s.warnings));
-    assert_eq!(w.text, "Coast from the world map only: keep well off");
+    assert_eq!(w.text, "World-map coast: keep well off");
     // and not when the legs are charted
     let mut h = FakeHost::uniform_w();
     h.charts = Some(island_charts());
@@ -392,8 +388,7 @@ fn a_departure_before_the_forecast_says_so_not_every_heading_blocked() {
     let s = run(&h, &spec_at(first - 5 * 3_600_000, "")).unwrap();
     assert_eq!(s.status, "before-forecast", "{}", s.message);
     assert!(
-        s.message
-            .starts_with("Departure is before the forecast starts ("),
+        s.message.starts_with("Forecast starts ") && s.message.ends_with(" UTC"),
         "{}",
         s.message
     );
@@ -486,10 +481,7 @@ fn a_forecast_too_big_for_the_budget_is_too_big_before_anything_is_read() {
         "delta_time_s":3600,"currents":true,"waves":true}"#;
     let s = run(&h, spec).unwrap();
     assert_eq!(s.status, "too-big", "{}", s.message);
-    assert_eq!(
-        s.message,
-        "Route too big for this device: use a larger time step or a smaller area."
-    );
+    assert_eq!(s.message, "Too big: larger step or area");
     assert_eq!(s.wind.field_id, "big-w");
     assert!(s.route.is_empty());
     assert_eq!(h.reads.get(), 0, "not one grid was copied");
