@@ -223,7 +223,7 @@ fn at_the_start_the_plan_is_set_and_the_layers_are_offered() {
     assert_eq!(
         ids(&kit),
         [
-            "from", "to", "addStop", "leave", "boat", "wx", "compute", "why", "settings"
+            "from", "to", "addStop", "leave", "boat", "wx", "compute", "settings"
         ]
     );
     let layers: Vec<_> = kit.offers().layers.iter().map(|l| l.id.as_str()).collect();
@@ -301,11 +301,12 @@ fn a_blocked_compute_press_starts_nothing() {
     let mut kit = builder(&d.0).start().unwrap();
     press(&mut kit, "compute");
     assert!(kit.started_jobs().is_empty());
-    assert!(
-        texts(&kit).contains(&"Choose where to go".to_string()),
-        "{:?}",
-        texts(&kit)
+    // the button is greyed out with its reason; nothing warns after a press
+    assert_eq!(
+        find(&panel(&kit), "compute").unwrap().off.as_deref(),
+        Some("Choose where to go")
     );
+    assert!(!texts(&kit).contains(&"Choose where to go".to_string()));
 }
 
 #[test]

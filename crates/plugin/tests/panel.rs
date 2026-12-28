@@ -57,6 +57,14 @@ fn button<'a>(n: &'a Node, id: &str) -> &'a UiButton {
     }
 }
 
+/// Why a node is greyed out (`off`), if it is.
+fn off_of(n: &Node, id: &str) -> Option<String> {
+    find(n, id)
+        .unwrap_or_else(|| panic!("no node {id}"))
+        .off
+        .clone()
+}
+
 fn has(n: &Node, id: &str) -> bool {
     find(n, id).is_some()
 }
@@ -154,7 +162,7 @@ fn the_plan_has_from_to_stops_leave_boat_wind_compute_and_settings() {
     let m = Model::new();
     let t = m.tree(&env);
     let want = [
-        "from", "to", "addStop", "leave", "boat", "wx", "compute", "why", "settings",
+        "from", "to", "addStop", "leave", "boat", "wx", "compute", "settings",
     ];
     assert_eq!(ids(&t), want, "{:?}", all_texts(&t));
     assert_eq!(button(&t, "addStop").label, "Add stop or via");
@@ -198,21 +206,30 @@ fn compute_is_off_with_one_short_reason_until_everything_is_set() {
     let mut m = Model::new();
     let env = ready_env();
     let t = m.tree(&env);
-    assert_eq!(status_or_text(&t, "why"), "Choose where to go");
+    assert_eq!(off_of(&t, "compute").as_deref(), Some("Choose where to go"));
     assert!(matches!(button(&t, "compute").style, ButtonStyle::Normal));
     // no boat position
     let no_fix = env_with(ready_env().boats, vec![forecast("w1")], None);
     set_to(&mut m, &no_fix);
-    assert_eq!(status_or_text(&m.tree(&no_fix), "why"), "No boat position");
+    assert_eq!(
+        off_of(&m.tree(&no_fix), "compute").as_deref(),
+        Some("No boat position")
+    );
     // no boat
     let no_boat = env_with(Boats::default(), vec![forecast("w1")], Some(here()));
-    assert_eq!(status_or_text(&m.tree(&no_boat), "why"), "Add a boat");
+    assert_eq!(
+        off_of(&m.tree(&no_boat), "compute").as_deref(),
+        Some("Add a boat")
+    );
     // no forecast
     let no_wx = env_with(ready_env().boats, vec![], Some(here()));
-    assert_eq!(status_or_text(&m.tree(&no_wx), "why"), "No forecast here");
+    assert_eq!(
+        off_of(&m.tree(&no_wx), "compute").as_deref(),
+        Some("No forecast here")
+    );
     // ready: primary, no reason
     let t = m.tree(&env);
-    assert!(!has(&t, "why"));
+    assert_eq!(off_of(&t, "compute"), None);
     assert!(matches!(button(&t, "compute").style, ButtonStyle::Primary));
 }
 
@@ -362,7 +379,10 @@ fn a_stop_with_no_place_blocks_compute_with_a_reason() {
     let env = ready_env();
     set_to(&mut m, &env);
     m.act(&env, "addStop", UiAction::Press);
-    assert_eq!(status_or_text(&m.tree(&env), "why"), "Set every stop");
+    assert_eq!(
+        off_of(&m.tree(&env), "compute").as_deref(),
+        Some("Set every stop")
+    );
     m.act(
         &env,
         "stop0-at",
@@ -374,7 +394,7 @@ fn a_stop_with_no_place_blocks_compute_with_a_reason() {
             name: None,
         }),
     );
-    assert!(!has(&m.tree(&env), "why"));
+    assert_eq!(off_of(&m.tree(&env), "compute"), None);
 }
 
 // ---------------------------------------------------------------- compute
@@ -457,10 +477,13 @@ fn a_press_on_compute_asks_the_host_to_start_the_job() {
         other => panic!("{other:?}"),
     }
     assert!(!has(&m.tree(&env), "note"));
-    // a press that is blocked says why instead
+    // a press that is blocked starts nothing and says nothing: the button
+    // was already off, with its reason
     let mut m2 = Model::new();
     assert!(m2.act(&env, "compute", UiAction::Press).is_empty());
-    assert_eq!(status_text(&m2.tree(&env), "note"), "Choose where to go");
+    let t = m2.tree(&env);
+    assert!(!has(&t, "note"), "no warning after the press");
+    assert_eq!(off_of(&t, "compute").as_deref(), Some("Choose where to go"));
 }
 
 #[test]
@@ -886,7 +909,8 @@ fn a_chosen_forecast_that_is_gone_is_said_and_compute_is_off_until_one_is_picked
     );
     let t = m.tree(&after);
     assert_eq!(status_text(&t, "wx"), "Forecast gone");
-    assert_eq!(status_or_text(&t, "why"), "Forecast gone");
+    // the wind row says it; the button is off and does not say it twice
+    assert_eq!(off_of(&t, "compute").as_deref(), Some(""));
     assert!(matches!(button(&t, "compute").style, ButtonStyle::Normal));
     // a press on Compute starts nothing
     assert!(m.act(&after, "compute", UiAction::Press).is_empty());
@@ -898,7 +922,7 @@ fn a_chosen_forecast_that_is_gone_is_said_and_compute_is_off_until_one_is_picked
     m.act(&after, "wind", UiAction::SetChoice(1));
     assert_eq!(wind_field(&m, &after).as_deref(), Some("gfs"));
     let t = m.tree(&after);
-    assert!(!has(&t, "why"));
+    assert_eq!(off_of(&t, "compute"), None);
     assert!(matches!(button(&t, "compute").style, ButtonStyle::Primary));
 }
 

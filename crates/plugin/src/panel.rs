@@ -617,10 +617,9 @@ impl Model {
 
     fn compute_press(&mut self, env: &Env) -> Vec<Effect> {
         match request_compute(&self.plan, env) {
-            ComputeRequest::Blocked(why) => {
-                self.note = Some((Level::Warning, why.to_string()));
-                Vec::new()
-            }
+            // The button was off, so the person was told why before the
+            // press. A press that crosses with an update is dropped quietly.
+            ComputeRequest::Blocked(_) => Vec::new(),
             ComputeRequest::Ready(spec) => vec![Effect::Start(spec)],
         }
     }
@@ -790,19 +789,22 @@ impl Model {
             }),
         ));
         c.extend(wind_nodes(plan, env));
+        // Compute is greyed out with its reason, not warned about after a
+        // press. "Forecast gone" is already said by the wind row above, so
+        // the button is off with no reason of its own.
         let why = why_off(plan, env);
-        c.push(btn(
-            "compute",
-            text::COMPUTE,
-            if why.is_none() {
-                ButtonStyle::Primary
-            } else {
-                ButtonStyle::Normal
-            },
-        ));
-        if let Some(w) = why {
-            c.push(txt("why", w, TextStyle::Caption));
-        }
+        c.push(
+            btn(
+                "compute",
+                text::COMPUTE,
+                if why.is_none() {
+                    ButtonStyle::Primary
+                } else {
+                    ButtonStyle::Normal
+                },
+            )
+            .off_if(why.map(|w| if w == text::WHY_WIND_GONE { "" } else { w })),
+        );
         if let Some((level, t)) = &self.note {
             c.push(status("note", *level, t));
         }
