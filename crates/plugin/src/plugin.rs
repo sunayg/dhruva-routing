@@ -157,7 +157,7 @@ impl Guest for Routing {
                 let done = run_compute(&host, spec)?;
                 // Only a run with a route is a result: a cancelled or
                 // failed run leaves the last state as it was.
-                if !done.summary.route.is_empty() {
+                if done.summary.is_result() {
                     STATE.with(|s| s.borrow_mut().finished(done.used.clone()));
                     show_state();
                 }

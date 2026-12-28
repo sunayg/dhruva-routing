@@ -7,7 +7,14 @@ mod common;
 use common::*;
 use dhruva_plugin_testkit::ChartSet;
 use dhruva_plugin_testkit::chart_query as kq;
-use routing_plugin::job::{Summary, run_compute};
+use isochrone::config::Step;
+use isochrone::geo::LatLon;
+use isochrone::hazards::SegmentClass;
+use isochrone::result::Warning;
+use routing_plugin::job::{
+    BUDGET_BYTES, Summary, describe_trip_warning, describe_warning, engine_budget_bytes,
+    longest_passage_ms, run_compute,
+};
 use serde_json::json;
 
 fn island_charts() -> ChartSet {
@@ -255,4 +262,236 @@ fn charts_that_stop_answering_mid_run_give_no_route_and_say_why() {
             .count()
             > 2
     );
+}
+
+// ------------------------------------------------------- review fixes
+
+fn codes(s: &Summary) -> Vec<&str> {
+    s.warnings.iter().map(|w| w.code.as_str()).collect()
+}
+
+#[test]
+fn a_final_check_that_finds_land_gives_no_route_even_when_the_mask_lied() {
+    // an islet right on the best route (which bends north of the direct
+    // line): the mask says open, the chart says land
+    let islet = json!({"type":"Feature","properties":{"kind":"land","chart":"enc"},
+                       "geometry": rect(-4.8, 50.0, -4.5, 50.2)});
+    let feats = vec![common_cov(), islet];
+    let mut h = FakeHost::uniform_w();
+    h.charts = Some(
+        ChartSet::from_geojson(&json!({"type":"FeatureCollection","features":feats}).to_string())
+            .unwrap(),
+    );
+    h.lying_mask = true;
+    let s = run(&h, &uniform_w_spec("")).unwrap();
+    assert_eq!(s.status, "route-unsafe", "{}", s.message);
+    assert!(s.route.is_empty(), "a route through land is never offered");
+    assert!(s.arrival_ms.is_none());
+    assert!(
+        s.message
+            .starts_with("The route touches land or shallow water near ")
+            && s.message.contains("; not offered"),
+        "{}",
+        s.message
+    );
+    // the place is named, as degrees
+    assert!(
+        s.message.contains("°N") && s.message.contains("°W"),
+        "{}",
+        s.message
+    );
+    assert!(codes(&s).contains(&"route-hits-hazard"), "{:?}", s.warnings);
+    // a run that is not a result leaves the panel as it was
+    assert!(!s.is_result());
+}
+
+#[test]
+fn the_summary_carries_the_engines_warnings_as_data() {
+    // no charts at all: every leg is unknown depth and says so
+    let h = FakeHost::uniform_w();
+    let s = run(&h, &uniform_w_spec("")).unwrap();
+    assert_eq!(s.status, "reached");
+    let w = s
+        .warnings
+        .iter()
+        .find(|w| w.code == "depth-not-checked")
+        .unwrap_or_else(|| panic!("{:?}", s.warnings));
+    assert!(w.text.starts_with("Depths not checked on "), "{}", w.text);
+    // it survives the JSON the job answers with
+    let d = run_compute(&h, &uniform_w_spec("")).unwrap();
+    assert!(d.text.contains("\"warnings\":[{"), "{}", d.text);
+}
+
+#[test]
+fn warnings_that_were_dropped_before_now_have_words() {
+    let w = describe_warning(&Warning::WavesMissing);
+    assert_eq!(w.code, "waves-missing");
+    assert_eq!(
+        w.text,
+        "No wave forecast: speed not reduced for waves, wave limits not checked"
+    );
+    let w = describe_warning(&Warning::ArrivalEstimated);
+    assert_eq!(w.code, "arrival-estimated");
+    assert!(w.text.contains("estimated"), "{}", w.text);
+    let w = describe_warning(&Warning::HazardAnswerWrongLength { step: 7 });
+    assert_eq!(w.code, "hazard-answer-wrong-length");
+    assert!(w.text.contains("step 7"), "{}", w.text);
+    let w = describe_warning(&Warning::RouteHitsHazard {
+        leg: 3,
+        class: SegmentClass::Shallow,
+        at: LatLon {
+            lat_deg: 50.5,
+            lon_deg: -4.25,
+        },
+    });
+    assert_eq!(w.code, "route-hits-hazard");
+    assert_eq!(w.leg, Some(3));
+    assert_eq!((w.lat_deg, w.lon_deg), (Some(50.5), Some(-4.25)));
+    let w = describe_trip_warning(&trip::TripWarning::NoWaveForecast { leg: 1 });
+    assert_eq!(w.code, "no-wave-forecast");
+    assert!(w.text.contains("wave limits not checked"), "{}", w.text);
+}
+
+#[test]
+fn a_leg_flagged_base_map_only_says_the_coast_is_from_the_world_map() {
+    let mut h = FakeHost::uniform_w();
+    h.base_map_only = true;
+    let s = run(&h, &uniform_w_spec("")).unwrap();
+    let w = s
+        .warnings
+        .iter()
+        .find(|w| w.code == "base-map-only")
+        .unwrap_or_else(|| panic!("{:?}", s.warnings));
+    assert_eq!(w.text, "Coast from the world map only: keep well off");
+    // and not when the legs are charted
+    let mut h = FakeHost::uniform_w();
+    h.charts = Some(island_charts());
+    let s = run(&h, &uniform_w_spec("")).unwrap();
+    assert!(!codes(&s).contains(&"base-map-only"));
+}
+
+#[test]
+fn a_cancel_on_a_later_leg_is_cancelled_with_no_route() {
+    let h = FakeHost::uniform_w();
+    h.cancel_at_fraction.set(Some(0.7));
+    let via = r#","via":[{"lat_deg":49.995,"lon_deg":-4.2}]"#;
+    let s = run(&h, &uniform_w_spec(via)).unwrap();
+    assert_eq!(s.status, "cancelled", "{}", s.message);
+    assert!(
+        s.route.is_empty(),
+        "the first leg is not a route: cancelled is no result"
+    );
+    assert!(s.arrival_ms.is_none());
+    assert!(!s.is_result());
+}
+
+#[test]
+fn a_departure_before_the_forecast_says_so_not_every_heading_blocked() {
+    let h = FakeHost::uniform_w();
+    let first = h.fields[0].meta.valid_times_ms[0];
+    let s = run(&h, &spec_at(first - 5 * 3_600_000, "")).unwrap();
+    assert_eq!(s.status, "before-forecast", "{}", s.message);
+    assert!(
+        s.message
+            .starts_with("Departure is before the forecast starts ("),
+        "{}",
+        s.message
+    );
+    assert!(!s.message.contains("every heading"), "{}", s.message);
+    assert!(s.route.is_empty());
+}
+
+#[test]
+fn the_weather_copy_is_counted_against_the_budget() {
+    let mib = 1024 * 1024;
+    assert_eq!(engine_budget_bytes(0), BUDGET_BYTES);
+    assert_eq!(engine_budget_bytes(60 * mib), BUDGET_BYTES - 60 * mib);
+    assert_eq!(engine_budget_bytes(BUDGET_BYTES + 1), 0);
+}
+
+#[test]
+fn the_longest_passage_is_the_step_limit_times_the_longest_step() {
+    let h = 3_600_000;
+    assert_eq!(longest_passage_ms(&Step::Fixed(3600.0), 1000, 1), 1000 * h);
+    assert_eq!(
+        longest_passage_ms(
+            &Step::FollowWater {
+                min_s: 600.0,
+                max_s: 7200.0
+            },
+            10,
+            1
+        ),
+        20 * h
+    );
+    // each leg of a trip may take that long
+    assert_eq!(longest_passage_ms(&Step::Fixed(3600.0), 10, 3), 30 * h);
+    // never wraps round
+    assert!(longest_passage_ms(&Step::Fixed(1e300), u32::MAX, 5) > 0);
+}
+
+/// A forecast of the 40° × 70° box at 0.25° (281 × 161 points) with 241
+/// hourly steps, for wind, current and waves: listed, never readable.
+fn giant_forecast(h: &mut FakeHost) {
+    use dhruva_plugin_sdk::dhruva::plugin::fields::{
+        Bbox, FieldInfo, FieldLevel, FieldMeta, FieldQuantity,
+    };
+    let times: Vec<i64> = (0..241)
+        .map(|i| T0 - 6 * 3_600_000 + i * 3_600_000)
+        .collect();
+    let mk = |id: &str, q: FieldQuantity, level: FieldLevel| FieldInfo {
+        id: id.into(),
+        publisher: "org.dhruva.weather".into(),
+        meta: FieldMeta {
+            dataset: "big".into(),
+            quantity: q,
+            level,
+            part: 0,
+            run_time_ms: T0,
+            valid_times_ms: times.clone(),
+            source: "Big model".into(),
+        },
+        area: Bbox {
+            south_deg: 10.0,
+            west_deg: -50.0,
+            north_deg: 50.0,
+            east_deg: 20.0,
+        },
+        columns: 281,
+        rows: 161,
+    };
+    h.fields.push(mk(
+        "big-w",
+        FieldQuantity::WindMps,
+        FieldLevel::HeightM(10.0),
+    ));
+    h.fields
+        .push(mk("big-c", FieldQuantity::CurrentMps, FieldLevel::Surface));
+    h.fields
+        .push(mk("big-h", FieldQuantity::WaveHeightM, FieldLevel::Surface));
+    h.fields.push(mk(
+        "big-d",
+        FieldQuantity::WaveDirMeanFromDeg,
+        FieldLevel::Surface,
+    ));
+}
+
+#[test]
+fn a_forecast_too_big_for_the_budget_is_too_big_before_anything_is_read() {
+    let mut h = FakeHost::uniform_w();
+    giant_forecast(&mut h);
+    let spec = r#"{"start":{"lat_deg":30.0,"lon_deg":-30.0},
+        "end":{"lat_deg":35.0,"lon_deg":-10.0},
+        "departure_ms":1798761600000,"polar":"cruiser-35ft.pol",
+        "delta_time_s":3600,"currents":true,"waves":true}"#;
+    let s = run(&h, spec).unwrap();
+    assert_eq!(s.status, "too-big", "{}", s.message);
+    assert_eq!(
+        s.message,
+        "Route too big for this device: use a larger time step or a smaller area."
+    );
+    assert_eq!(s.wind.field_id, "big-w");
+    assert!(s.route.is_empty());
+    assert_eq!(h.reads.get(), 0, "not one grid was copied");
+    assert_eq!(h.chart_calls.get(), 0);
 }

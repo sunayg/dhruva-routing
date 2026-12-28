@@ -54,6 +54,8 @@ enum Reply {
     /// One answer too few.
     Short,
     Classes(Vec<wit::SegmentClass>),
+    /// Every leg clear, those marked `true` flagged base-map-only.
+    BaseMap(Vec<bool>),
 }
 
 struct FakeCalls {
@@ -99,6 +101,13 @@ impl ChartCalls for FakeCalls {
                 .map(|_| result(wit::SegmentClass::Clear))
                 .collect()),
             Some(Reply::Classes(c)) => Ok(c.into_iter().map(result).collect()),
+            Some(Reply::BaseMap(flags)) => Ok(flags
+                .into_iter()
+                .map(|b| wit::SegmentResult {
+                    base_map_only: b,
+                    ..result(wit::SegmentClass::Clear)
+                })
+                .collect()),
         }
     }
 
@@ -124,6 +133,8 @@ struct FakeIo {
     said: RefCell<Vec<String>>,
     slept_ms: StdCell<u64>,
     sleeps: RefCell<Vec<u64>>,
+    /// The clock (ms slept) at each progress line.
+    stamps: RefCell<Vec<u64>>,
     /// Cancel once this many ms have been slept.
     cancel_after_ms: StdCell<Option<u64>>,
 }
@@ -134,6 +145,7 @@ impl FakeIo {
             said: RefCell::new(Vec::new()),
             slept_ms: StdCell::new(0),
             sleeps: RefCell::new(Vec::new()),
+            stamps: RefCell::new(Vec::new()),
             cancel_after_ms: StdCell::new(None),
         }
     }
@@ -146,6 +158,7 @@ impl JobIo for FakeIo {
             .is_some_and(|ms| self.slept_ms.get() >= ms)
     }
     fn report(&self, _fraction: Option<f32>, text: &str) {
+        self.stamps.borrow_mut().push(self.slept_ms.get());
         self.said.borrow_mut().push(text.to_string());
     }
     fn elapsed_s(&self) -> f64 {
@@ -596,4 +609,119 @@ fn after_a_cancel_later_calls_answer_at_once() {
         before,
         "no chart call after a cancel"
     );
+}
+
+// ------------------------------------------------------- review fixes
+
+#[test]
+fn a_cancel_during_the_first_busy_wait_says_cancelled_not_busy() {
+    let mut calls = FakeCalls::new();
+    calls.depth = Err(HostError::Busy);
+    let io = FakeIo::new();
+    io.cancel_after_ms.set(Some(250));
+    let e = ChartHazards::open(&calls, &io, policy())
+        .err()
+        .expect("an error");
+    assert!(e.is_cancelled(), "{e}");
+    assert!(!e.0.contains("busy"), "{e}");
+    // a busy service that is just busy is not a cancel
+    let io = FakeIo::new();
+    let e = ChartHazards::open(&calls, &io, policy())
+        .err()
+        .expect("an error");
+    assert!(!e.is_cancelled() && e.0.contains("busy"), "{e}");
+}
+
+#[test]
+fn while_busy_no_two_progress_lines_are_more_than_a_second_apart() {
+    // A pause of 2 s plus the call must never leave the row silent for
+    // more than 2 s: the pause is cut into pieces of one second, each with
+    // its line.
+    let mut calls = FakeCalls::new();
+    for _ in 0..30 {
+        calls = calls.then(Reply::Busy);
+    }
+    let io = FakeIo::new();
+    let p = Policy {
+        first_backoff_ms: 100,
+        max_backoff_ms: 2_000,
+        give_up_after_ms: 20_000,
+        min_batch: 100,
+    };
+    let h = ChartHazards::open(&calls, &io, p).expect("opens");
+    h.check_segments(&segs(500), &OPTS);
+    let stamps = io.stamps.borrow();
+    assert!(stamps.len() > 8, "{stamps:?}");
+    let worst = stamps.windows(2).map(|w| w[1] - w[0]).max().unwrap();
+    assert!(worst <= 1_000, "{worst} ms between lines: {stamps:?}");
+    // and the total wait is what the policy says
+    assert!(io.slept_ms.get() >= 20_000);
+}
+
+#[test]
+fn a_mask_of_another_cell_size_is_no_mask() {
+    let calls = FakeCalls::new();
+    // 4 × 4 cells of 0.25°: well formed, but not what was asked
+    *calls.grid.borrow_mut() = Some(Ok(grid(
+        area(50.0, -5.0, 51.0, -4.0),
+        0.25,
+        4,
+        4,
+        vec![0b10_10_10_10; 4],
+    )));
+    let io = FakeIo::new();
+    let h = open(&calls, &io);
+    assert!(h.mask(&request(50.0, -5.0, 51.0, -4.0, 0.5)).is_none());
+}
+
+#[test]
+fn a_mask_of_another_area_is_no_mask() {
+    let calls = FakeCalls::new();
+    *calls.grid.borrow_mut() = Some(Ok(grid(
+        area(50.0, -6.0, 51.0, -5.0),
+        0.5,
+        2,
+        2,
+        vec![0b10_10_10_10],
+    )));
+    let io = FakeIo::new();
+    let h = open(&calls, &io);
+    assert!(h.mask(&request(50.0, -5.0, 51.0, -4.0, 0.5)).is_none());
+}
+
+#[test]
+fn a_mask_with_other_rows_than_the_area_needs_is_no_mask() {
+    // the asked area is 2 × 2 cells; the grid says 2 × 3 (and has the bytes
+    // for it), so its rows would not lie where the engine thinks they do
+    let calls = FakeCalls::new();
+    *calls.grid.borrow_mut() = Some(Ok(grid(
+        area(50.0, -5.0, 51.0, -4.0),
+        0.5,
+        2,
+        3,
+        vec![0b10_10_10_10, 0b10_10],
+    )));
+    let io = FakeIo::new();
+    let h = open(&calls, &io);
+    assert!(h.mask(&request(50.0, -5.0, 51.0, -4.0, 0.5)).is_none());
+}
+
+#[test]
+fn legs_flagged_base_map_only_are_remembered_by_their_end_points() {
+    let calls = FakeCalls::new().then(Reply::BaseMap(vec![false, true, false]));
+    let io = FakeIo::new();
+    let h = open(&calls, &io);
+    let legs = segs(3);
+    assert_eq!(h.check_segments(&legs, &OPTS).len(), 3);
+    let pt = |s: Segment| {
+        [
+            (s.from.lat_deg, s.from.lon_deg),
+            (s.to.lat_deg, s.to.lon_deg),
+        ]
+    };
+    // a route over leg 1 only
+    assert!(h.base_map_only_on(&pt(legs[1])));
+    // a route over the other legs only
+    assert!(!h.base_map_only_on(&pt(legs[0])));
+    assert!(!h.base_map_only_on(&pt(legs[2])));
 }

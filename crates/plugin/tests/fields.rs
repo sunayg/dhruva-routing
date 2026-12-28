@@ -12,12 +12,13 @@ use isochrone::geo::LatLon;
 use isochrone::weather::{Coverage, GridWeather, Weather};
 use isochrone::wgrid::{Grid, Quantity};
 use routing_plugin::fields::{
-    FieldSource, FieldWeather, Want, WeatherProblem, grid_set_from_wgrid, pick_wind, read_area,
-    wgrid_from_grid_set, wind_choices,
+    FieldSource, FieldWeather, Limits, Want, WeatherProblem, grid_set_from_wgrid, pick_wind,
+    read_area, wgrid_from_grid_set, wind_choices,
 };
 use std::cell::RefCell;
 
 const H: i64 = 3_600_000;
+const MIB: u64 = 1024 * 1024;
 const T0: i64 = 1_798_761_600_000; // 2027-01-01 00:00 UTC
 
 fn ll(lat: f64, lon: f64) -> LatLon {
@@ -566,3 +567,287 @@ fn a_forecast_that_starts_after_the_departure_is_still_read() {
 
 #[allow(dead_code)]
 fn _types(_: WitGrid) {}
+
+// ------------------------------------------------------- review fixes
+
+/// A source with wind over the departure and wave fields (height, and
+/// direction unless `with_dir` is false) that are valid from `wave_from`.
+fn wave_source(wave_from: i64, with_dir: bool) -> FakeSource {
+    let mut src = wind_source();
+    let area = bbox(50.0, -5.0, 51.0, -3.0);
+    let times = vec![wave_from, wave_from + 3 * H];
+    let hs = Grid::new(
+        Quantity::WaveHeight,
+        [50.0, -5.0, 51.0, -3.0],
+        3,
+        2,
+        times.clone(),
+        vec![1.5; 12],
+    )
+    .unwrap();
+    let dir = Grid::new(
+        Quantity::WaveDirection,
+        [50.0, -5.0, 51.0, -3.0],
+        3,
+        2,
+        times.clone(),
+        vec![270.0; 12],
+    )
+    .unwrap();
+    let mk = |id: &str, q: FieldQuantity| {
+        info(
+            id,
+            "org.dhruva.weather",
+            "gfs-00",
+            q,
+            FieldLevel::Surface,
+            T0 - 6 * H,
+            &times,
+            area,
+        )
+    };
+    src.fields.push(mk("hs", FieldQuantity::WaveHeightM));
+    src.sets.push(("hs".into(), grid_set_from_wgrid(&hs, T0)));
+    if with_dir {
+        src.fields
+            .push(mk("dir", FieldQuantity::WaveDirMeanFromDeg));
+        src.sets.push(("dir".into(), grid_set_from_wgrid(&dir, T0)));
+    }
+    src
+}
+
+const WAVES: Want = Want {
+    currents: false,
+    waves: true,
+};
+
+fn load_waves(src: &FakeSource, departure_ms: i64) -> FieldWeather {
+    FieldWeather::load(
+        src,
+        ll(50.2, -4.5),
+        ll(50.6, -3.5),
+        departure_ms,
+        WAVES,
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_wave_forecast_that_does_not_cover_the_departure_is_no_waves() {
+    // waves for the day after; the run leaves now
+    let src = wave_source(T0 + 24 * H, true);
+    let w = load_waves(&src, T0);
+    assert!(w.waves(ll(50.5, -4.0), T0).is_none());
+    assert_eq!(w.used, ["w1"], "a field that was not used is not listed");
+    assert!(
+        w.notes
+            .iter()
+            .any(|n| n.contains("wave limits not checked")),
+        "{:?}",
+        w.notes
+    );
+    // the same fields, covering the departure, are used
+    let src = wave_source(T0, true);
+    let w = load_waves(&src, T0);
+    assert!(w.waves(ll(50.5, -4.0), T0).is_some());
+    assert_eq!(w.used, ["w1", "hs", "dir"]);
+}
+
+#[test]
+fn a_wave_forecast_that_covers_the_departure_wins_over_a_newer_one_that_does_not() {
+    let mut src = wave_source(T0, true);
+    // a newer run of the same dataset that starts a day later
+    let mut late = src.fields.iter().find(|f| f.id == "hs").unwrap().clone();
+    late.id = "hs-late".into();
+    late.meta.run_time_ms = T0;
+    late.meta.valid_times_ms = vec![T0 + 24 * H, T0 + 27 * H];
+    src.fields.push(late);
+    let w = load_waves(&src, T0);
+    assert_eq!(w.used, ["w1", "hs", "dir"]);
+}
+
+#[test]
+fn waves_with_height_but_no_direction_say_the_direction_is_missing() {
+    let src = wave_source(T0, false);
+    let w = load_waves(&src, T0);
+    assert!(w.waves(ll(50.5, -4.0), T0).is_none());
+    assert_eq!(w.used, ["w1"]);
+    assert!(
+        w.notes.iter().any(|n| n.contains("wave direction missing")),
+        "{:?}",
+        w.notes
+    );
+    assert!(
+        w.notes
+            .iter()
+            .any(|n| n.contains("wave limits not checked")),
+        "{:?}",
+        w.notes
+    );
+}
+
+#[test]
+fn the_weather_bytes_are_counted() {
+    let src = wind_source();
+    let w = FieldWeather::load(&src, ll(50.2, -4.5), ll(50.6, -3.5), T0, NO_EXTRAS, None).unwrap();
+    // 2 steps × u,v × 3 × 2 points × 4 bytes
+    assert_eq!(w.bytes, 2 * 2 * 3 * 2 * 4);
+}
+
+#[test]
+fn the_read_stops_at_the_longest_passage_the_settings_allow() {
+    let src = wind_source();
+    FieldWeather::load_within(
+        &src,
+        ll(50.2, -4.5),
+        ll(50.6, -3.5),
+        T0,
+        NO_EXTRAS,
+        None,
+        Limits {
+            until_ms: T0 + H,
+            budget_bytes: 100 * MIB,
+        },
+    )
+    .unwrap();
+    assert_eq!(src.reads.borrow()[0].3, T0 + H);
+    // a passage longer than the forecast reads the whole forecast
+    let src = wind_source();
+    FieldWeather::load_within(
+        &src,
+        ll(50.2, -4.5),
+        ll(50.6, -3.5),
+        T0,
+        NO_EXTRAS,
+        None,
+        Limits {
+            until_ms: T0 + 100 * H,
+            budget_bytes: 100 * MIB,
+        },
+    )
+    .unwrap();
+    assert_eq!(src.reads.borrow()[0].3, T0 + 3 * H);
+}
+
+/// The 40° × 70° box at 0.25° with 241 hourly steps, wind only; nothing
+/// can be read from it.
+fn giant_wind_source() -> FakeSource {
+    let times: Vec<i64> = (0..241).map(|i| T0 - 6 * H + i * H).collect();
+    let mut f = info(
+        "big",
+        "org.dhruva.weather",
+        "gfs-00",
+        FieldQuantity::WindMps,
+        FieldLevel::HeightM(10.0),
+        T0,
+        &times,
+        bbox(10.0, -50.0, 50.0, 20.0),
+    );
+    f.columns = 281;
+    f.rows = 161;
+    FakeSource::new(vec![f], vec![])
+}
+
+#[test]
+fn a_read_that_would_pass_the_budget_is_too_big_before_it_is_made() {
+    let src = giant_wind_source();
+    let e = FieldWeather::load_within(
+        &src,
+        ll(30.0, -30.0),
+        ll(35.0, -10.0),
+        T0,
+        NO_EXTRAS,
+        None,
+        Limits {
+            until_ms: i64::MAX,
+            budget_bytes: 100 * MIB,
+        },
+    )
+    .err()
+    .expect("too big");
+    match &e {
+        WeatherProblem::TooBig {
+            needed_bytes,
+            limit_bytes,
+            wind,
+            ..
+        } => {
+            assert_eq!(*limit_bytes, 100 * MIB);
+            assert!(*needed_bytes > 100 * MIB, "{needed_bytes}");
+            assert_eq!(
+                wind.field_id, "big",
+                "the panel can still name the forecast"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(src.reads.borrow().is_empty(), "nothing was copied");
+    assert!(e.to_string().contains("too big"), "{e}");
+}
+
+#[test]
+fn a_shorter_time_window_makes_the_same_read_fit() {
+    let src = giant_wind_source();
+    // 81 steps of the 241: about 29 MB, 58 MB while it is converted
+    let e = FieldWeather::load_within(
+        &src,
+        ll(30.0, -30.0),
+        ll(35.0, -10.0),
+        T0,
+        NO_EXTRAS,
+        None,
+        Limits {
+            until_ms: T0 + 80 * H,
+            budget_bytes: 100 * MIB,
+        },
+    )
+    .err()
+    .expect("the fake has no grid to give");
+    // it got as far as reading
+    assert!(matches!(e, WeatherProblem::Read(_)), "{e:?}");
+    assert_eq!(src.reads.borrow().len(), 1);
+    assert_eq!(src.reads.borrow()[0].3, T0 + 80 * H);
+}
+
+#[test]
+fn currents_and_waves_count_too() {
+    // wind alone fits in 60 MiB; wind with a current of the same size does not
+    let mut src = giant_wind_source();
+    let mut cur = src.fields[0].clone();
+    cur.id = "cur".into();
+    cur.meta.quantity = FieldQuantity::CurrentMps;
+    cur.meta.level = FieldLevel::Surface;
+    src.fields.push(cur);
+    let limits = Limits {
+        until_ms: T0 + 80 * H,
+        budget_bytes: 60 * MIB,
+    };
+    let want = Want {
+        currents: true,
+        waves: false,
+    };
+    // wind 22 MiB + current 44 MiB (two copies while it is converted)
+    let e = FieldWeather::load_within(
+        &src,
+        ll(30.0, -30.0),
+        ll(35.0, -10.0),
+        T0,
+        want,
+        None,
+        limits,
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(e, WeatherProblem::TooBig { .. }), "{e:?}");
+    assert!(src.reads.borrow().is_empty());
+}
+
+#[test]
+fn a_grid_set_is_turned_into_the_engine_grid_by_value_with_the_same_numbers() {
+    use routing_plugin::fields::grid_from_set;
+    let set = grid_set_from_wgrid(&small_wind(), T0 - H);
+    let a = wgrid_from_grid_set(&set, Quantity::Wind).unwrap();
+    let b = grid_from_set(set, Quantity::Wind).unwrap();
+    assert_eq!(a, b);
+}

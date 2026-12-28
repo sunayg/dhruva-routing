@@ -74,6 +74,13 @@ pub enum WeatherProblem {
     Read(String),
     /// What came back cannot be used.
     Grid(String),
+    /// The copy would pass the run's budget; nothing was read.
+    TooBig {
+        needed_bytes: u64,
+        limit_bytes: u64,
+        wind: Box<Choice>,
+        choices: Vec<Choice>,
+    },
 }
 
 impl core::fmt::Display for WeatherProblem {
@@ -89,6 +96,9 @@ impl core::fmt::Display for WeatherProblem {
             WeatherProblem::BadPosition => f.write_str("The start or end is not a place."),
             WeatherProblem::Read(t) => write!(f, "Could not read the forecast: {t}"),
             WeatherProblem::Grid(t) => write!(f, "The forecast cannot be used: {t}"),
+            WeatherProblem::TooBig { .. } => f.write_str(
+                "Route too big for this device: use a larger time step or a smaller area.",
+            ),
         }
     }
 }
@@ -150,6 +160,71 @@ pub fn grid_set_from_wgrid(g: &Grid, run_time_ms: i64) -> GridSet {
     }
 }
 
+/// What a run may take besides the forecast's own end.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Read no step past the first one at or after this time (the longest
+    /// passage the settings allow).
+    pub until_ms: i64,
+    /// The run's whole budget; the copies of the weather count against it.
+    pub budget_bytes: u64,
+}
+
+impl Limits {
+    pub const NONE: Limits = Limits {
+        until_ms: i64::MAX,
+        budget_bytes: u64::MAX,
+    };
+}
+
+/// Checks the shape of one grid of a set and appends it, north row first
+/// turned south row first, to `values`.
+fn append_grid(
+    values: &mut Vec<f32>,
+    g: &WitGrid,
+    first: (u32, u32, &Bbox),
+    comps: usize,
+) -> Result<(), String> {
+    let (columns, rows, area) = first;
+    let (cols, nrows) = (columns as usize, rows as usize);
+    if (g.columns, g.rows) != (columns, rows) || !same_box(&g.area, area) {
+        return Err("the grids differ in shape or area".to_string());
+    }
+    if g.values.len() != comps * cols * nrows {
+        return Err(format!(
+            "a grid has {} values, {} expected",
+            g.values.len(),
+            comps * cols * nrows
+        ));
+    }
+    for comp in 0..comps {
+        for south_row in 0..nrows {
+            let north_row = nrows - 1 - south_row;
+            let at = comp * cols * nrows + north_row * cols;
+            values.extend_from_slice(&g.values[at..at + cols]);
+        }
+    }
+    Ok(())
+}
+
+fn finish_grid(
+    first: &WitGrid,
+    times: Vec<i64>,
+    values: Vec<f32>,
+    quantity: Quantity,
+) -> Result<Grid, String> {
+    let a = first.area;
+    Grid::new(
+        quantity,
+        [a.south_deg, a.west_deg, a.north_deg, a.east_deg],
+        first.columns,
+        first.rows,
+        times,
+        values,
+    )
+    .map_err(|e| format!("{e:?}"))
+}
+
 /// The field store's grids as the engine's grid: the other way round, and
 /// checked.
 pub fn wgrid_from_grid_set(set: &GridSet, quantity: Quantity) -> Result<Grid, String> {
@@ -157,39 +232,48 @@ pub fn wgrid_from_grid_set(set: &GridSet, quantity: Quantity) -> Result<Grid, St
     if set.valid_times_ms.len() != set.grids.len() {
         return Err("the times and the grids do not match".to_string());
     }
-    let (columns, rows) = (first.columns, first.rows);
-    let (cols, nrows) = (columns as usize, rows as usize);
     let comps = components(quantity);
-    let mut values = Vec::with_capacity(set.grids.len() * comps * cols * nrows);
+    let shape = (first.columns, first.rows, &first.area);
+    let mut values =
+        Vec::with_capacity(set.grids.len() * comps * first.columns as usize * first.rows as usize);
     for g in &set.grids {
-        if (g.columns, g.rows) != (columns, rows) || !same_box(&g.area, &first.area) {
-            return Err("the grids differ in shape or area".to_string());
-        }
-        if g.values.len() != comps * cols * nrows {
-            return Err(format!(
-                "a grid has {} values, {} expected",
-                g.values.len(),
-                comps * cols * nrows
-            ));
-        }
-        for comp in 0..comps {
-            for south_row in 0..nrows {
-                let north_row = nrows - 1 - south_row;
-                let at = comp * cols * nrows + north_row * cols;
-                values.extend_from_slice(&g.values[at..at + cols]);
-            }
+        append_grid(&mut values, g, shape, comps)?;
+    }
+    finish_grid(first, set.valid_times_ms.clone(), values, quantity)
+}
+
+/// The same, taking the set: each grid of it is dropped as soon as it is
+/// copied, so the set and the whole copy are not both full at the end.
+pub fn grid_from_set(set: GridSet, quantity: Quantity) -> Result<Grid, String> {
+    let GridSet {
+        valid_times_ms,
+        grids,
+        ..
+    } = set;
+    if grids.is_empty() {
+        return Err("no grids".to_string());
+    }
+    if valid_times_ms.len() != grids.len() {
+        return Err("the times and the grids do not match".to_string());
+    }
+    let comps = components(quantity);
+    let (columns, rows, area) = (grids[0].columns, grids[0].rows, grids[0].area);
+    let mut values = Vec::with_capacity(grids.len() * comps * columns as usize * rows as usize);
+    let mut head: Option<WitGrid> = None;
+    for g in grids {
+        append_grid(&mut values, &g, (columns, rows, &area), comps)?;
+        if head.is_none() {
+            // keep the shape of the first grid, not its numbers
+            head = Some(WitGrid {
+                area: g.area,
+                columns: g.columns,
+                rows: g.rows,
+                values: Vec::new(),
+            });
         }
     }
-    let a = first.area;
-    Grid::new(
-        quantity,
-        [a.south_deg, a.west_deg, a.north_deg, a.east_deg],
-        columns,
-        rows,
-        set.valid_times_ms.clone(),
-        values,
-    )
-    .map_err(|e| format!("{e:?}"))
+    let first = head.ok_or("no grids")?;
+    finish_grid(&first, valid_times_ms, values, quantity)
 }
 
 // ------------------------------------------------------------------ choosing
@@ -328,6 +412,11 @@ pub struct FieldWeather {
     pub used: Vec<String>,
     /// Things to tell the person ("No wave forecast: …").
     pub notes: Vec<String>,
+    /// Bytes of the copies held.
+    pub bytes: u64,
+    /// The first step the run can start from: the latest first step of the
+    /// wind and (if used) the current.
+    pub starts_ms: i64,
 }
 
 fn read_set(
@@ -341,16 +430,70 @@ fn read_set(
     let set = src
         .read_grid(id, area, from_ms.min(to_ms), to_ms)
         .map_err(|e| read_problem(&e))?;
-    wgrid_from_grid_set(&set, quantity).map_err(WeatherProblem::Grid)
+    grid_from_set(set, quantity).map_err(WeatherProblem::Grid)
+}
+
+fn grid_bytes(g: &Grid) -> u64 {
+    g.values.len() as u64 * 4
+}
+
+/// What reading `f` over `area` and `from…to` will hold, from the field's
+/// own description (nothing is read yet): its points in the area (with a
+/// margin of a point on each edge, as the store gives) times the steps
+/// from the one at or before `from` to the one at or after `to`, times the
+/// components, as f32.
+fn estimate_bytes(f: &FieldInfo, comps: u64, area: &Bbox, from_ms: i64, to_ms: i64) -> u64 {
+    let along = |lo: f64, hi: f64, f_lo: f64, f_hi: f64, n: u32| -> u64 {
+        let n = u64::from(n.max(1));
+        if n == 1 {
+            return 1;
+        }
+        let d = (f_hi - f_lo) / (n - 1) as f64;
+        let overlap = (hi.min(f_hi) - lo.max(f_lo)).max(0.0);
+        if !(d.is_finite() && d > 0.0 && overlap.is_finite()) {
+            return n;
+        }
+        (((overlap / d).ceil() as u64).saturating_add(3)).min(n)
+    };
+    let cols = along(
+        area.west_deg,
+        area.east_deg,
+        f.area.west_deg,
+        f.area.east_deg,
+        f.columns,
+    );
+    let rows = along(
+        area.south_deg,
+        area.north_deg,
+        f.area.south_deg,
+        f.area.north_deg,
+        f.rows,
+    );
+    let t = &f.meta.valid_times_ms;
+    let steps = if t.is_empty() {
+        1
+    } else {
+        let i0 = t.iter().rposition(|&x| x <= from_ms).unwrap_or(0);
+        let i1 = t.iter().position(|&x| x >= to_ms).unwrap_or(t.len() - 1);
+        (i1.max(i0) - i0 + 1) as u64
+    };
+    comps
+        .saturating_mul(cols)
+        .saturating_mul(rows)
+        .saturating_mul(steps)
+        .saturating_mul(4)
 }
 
 /// A scalar or vector field of `quantity` that covers the start, from the
 /// same publisher and dataset as the wind if there is one, else the newest.
+///
+/// With `at_ms`, only a field whose forecast covers that time counts.
 fn same_dataset_first(
     fields: &[FieldInfo],
     quantity: FieldQuantity,
     start: LatLon,
     wind: &Choice,
+    at_ms: Option<i64>,
 ) -> Option<Choice> {
     let mut v: Vec<(bool, Choice)> = fields
         .iter()
@@ -362,6 +505,9 @@ fn same_dataset_first(
         })
         .filter_map(|f| {
             let c = choice_of(f)?;
+            if at_ms.is_some_and(|t| t < c.first_valid_ms || t > c.last_valid_ms) {
+                return None;
+            }
             Some((
                 c.publisher == wind.publisher && c.dataset == wind.dataset,
                 c,
@@ -377,6 +523,14 @@ fn same_dataset_first(
     v.into_iter().next().map(|(_, c)| c)
 }
 
+/// One read planned: which field, as which quantity, how many components.
+struct Plan {
+    field_id: String,
+    quantity: Quantity,
+    comps: u64,
+    to_ms: i64,
+}
+
 impl FieldWeather {
     /// Reads the weather for a run from `departure_ms` to the end of the
     /// forecast: one `read-grid` for each quantity, no more, as the run's own
@@ -389,6 +543,24 @@ impl FieldWeather {
         want: Want,
         pinned: Option<&str>,
     ) -> Result<FieldWeather, WeatherProblem> {
+        FieldWeather::load_within(src, start, end, departure_ms, want, pinned, Limits::NONE)
+    }
+
+    /// As [`load`](FieldWeather::load), reading no step past `limits.until_ms`
+    /// (the longest passage the settings allow), and refusing with
+    /// [`WeatherProblem::TooBig`], before anything is read, a copy that
+    /// would pass `limits.budget_bytes`. The budget counts what is kept
+    /// plus, for the quantity being converted, the set from the store and
+    /// its copy together.
+    pub fn load_within(
+        src: &dyn FieldSource,
+        start: LatLon,
+        end: LatLon,
+        departure_ms: i64,
+        want: Want,
+        pinned: Option<&str>,
+        limits: Limits,
+    ) -> Result<FieldWeather, WeatherProblem> {
         let fields = src.list_fields().map_err(|e| read_problem(&e))?;
         let choices = wind_choices(&fields, start);
         let wind = pick_wind(&choices, pinned)?.clone();
@@ -397,78 +569,136 @@ impl FieldWeather {
         if clipped {
             notes.push("The forecast area was cut at the pole or at 180°.".to_string());
         }
+        let to_of = |c: &Choice| c.last_valid_ms.min(limits.until_ms);
 
-        let wind_grid = read_set(
-            src,
-            &wind.field_id,
-            area,
-            departure_ms,
-            wind.last_valid_ms,
-            Quantity::Wind,
-        )?;
-        let mut used = vec![wind.field_id.clone()];
-        let mut grids = GridWeather::new(wind_grid).map_err(|e| WeatherProblem::Grid(e.0))?;
-
+        // 1. what will be read
+        let mut plans = vec![Plan {
+            field_id: wind.field_id.clone(),
+            quantity: Quantity::Wind,
+            comps: 2,
+            to_ms: to_of(&wind),
+        }];
         if want.currents {
-            match same_dataset_first(&fields, FieldQuantity::CurrentMps, start, &wind) {
-                Some(c) => {
-                    let g = read_set(
-                        src,
-                        &c.field_id,
-                        area,
-                        departure_ms,
-                        c.last_valid_ms,
-                        Quantity::Current,
-                    )?;
-                    grids = grids
-                        .with_current(g)
-                        .map_err(|e| WeatherProblem::Grid(e.0))?;
-                    used.push(c.field_id);
-                }
+            match same_dataset_first(&fields, FieldQuantity::CurrentMps, start, &wind, None) {
+                Some(c) => plans.push(Plan {
+                    to_ms: to_of(&c),
+                    field_id: c.field_id,
+                    quantity: Quantity::Current,
+                    comps: 2,
+                }),
                 None => notes.push("No current forecast: currents are not used.".to_string()),
             }
         }
-
         if want.waves {
-            let hs = same_dataset_first(&fields, FieldQuantity::WaveHeightM, start, &wind);
-            let dir = same_dataset_first(&fields, FieldQuantity::WaveDirMeanFromDeg, start, &wind);
+            let at = Some(departure_ms);
+            let hs = same_dataset_first(&fields, FieldQuantity::WaveHeightM, start, &wind, at);
+            let dir =
+                same_dataset_first(&fields, FieldQuantity::WaveDirMeanFromDeg, start, &wind, at);
             match (hs, dir) {
                 (Some(hs), Some(dir)) => {
-                    let h = read_set(
-                        src,
-                        &hs.field_id,
-                        area,
-                        departure_ms,
-                        hs.last_valid_ms,
-                        Quantity::WaveHeight,
-                    )?;
-                    let d = read_set(
-                        src,
-                        &dir.field_id,
-                        area,
-                        departure_ms,
-                        dir.last_valid_ms,
-                        Quantity::WaveDirection,
-                    )?;
-                    grids = grids
-                        .with_waves(h, d)
-                        .map_err(|e| WeatherProblem::Grid(e.0))?;
-                    used.push(hs.field_id);
-                    used.push(dir.field_id);
+                    plans.push(Plan {
+                        to_ms: to_of(&hs),
+                        field_id: hs.field_id,
+                        quantity: Quantity::WaveHeight,
+                        comps: 1,
+                    });
+                    plans.push(Plan {
+                        to_ms: to_of(&dir),
+                        field_id: dir.field_id,
+                        quantity: Quantity::WaveDirection,
+                        comps: 1,
+                    });
                 }
-                _ => notes.push(
-                    "No wave forecast: speed not reduced for waves, wave limits not checked"
+                (Some(_), None) => notes.push(
+                    "No wave forecast: wave direction missing, speed not reduced for waves, wave limits not checked"
                         .to_string(),
                 ),
+                (None, _) => {
+                    let any = same_dataset_first(
+                        &fields,
+                        FieldQuantity::WaveHeightM,
+                        start,
+                        &wind,
+                        None,
+                    )
+                    .is_some();
+                    notes.push(if any {
+                        "No wave forecast for the departure time: speed not reduced for waves, wave limits not checked"
+                    } else {
+                        "No wave forecast: speed not reduced for waves, wave limits not checked"
+                    }
+                    .to_string());
+                }
             }
         }
 
+        // 2. what it will hold, before any of it is read
+        let mut kept = 0u64;
+        let mut peak = 0u64;
+        for p in &plans {
+            let b = fields
+                .iter()
+                .find(|f| f.id == p.field_id)
+                .map(|f| estimate_bytes(f, p.comps, &area, departure_ms, p.to_ms))
+                .unwrap_or(0);
+            peak = peak.max(kept.saturating_add(b.saturating_mul(2)));
+            kept = kept.saturating_add(b);
+        }
+        if peak > limits.budget_bytes {
+            return Err(WeatherProblem::TooBig {
+                needed_bytes: peak,
+                limit_bytes: limits.budget_bytes,
+                wind: Box::new(wind),
+                choices,
+            });
+        }
+
+        // 3. read, one quantity at a time
+        let mut used = Vec::new();
+        let mut bytes = 0u64;
+        let mut starts_ms = i64::MIN;
+        let mut grids: Option<GridWeather> = None;
+        let mut pending_hs: Option<Grid> = None;
+        for p in plans {
+            let g = read_set(src, &p.field_id, area, departure_ms, p.to_ms, p.quantity)?;
+            bytes = bytes.saturating_add(grid_bytes(&g));
+            if p.quantity != Quantity::WaveHeight && p.quantity != Quantity::WaveDirection {
+                starts_ms = starts_ms.max(g.step_times_ms.first().copied().unwrap_or(i64::MIN));
+            }
+            used.push(p.field_id);
+            let bad = |e: isochrone::weather::WeatherError| WeatherProblem::Grid(e.0);
+            match p.quantity {
+                Quantity::Wind => grids = Some(GridWeather::new(g).map_err(bad)?),
+                Quantity::Current => {
+                    grids = Some(
+                        grids
+                            .take()
+                            .expect("wind first")
+                            .with_current(g)
+                            .map_err(bad)?,
+                    )
+                }
+                Quantity::WaveHeight => pending_hs = Some(g),
+                _ => {
+                    let hs = pending_hs.take().expect("height before direction");
+                    grids = Some(
+                        grids
+                            .take()
+                            .expect("wind first")
+                            .with_waves(hs, g)
+                            .map_err(bad)?,
+                    )
+                }
+            }
+        }
         Ok(FieldWeather {
-            grids,
+            grids: grids.expect("wind first"),
             wind,
             choices,
             used,
             notes,
+            bytes,
+            starts_ms,
         })
     }
 }

@@ -29,6 +29,7 @@ use isochrone::hazards::{
 };
 use isochrone::mask::Mask;
 use std::cell::{Cell as StdCell, RefCell};
+use std::collections::HashSet;
 
 /// Most legs in one `check-segments` call (the service's limit).
 pub const MAX_BATCH: usize = 10_000;
@@ -73,7 +74,14 @@ impl Default for Policy {
 
 /// Why the charts cannot be used. The text is for the person.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChartError(pub String);
+pub struct ChartError(pub String, bool);
+
+impl ChartError {
+    /// The person cancelled while the charts were being asked.
+    pub fn is_cancelled(&self) -> bool {
+        self.1
+    }
+}
 
 impl core::fmt::Display for ChartError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -100,6 +108,21 @@ pub struct ChartHazards<'a> {
     depth_m: f64,
     failure: RefCell<Option<String>>,
     cancelled: StdCell<bool>,
+    /// The legs the service flagged `base-map-only`, by their end points.
+    base_map: RefCell<HashSet<[u64; 4]>>,
+    base_map_full: StdCell<bool>,
+}
+
+/// Most legs remembered as base-map-only; past it every route is said to
+/// be (the safe side).
+const BASE_MAP_CAP: usize = 100_000;
+
+/// The longest the progress row stays silent while waiting on a busy
+/// service, apart from the call itself: a pause and a call stay within 2 s.
+const MAX_SILENCE_MS: u64 = 1_000;
+
+fn leg_key(a: (f64, f64), b: (f64, f64)) -> [u64; 4] {
+    [a.0.to_bits(), a.1.to_bits(), b.0.to_bits(), b.1.to_bits()]
 }
 
 /// Waits for a busy service: the pause, and what has been waited so far.
@@ -124,6 +147,8 @@ impl<'a> ChartHazards<'a> {
             depth_m: 0.0,
             failure: RefCell::new(None),
             cancelled: StdCell::new(false),
+            base_map: RefCell::new(HashSet::new()),
+            base_map_full: StdCell::new(false),
         };
         let mut wait = h.backoff();
         let depth = loop {
@@ -132,21 +157,26 @@ impl<'a> ChartHazards<'a> {
                 Ok(_) => {
                     return Err(ChartError(
                         "The charts cannot be checked: no usable safety depth".to_string(),
+                        false,
                     ));
                 }
                 Err(HostError::Busy) => {
                     if !h.wait_busy(&mut wait) {
+                        if h.cancelled.get() {
+                            return Err(ChartError("Cancelled.".to_string(), true));
+                        }
                         return Err(ChartError(
                             "The charts cannot be checked: the chart service stayed busy"
                                 .to_string(),
+                            false,
                         ));
                     }
                 }
                 Err(e) => {
-                    return Err(ChartError(format!(
-                        "The charts cannot be checked: {}",
-                        describe(&e)
-                    )));
+                    return Err(ChartError(
+                        format!("The charts cannot be checked: {}", describe(&e)),
+                        false,
+                    ));
                 }
             }
         };
@@ -162,6 +192,31 @@ impl<'a> ChartHazards<'a> {
     /// True if the job was cancelled while the charts were being asked.
     pub fn was_cancelled(&self) -> bool {
         self.cancelled.get()
+    }
+
+    /// Did the service flag a leg of this route (consecutive points) as
+    /// checked against the world base map only?
+    pub fn base_map_only_on(&self, points: &[(f64, f64)]) -> bool {
+        if self.base_map_full.get() {
+            return true;
+        }
+        let set = self.base_map.borrow();
+        !set.is_empty()
+            && points
+                .windows(2)
+                .any(|w| set.contains(&leg_key(w[0], w[1])))
+    }
+
+    fn note_base_map(&self, from: LatLon, to: LatLon) {
+        let mut set = self.base_map.borrow_mut();
+        if set.len() >= BASE_MAP_CAP {
+            self.base_map_full.set(true);
+        } else {
+            set.insert(leg_key(
+                (from.lat_deg, from.lon_deg),
+                (to.lat_deg, to.lon_deg),
+            ));
+        }
     }
 
     /// A call already failed or the job was cancelled: later calls answer
@@ -198,8 +253,19 @@ impl<'a> ChartHazards<'a> {
             ));
             return false;
         }
-        self.io.report(None, CHECKING_CHARTS);
-        self.io.sleep_ms(wait.pause_ms);
+        // The pause in pieces, each with its line, so the row never goes
+        // quiet for long (a call takes time too).
+        let mut left = wait.pause_ms;
+        while left > 0 {
+            self.io.report(None, CHECKING_CHARTS);
+            let ms = left.min(MAX_SILENCE_MS);
+            self.io.sleep_ms(ms);
+            left -= ms;
+            if left > 0 && self.io.cancelled() {
+                self.cancelled.set(true);
+                return false;
+            }
+        }
         wait.waited_ms += wait.pause_ms;
         wait.pause_ms = (wait.pause_ms * 2).min(self.policy.max_backoff_ms);
         true
@@ -263,6 +329,11 @@ impl Hazards for ChartHazards<'_> {
                 .collect();
             match self.calls.check_segments(&asked, &opts) {
                 Ok(answers) if answers.len() == asked.len() => {
+                    for (leg, a) in segments[i..end].iter().zip(&answers) {
+                        if a.base_map_only {
+                            self.note_base_map(leg.from, leg.to);
+                        }
+                    }
                     out.extend(answers.into_iter().map(|a| SegmentCheck {
                         class: engine_class(a.class),
                         first_failure: a.first_fail.map(engine_point),
@@ -315,7 +386,7 @@ impl Hazards for ChartHazards<'_> {
                 Err(_) => return None,
             }
         };
-        decode_mask(&grid, request.west_deg)
+        decode_mask(&grid, request.west_deg, &area, request.cell_deg)
     }
 
     fn safety_depth_m(&self) -> Option<f64> {
@@ -361,7 +432,43 @@ fn wit_area(r: &MaskRequest) -> Option<wit::MaskArea> {
 /// its own codes). The grid hangs from the north edge, so the engine's
 /// south edge is `north - rows * cell`, which may lie past the asked
 /// south (those rows are `check` from the service).
-fn decode_mask(g: &wit::SafetyGrid, engine_west_deg: f64) -> Option<Mask> {
+fn decode_mask(
+    g: &wit::SafetyGrid,
+    engine_west_deg: f64,
+    asked: &wit::MaskArea,
+    asked_cell_deg: f64,
+) -> Option<Mask> {
+    // What came back must be what was asked: the cells are placed by the
+    // area, the size and the counts, so any difference puts land in the
+    // wrong place. Then there is no mask, and every leg is checked.
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-9;
+    if !near(g.cell_deg, asked_cell_deg)
+        || !near(g.area.south_deg, asked.south_deg)
+        || !near(g.area.west_deg, asked.west_deg)
+        || !near(g.area.north_deg, asked.north_deg)
+        || !near(g.area.east_deg, asked.east_deg)
+    {
+        return None;
+    }
+    let width = if asked.east_deg > asked.west_deg {
+        asked.east_deg - asked.west_deg
+    } else {
+        asked.east_deg + 360.0 - asked.west_deg
+    };
+    let height = asked.north_deg - asked.south_deg;
+    let count_ok = |n: u32, len: f64| {
+        let x = len / asked_cell_deg;
+        let n = f64::from(n);
+        let snapped = if (x - x.round()).abs() < 1e-9 {
+            x.round()
+        } else {
+            x.ceil()
+        };
+        n == snapped
+    };
+    if !count_ok(g.columns, width) || !count_ok(g.rows, height) {
+        return None;
+    }
     let (columns, rows) = (g.columns, g.rows);
     let cells = u64::from(columns) * u64::from(rows);
     if cells == 0 || g.cells.len() as u64 != cells.div_ceil(4) {

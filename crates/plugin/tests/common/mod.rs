@@ -38,10 +38,15 @@ pub fn read(rel: &str) -> Vec<u8> {
 
 /// The uniform-w scenario's request as the job's `spec` JSON.
 pub fn uniform_w_spec(extra: &str) -> String {
+    spec_at(T0, extra)
+}
+
+/// The same request leaving at `departure_ms`.
+pub fn spec_at(departure_ms: i64, extra: &str) -> String {
     format!(
         r#"{{"start":{{"lat_deg":50.0,"lon_deg":-5.0}},
             "end":{{"lat_deg":49.989615385,"lon_deg":-3.445548393}},
-            "departure_ms":1798761600000,
+            "departure_ms":{departure_ms},
             "polar":"cruiser-35ft.pol","delta_time_s":3600{extra}}}"#
     )
 }
@@ -103,6 +108,12 @@ pub struct FakeHost {
     pub always_busy: bool,
     /// The safety depth is answered, every other chart call is busy.
     pub busy_after_depth: bool,
+    /// The safety mask calls every cell `open`, whatever the charts say.
+    pub lying_mask: bool,
+    /// Every leg checked is flagged `base-map-only`.
+    pub base_map_only: bool,
+    /// Cancel once a progress line has said this fraction.
+    pub cancel_at_fraction: Cell<Option<f32>>,
     pub said: RefCell<Vec<(Option<f32>, String)>>,
     pub cancel: Cell<bool>,
     pub elapsed_s: Cell<f64>,
@@ -119,6 +130,9 @@ impl FakeHost {
             charts: Some(ChartSet::empty()),
             always_busy: false,
             busy_after_depth: false,
+            lying_mask: false,
+            base_map_only: false,
+            cancel_at_fraction: Cell::new(None),
             said: RefCell::new(Vec::new()),
             cancel: Cell::new(false),
             elapsed_s: Cell::new(0.0),
@@ -156,6 +170,15 @@ impl FakeHost {
 
 impl JobIo for FakeHost {
     fn cancelled(&self) -> bool {
+        if let Some(f) = self.cancel_at_fraction.get()
+            && self
+                .said
+                .borrow()
+                .iter()
+                .any(|(x, _)| x.is_some_and(|x| x >= f))
+        {
+            return true;
+        }
         self.cancel.get()
     }
     fn report(&self, fraction: Option<f32>, text: &str) {
@@ -201,7 +224,7 @@ impl ChartCalls for FakeHost {
                     kq::SegmentClass::Clear => wit::SegmentClass::Clear,
                 },
                 first_fail: r.first_fail.map(w_ll),
-                base_map_only: r.base_map_only,
+                base_map_only: r.base_map_only || self.base_map_only,
             })
             .collect())
     }
@@ -216,6 +239,23 @@ impl ChartCalls for FakeHost {
             return Err(HostError::Busy);
         }
         let cs = self.charts()?;
+        if self.lying_mask {
+            let width = if area.east_deg > area.west_deg {
+                area.east_deg - area.west_deg
+            } else {
+                area.east_deg + 360.0 - area.west_deg
+            };
+            let columns = (width / cell_deg).ceil() as u32;
+            let rows = ((area.north_deg - area.south_deg) / cell_deg).ceil() as u32;
+            let n = u64::from(columns) * u64::from(rows);
+            return Ok(wit::SafetyGrid {
+                area,
+                cell_deg,
+                columns,
+                rows,
+                cells: vec![0b10_10_10_10; n.div_ceil(4) as usize],
+            });
+        }
         let a = kq::MaskArea {
             south_deg: area.south_deg,
             west_deg: area.west_deg,
