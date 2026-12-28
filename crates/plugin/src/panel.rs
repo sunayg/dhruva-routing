@@ -1,0 +1,984 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The panel (design §8.1, §8.3), as a model that makes a plain tree of
+//! nodes for each state: plan, run, result and each problem. It follows
+//! the prototype the user approved, with every text as short as possible
+//! (`text.rs`). Native tests look at the tree; the glue in `plugin.rs`
+//! sends it to the host and does the [`Effect`]s.
+//!
+//! Night, Dusk and the sizes are the host's job, not the plugin's.
+//!
+//! **Cancel** while a run goes is the host's: the progress node carries the
+//! job's id, and a press cannot reach the plugin while its job holds it.
+
+use crate::job::{ForecastInfo, Pos, RunSpec, SideSpec, Summary, WaypointSpec};
+use crate::keep::Boats;
+use crate::layers::Mark;
+use crate::progress::clock_text;
+use crate::text;
+use dhruva_plugin_sdk::prelude::*;
+use isochrone::geo::LatLon as GeoLatLon;
+
+const HOUR_MS: i64 = 3_600_000;
+const DAY_MS: i64 = 86_400_000;
+/// Rows of the legs table.
+const MAX_LEG_ROWS: usize = 24;
+/// A row of the legs table about every this long.
+const LEG_ROW_EVERY_MS: i64 = 2 * HOUR_MS;
+
+/// What the panel needs to know from outside, each time it is drawn.
+#[derive(Clone, Debug)]
+pub struct Env {
+    /// The boat's position, if there is a fix.
+    pub boat_fix: Option<Pos>,
+    pub now_ms: i64,
+    pub boats: Boats,
+    /// The wind forecasts that cover the start, newest first.
+    pub forecasts: Vec<ForecastInfo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopKind {
+    /// Pass through a point.
+    Via,
+    Stop,
+    /// Leave a mark to port or starboard.
+    Round,
+    /// Pass between two points.
+    Gate,
+}
+
+const KINDS: [StopKind; 4] = [
+    StopKind::Via,
+    StopKind::Stop,
+    StopKind::Round,
+    StopKind::Gate,
+];
+
+/// One stop, via mark or gate, as set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub kind: StopKind,
+    pub at: Option<Pos>,
+    /// The second end of a gate.
+    pub b: Option<Pos>,
+    pub stay_h: f64,
+    pub side: SideSpec,
+    pub clearance_nm: f64,
+}
+
+impl Row {
+    fn new() -> Row {
+        Row {
+            kind: StopKind::Via,
+            at: None,
+            b: None,
+            stay_h: 1.0,
+            side: SideSpec::Port,
+            clearance_nm: 0.2,
+        }
+    }
+
+    fn set(&self) -> bool {
+        self.at.is_some() && (self.kind != StopKind::Gate || self.b.is_some())
+    }
+}
+
+/// What the person has set.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    pub from: Option<Pos>,
+    pub to: Option<Pos>,
+    pub rows: Vec<Row>,
+    pub leave_ms: Option<i64>,
+    /// Which forecast, of those that cover the start.
+    pub wind: usize,
+}
+
+/// What Compute asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ComputeRequest {
+    /// Not yet: why, in a few words.
+    Blocked(&'static str),
+    /// Ready to run with this request. The plugin cannot start a job from
+    /// a panel press yet; the host would take the spec.
+    NeedsHost(RunSpec),
+}
+
+fn start_of(plan: &Plan, env: &Env) -> Option<Pos> {
+    plan.from.or(env.boat_fix)
+}
+
+/// Why Compute is off, if it is.
+fn why_off(plan: &Plan, env: &Env) -> Option<&'static str> {
+    if plan.to.is_none() {
+        Some(text::WHY_NO_END)
+    } else if start_of(plan, env).is_none() {
+        Some(text::WHY_NO_START)
+    } else if env.boats.chosen_file().is_none() {
+        Some(text::WHY_NO_BOAT)
+    } else if env.forecasts.is_empty() {
+        Some(text::WHY_NO_WIND)
+    } else if plan.rows.iter().any(|r| !r.set()) {
+        Some(text::WHY_STOP_UNSET)
+    } else {
+        None
+    }
+}
+
+/// The one place Compute goes through. A panel press cannot start a job
+/// yet (the API has no call for it): the answer is the request the host
+/// would run, and [`Model::act`] turns it into "Needs host support". When
+/// the API exists, starting the job is a one-line change at the caller.
+pub fn request_compute(plan: &Plan, env: &Env) -> ComputeRequest {
+    if let Some(why) = why_off(plan, env) {
+        return ComputeRequest::Blocked(why);
+    }
+    let (Some(start), Some(end), Some(polar)) =
+        (start_of(plan, env), plan.to, env.boats.chosen_file())
+    else {
+        return ComputeRequest::Blocked(text::WHY_NO_END);
+    };
+    let waypoints = plan
+        .rows
+        .iter()
+        .filter_map(|r| {
+            let at = r.at?;
+            Some(match r.kind {
+                StopKind::Via => WaypointSpec::Via { at, name: None },
+                StopKind::Stop => WaypointSpec::Stop {
+                    at,
+                    name: None,
+                    stay_h: r.stay_h,
+                },
+                StopKind::Round => WaypointSpec::Round {
+                    at,
+                    side: r.side,
+                    clearance_nm: r.clearance_nm,
+                    name: None,
+                },
+                StopKind::Gate => WaypointSpec::Between {
+                    a: at,
+                    b: r.b?,
+                    clearance_nm: r.clearance_nm,
+                    name: None,
+                },
+            })
+        })
+        .collect();
+    ComputeRequest::NeedsHost(RunSpec {
+        start,
+        end,
+        departure_ms: plan.leave_ms.unwrap_or(env.now_ms),
+        polar: polar.to_string(),
+        via: Vec::new(),
+        waypoints,
+        delta_time_s: None,
+        currents: false,
+        waves: false,
+        wind_field: env
+            .forecasts
+            .get(plan.wind.min(env.forecasts.len().saturating_sub(1)))
+            .map(|f| f.field_id.clone()),
+        min_depth_m: None,
+        clearance_m: None,
+        avoid_unknown: false,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct RunView {
+    job: u64,
+    stage: String,
+    sub: String,
+    fraction: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProblemKind {
+    Cancelled,
+    Background,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Done {
+    summary: Summary,
+    /// How old a result kept from before is.
+    age_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum View {
+    Plan,
+    Run(RunView),
+    Done(Done),
+    Problem { text: String, kind: ProblemKind },
+}
+
+/// What the glue does for a press.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    /// Open the file picker for a polar.
+    PickBoat,
+    ChooseBoat(usize),
+    /// Propose the result as a draft route.
+    Save,
+    /// Take the run off the chart.
+    Clear,
+}
+
+pub struct Model {
+    plan: Plan,
+    view: View,
+    stale: bool,
+    drafted: bool,
+    note: Option<(Level, String)>,
+    last: Option<Summary>,
+}
+
+impl Default for Model {
+    fn default() -> Model {
+        Model::new()
+    }
+}
+
+fn pos(p: LatLon) -> Pos {
+    Pos {
+        lat_deg: p.lat_deg,
+        lon_deg: p.lon_deg,
+    }
+}
+
+fn wit(p: Pos) -> LatLon {
+    LatLon {
+        lat_deg: p.lat_deg,
+        lon_deg: p.lon_deg,
+    }
+}
+
+fn geo(p: Pos) -> GeoLatLon {
+    GeoLatLon {
+        lat_deg: p.lat_deg,
+        lon_deg: p.lon_deg,
+    }
+}
+
+fn node(id: &str, kind: UiKind) -> Node {
+    Node::new(id, kind, Vec::new())
+}
+
+fn txt(id: &str, s: &str, style: TextStyle) -> Node {
+    node(
+        id,
+        UiKind::Text(UiText {
+            text: s.to_string(),
+            style,
+        }),
+    )
+}
+
+fn status(id: &str, level: Level, s: &str) -> Node {
+    node(
+        id,
+        UiKind::Status(UiStatus {
+            level,
+            text: s.to_string(),
+        }),
+    )
+}
+
+fn btn(id: &str, label: &str, style: ButtonStyle) -> Node {
+    node(
+        id,
+        UiKind::Button(UiButton {
+            label: label.to_string(),
+            style,
+        }),
+    )
+}
+
+fn column(id: &str, children: Vec<Node>) -> Node {
+    Node::new(id, UiKind::Column, children)
+}
+
+fn row(id: &str, children: Vec<Node>) -> Node {
+    Node::new(id, UiKind::Row, children)
+}
+
+fn position(id: &str, label: &str, at: Option<Pos>) -> Node {
+    node(
+        id,
+        UiKind::Position(UiPosition {
+            label: label.to_string(),
+            at: at.map(wit),
+        }),
+    )
+}
+
+fn choice(id: &str, label: &str, options: &[&str], selected: usize) -> Node {
+    node(
+        id,
+        UiKind::Choice(UiChoice {
+            label: label.to_string(),
+            options: options.iter().map(|s| s.to_string()).collect(),
+            selected: selected as u32,
+        }),
+    )
+}
+
+fn number(id: &str, label: &str, v: f64, (min, max, step): (f64, f64, f64), q: Quantity) -> Node {
+    node(
+        id,
+        UiKind::Number(UiNumber {
+            label: label.to_string(),
+            value: v,
+            min,
+            max,
+            step,
+            quantity: q,
+            slider: false,
+        }),
+    )
+}
+
+/// "SW" for a wind from 225°.
+fn compass(deg: f64) -> &'static str {
+    const P: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+    P[(((deg.rem_euclid(360.0) + 22.5) / 45.0) as usize) % 8]
+}
+
+fn age_text(ms: i64) -> String {
+    let m = (ms.max(0) + 30_000) / 60_000;
+    if m < 60 {
+        text::age_min(m)
+    } else if m < 48 * 60 {
+        text::age_h(m / 60)
+    } else {
+        text::age_d(m / (24 * 60))
+    }
+}
+
+fn hhmm(ms: i64) -> String {
+    let m = ms.rem_euclid(DAY_MS) / 60_000;
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+fn side_index(s: SideSpec) -> usize {
+    match s {
+        SideSpec::Port => 0,
+        SideSpec::Starboard => 1,
+    }
+}
+
+impl Model {
+    pub fn new() -> Model {
+        Model {
+            plan: Plan::default(),
+            view: View::Plan,
+            stale: false,
+            drafted: false,
+            note: None,
+            last: None,
+        }
+    }
+
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    /// The last good result (kept while a later run fails).
+    pub fn last_result(&self) -> Option<&Summary> {
+        self.last.as_ref()
+    }
+
+    pub fn is_running(&self) -> bool {
+        matches!(self.view, View::Run(_))
+    }
+
+    pub fn is_done(&self) -> bool {
+        matches!(self.view, View::Done(_))
+    }
+
+    pub fn set_stale(&mut self, stale: bool) {
+        self.stale = stale;
+    }
+
+    pub fn mark_drafted(&mut self) {
+        self.drafted = true;
+    }
+
+    pub fn is_drafted(&self) -> bool {
+        self.drafted
+    }
+
+    // ----------------------------------------------------------- the run
+
+    pub fn start_run(&mut self, job: u64) {
+        self.note = None;
+        self.drafted = false;
+        self.view = View::Run(RunView {
+            job,
+            stage: text::LOADING_WEATHER.to_string(),
+            sub: String::new(),
+            fraction: None,
+        });
+    }
+
+    /// A line of the job's progress: a stage line, or "<time> · <n> nm to
+    /// go" with a fraction.
+    pub fn run_report(&mut self, fraction: Option<f32>, line: &str) {
+        if let View::Run(r) = &mut self.view {
+            if line == text::LOADING_WEATHER || line == text::CHECKING_CHARTS {
+                r.stage = line.to_string();
+                r.sub.clear();
+                r.fraction = None;
+            } else {
+                r.stage = text::BUILDING.to_string();
+                r.sub = line.to_string();
+                r.fraction = fraction;
+            }
+        }
+    }
+
+    /// The run ended with this summary. A result is shown (and kept as the
+    /// last good one); anything else is shown as a problem and the last
+    /// good result stays.
+    pub fn finish(&mut self, s: Summary, age_ms: Option<i64>) {
+        self.note = None;
+        let shown = s.is_result() && matches!(s.status.as_str(), "reached" | "forecast-ended");
+        if shown {
+            self.last = Some(s.clone());
+            self.drafted = false;
+            self.view = View::Done(Done { summary: s, age_ms });
+        } else {
+            let kind = if s.status == "cancelled" {
+                ProblemKind::Cancelled
+            } else {
+                ProblemKind::Other
+            };
+            self.view = View::Problem {
+                text: s.message,
+                kind,
+            };
+        }
+    }
+
+    /// The job ended with an error text.
+    pub fn fail(&mut self, why: &str) {
+        self.note = None;
+        self.view = View::Problem {
+            text: why.to_string(),
+            kind: ProblemKind::Other,
+        };
+    }
+
+    /// A run was cut short: the app was in the background.
+    pub fn background_stop(&mut self) {
+        self.view = View::Problem {
+            text: text::BACKGROUND_STOP.to_string(),
+            kind: ProblemKind::Background,
+        };
+    }
+
+    // ------------------------------------------------------------ marks
+
+    /// The circles and gate lines to draw. Before a run: those the person
+    /// has set. After: the circles, and the gates the run made.
+    pub fn marks(&self) -> Vec<Mark> {
+        let mut out = Vec::new();
+        let done = match &self.view {
+            View::Done(d) => Some(&d.summary),
+            _ => None,
+        };
+        for r in &self.plan.rows {
+            match (r.kind, r.at, r.b) {
+                (StopKind::Round, Some(at), _) => out.push(Mark::Circle {
+                    at: geo(at),
+                    radius_nm: r.clearance_nm,
+                }),
+                (StopKind::Gate, Some(a), Some(b)) if done.is_none() => out.push(Mark::Gate {
+                    a: geo(a),
+                    b: geo(b),
+                }),
+                _ => {}
+            }
+        }
+        if let Some(s) = done {
+            for g in &s.gates {
+                out.push(Mark::Gate {
+                    a: GeoLatLon {
+                        lat_deg: g.a_lat_deg,
+                        lon_deg: g.a_lon_deg,
+                    },
+                    b: GeoLatLon {
+                        lat_deg: g.b_lat_deg,
+                        lon_deg: g.b_lon_deg,
+                    },
+                });
+            }
+        }
+        out
+    }
+
+    // ------------------------------------------------------------ presses
+
+    /// A press, a pick or a typed value. What the glue must do, if
+    /// anything.
+    pub fn act(&mut self, env: &Env, id: &str, a: UiAction) -> Vec<Effect> {
+        if self.is_running() {
+            return Vec::new();
+        }
+        // a note goes at the next change
+        self.note = None;
+        match &self.view {
+            View::Done(_) => return self.act_done(env, id, a),
+            View::Problem { kind, .. } => {
+                let kind = *kind;
+                return self.act_problem(env, id, a, kind);
+            }
+            _ => {}
+        }
+        self.act_plan(env, id, a)
+    }
+
+    fn compute_press(&mut self, env: &Env) {
+        match request_compute(&self.plan, env) {
+            ComputeRequest::Blocked(why) => {
+                self.note = Some((Level::Warning, why.to_string()));
+            }
+            // The one line to change when a panel press can start a job.
+            ComputeRequest::NeedsHost(_spec) => {
+                self.note = Some((Level::Warning, text::NEEDS_HOST.to_string()));
+            }
+        }
+    }
+
+    fn act_done(&mut self, env: &Env, id: &str, _a: UiAction) -> Vec<Effect> {
+        match id {
+            "save" if !self.drafted => vec![Effect::Save],
+            "edit" => {
+                self.view = View::Plan;
+                Vec::new()
+            }
+            "clear" => {
+                self.view = View::Plan;
+                vec![Effect::Clear]
+            }
+            _ => {
+                let _ = env;
+                Vec::new()
+            }
+        }
+    }
+
+    fn act_problem(&mut self, env: &Env, id: &str, _a: UiAction, _k: ProblemKind) -> Vec<Effect> {
+        match id {
+            "again" => {
+                self.view = View::Plan;
+                self.compute_press(env);
+                Vec::new()
+            }
+            "edit" => {
+                self.view = View::Plan;
+                Vec::new()
+            }
+            "clear" => {
+                self.view = View::Plan;
+                vec![Effect::Clear]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn act_plan(&mut self, env: &Env, id: &str, a: UiAction) -> Vec<Effect> {
+        match (id, a) {
+            ("from", UiAction::SetPosition(p)) => self.plan.from = Some(pos(p)),
+            ("to", UiAction::SetPosition(p)) => self.plan.to = Some(pos(p)),
+            ("leave", UiAction::SetDateTime(ms)) => self.plan.leave_ms = Some(ms),
+            ("addStop", UiAction::Press) => self.plan.rows.push(Row::new()),
+            ("boat", UiAction::Press) => return vec![Effect::PickBoat],
+            ("boats", UiAction::SetChoice(i)) => return vec![Effect::ChooseBoat(i as usize)],
+            ("wind", UiAction::SetChoice(i)) => self.plan.wind = i as usize,
+            ("compute", UiAction::Press) => self.compute_press(env),
+            ("settings", UiAction::Press) => {
+                self.note = Some((Level::Info, text::SETTINGS_WHERE.to_string()));
+            }
+            (id, a) => self.act_row(id, a),
+        }
+        Vec::new()
+    }
+
+    /// `stop<i>-<part>`.
+    fn act_row(&mut self, id: &str, a: UiAction) {
+        let Some(rest) = id.strip_prefix("stop") else {
+            return;
+        };
+        let Some((i, part)) = rest.split_once('-') else {
+            return;
+        };
+        let Ok(i) = i.parse::<usize>() else {
+            return;
+        };
+        if i >= self.plan.rows.len() {
+            return;
+        }
+        if part == "rm" {
+            self.plan.rows.remove(i);
+            return;
+        }
+        let r = &mut self.plan.rows[i];
+        match (part, a) {
+            ("kind", UiAction::SetChoice(k)) => {
+                if let Some(k) = KINDS.get(k as usize) {
+                    r.kind = *k;
+                }
+            }
+            ("at", UiAction::SetPosition(p)) => r.at = Some(pos(p)),
+            ("b", UiAction::SetPosition(p)) => r.b = Some(pos(p)),
+            ("stay", UiAction::SetNumber(h)) if h.is_finite() => r.stay_h = h.clamp(0.0, 240.0),
+            ("side", UiAction::SetChoice(s)) => {
+                r.side = if s == 0 {
+                    SideSpec::Port
+                } else {
+                    SideSpec::Starboard
+                }
+            }
+            ("clear", UiAction::SetNumber(c)) if c.is_finite() => {
+                r.clearance_nm = c.clamp(0.05, 20.0)
+            }
+            _ => {}
+        }
+    }
+
+    // -------------------------------------------------------------- trees
+
+    pub fn tree(&self, env: &Env) -> Node {
+        match &self.view {
+            View::Plan => self.plan_tree(env),
+            View::Run(r) => run_tree(r),
+            View::Done(d) => self.done_tree(d),
+            View::Problem { text, kind } => problem_tree(text, *kind),
+        }
+    }
+
+    fn plan_tree(&self, env: &Env) -> Node {
+        let plan = &self.plan;
+        let mut c = Vec::new();
+        let from_label = if plan.from.is_none() {
+            text::FROM_BOAT
+        } else {
+            text::FROM
+        };
+        c.push(position("from", from_label, start_of(plan, env)));
+        c.push(position("to", text::TO, plan.to));
+        for (i, r) in plan.rows.iter().enumerate() {
+            c.push(self.row_tree(i, r));
+        }
+        c.push(btn("addStop", text::ADD_STOP, ButtonStyle::Normal));
+        c.push(node(
+            "leave",
+            UiKind::DateTime(UiDateTime {
+                label: text::LEAVE.to_string(),
+                utc_ms: plan.leave_ms.unwrap_or(env.now_ms),
+            }),
+        ));
+        if env.boats.len() >= 2 {
+            c.push(choice(
+                "boats",
+                text::BOATS,
+                &env.boats.names(),
+                env.boats.chosen_index().unwrap_or(0),
+            ));
+        }
+        c.push(node(
+            "boat",
+            UiKind::File(UiFile {
+                label: if env.boats.is_empty() {
+                    text::ADD_BOAT.to_string()
+                } else {
+                    text::BOAT.to_string()
+                },
+                name: env.boats.chosen_name().map(str::to_string),
+            }),
+        ));
+        c.extend(wind_nodes(plan, env));
+        let why = why_off(plan, env);
+        c.push(btn(
+            "compute",
+            text::COMPUTE,
+            if why.is_none() {
+                ButtonStyle::Primary
+            } else {
+                ButtonStyle::Normal
+            },
+        ));
+        if let Some(w) = why {
+            c.push(txt("why", w, TextStyle::Caption));
+        }
+        if let Some((level, t)) = &self.note {
+            c.push(status("note", *level, t));
+        }
+        c.push(btn("settings", text::ROUTE_SETTINGS, ButtonStyle::Normal));
+        column("root", c)
+    }
+
+    fn row_tree(&self, i: usize, r: &Row) -> Node {
+        let n = i + 1;
+        let title = if r.kind == StopKind::Stop {
+            text::default_stop(n)
+        } else {
+            text::default_via(n)
+        };
+        let id = |p: &str| format!("stop{i}-{p}");
+        let mut c = vec![choice(
+            &id("kind"),
+            text::KIND,
+            &[
+                text::KIND_VIA,
+                text::KIND_STOP,
+                text::KIND_ROUND,
+                text::KIND_GATE,
+            ],
+            KINDS.iter().position(|k| *k == r.kind).unwrap_or(0),
+        )];
+        if r.kind == StopKind::Gate {
+            c.push(position(&id("at"), text::POINT_A, r.at));
+            c.push(position(&id("b"), text::POINT_B, r.b));
+        } else {
+            c.push(position(&id("at"), text::AT, r.at));
+        }
+        match r.kind {
+            StopKind::Stop => c.push(number(
+                &id("stay"),
+                text::STAY_H,
+                r.stay_h,
+                (0.0, 240.0, 0.5),
+                Quantity::DurationH,
+            )),
+            StopKind::Round => {
+                c.push(choice(
+                    &id("side"),
+                    text::SIDE,
+                    &[text::SIDE_PORT, text::SIDE_STARBOARD],
+                    side_index(r.side),
+                ));
+                c.push(number(
+                    &id("clear"),
+                    text::CLEARANCE_NM,
+                    r.clearance_nm,
+                    (0.05, 20.0, 0.05),
+                    Quantity::DistanceNm,
+                ));
+            }
+            StopKind::Gate => c.push(number(
+                &id("clear"),
+                text::CLEARANCE_NM,
+                r.clearance_nm,
+                (0.05, 20.0, 0.05),
+                Quantity::DistanceNm,
+            )),
+            StopKind::Via => {}
+        }
+        c.push(btn(&id("rm"), text::REMOVE, ButtonStyle::Normal));
+        Node::new(format!("stop{i}"), UiKind::Section(title), c)
+    }
+
+    fn done_tree(&self, d: &Done) -> Node {
+        let s = &d.summary;
+        let mut c = vec![txt("big", &s.message, TextStyle::Heading)];
+        if let Some(age) = d.age_ms {
+            c.push(status("age", Level::Info, &text::last_run(&age_text(age))));
+        }
+        if self.stale {
+            c.push(status("stale", Level::Warning, text::STATE_STALE));
+        }
+        c.push(node("facts", UiKind::Facts(facts(s))));
+        for (i, w) in s.warnings.iter().enumerate() {
+            c.push(status(&format!("warn{i}"), Level::Warning, &w.text));
+        }
+        c.push(row(
+            "btns",
+            vec![
+                btn(
+                    "save",
+                    if self.drafted {
+                        text::IN_DRAFTS
+                    } else {
+                        text::SAVE_AS_ROUTE
+                    },
+                    if self.drafted {
+                        ButtonStyle::Normal
+                    } else {
+                        ButtonStyle::Primary
+                    },
+                ),
+                btn("edit", text::CHANGE, ButtonStyle::Normal),
+            ],
+        ));
+        c.push(Node::new(
+            "legs",
+            UiKind::Section(text::LEGS.to_string()),
+            vec![node(
+                "legsT",
+                UiKind::Table(UiTable {
+                    columns: [
+                        text::COL_TIME,
+                        text::COL_WIND,
+                        text::COL_TWA,
+                        text::COL_SPEED,
+                        text::COL_DEPTH,
+                    ]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect(),
+                    rows: leg_rows(s),
+                }),
+            )],
+        ));
+        c.push(btn("clear", text::CLEAR, ButtonStyle::Normal));
+        column("root", c)
+    }
+}
+
+fn wind_nodes(plan: &Plan, env: &Env) -> Vec<Node> {
+    let Some(f) = env
+        .forecasts
+        .get(plan.wind.min(env.forecasts.len().saturating_sub(1)))
+    else {
+        return vec![status("wx", Level::Warning, text::WHY_NO_WIND)];
+    };
+    let mut out = Vec::new();
+    if env.forecasts.len() >= 2 {
+        let names: Vec<&str> = env.forecasts.iter().map(|f| f.model.as_str()).collect();
+        out.push(choice(
+            "wind",
+            text::WIND,
+            &names,
+            plan.wind.min(env.forecasts.len() - 1),
+        ));
+    }
+    out.push(node(
+        "wx",
+        UiKind::Facts(vec![
+            (text::WIND.to_string(), f.model.clone()),
+            (
+                text::RUN.to_string(),
+                format!(
+                    "{:02}Z, {} old",
+                    f.run_time_ms.rem_euclid(DAY_MS) / HOUR_MS,
+                    age_text(env.now_ms - f.run_time_ms)
+                ),
+            ),
+            (text::UNTIL.to_string(), clock_text(f.last_valid_ms)),
+        ]),
+    ));
+    out
+}
+
+fn run_tree(r: &RunView) -> Node {
+    column(
+        "root",
+        vec![
+            txt("stage", &r.stage, TextStyle::Heading),
+            txt("sub", &r.sub, TextStyle::Caption),
+            node(
+                "progress",
+                UiKind::Progress(UiProgress {
+                    job: Some(r.job),
+                    fraction: r.fraction,
+                    text: String::new(),
+                }),
+            ),
+        ],
+    )
+}
+
+fn problem_tree(t: &str, kind: ProblemKind) -> Node {
+    let buttons = match kind {
+        ProblemKind::Cancelled => vec![
+            btn("again", text::COMPUTE_AGAIN, ButtonStyle::Primary),
+            btn("clear", text::CLEAR, ButtonStyle::Normal),
+        ],
+        ProblemKind::Background => vec![
+            btn("again", text::RUN_AGAIN, ButtonStyle::Primary),
+            btn("clear", text::CLEAR, ButtonStyle::Normal),
+        ],
+        ProblemKind::Other => vec![
+            btn("edit", text::CHANGE, ButtonStyle::Primary),
+            btn("clear", text::CLEAR, ButtonStyle::Normal),
+        ],
+    };
+    column(
+        "root",
+        vec![status("problem", Level::Warning, t), row("btns", buttons)],
+    )
+}
+
+fn facts(s: &Summary) -> Vec<(String, String)> {
+    let leave = (text::LEAVE.to_string(), clock_text(s.departure_ms));
+    if s.status == "forecast-ended" {
+        return vec![
+            (
+                text::REACHED.to_string(),
+                text::of_nm(s.distance_nm.round() as i64, s.total_nm.round() as i64),
+            ),
+            leave,
+        ];
+    }
+    let end_ms = s
+        .arrival_ms
+        .or_else(|| s.route.last().map(|p| p.time_ms))
+        .unwrap_or(s.departure_ms);
+    let mins = ((end_ms - s.departure_ms).max(0) + 30_000) / 60_000;
+    let hours = (end_ms - s.departure_ms).max(1) as f64 / HOUR_MS as f64;
+    vec![
+        (
+            text::TIME.to_string(),
+            text::hours_min(mins / 60, mins % 60),
+        ),
+        (
+            text::DISTANCE.to_string(),
+            format!("{:.1} nm", s.distance_nm),
+        ),
+        (
+            text::AVERAGE.to_string(),
+            format!("{:.1} kn", s.distance_nm / hours),
+        ),
+        leave,
+    ]
+}
+
+/// A row about every two hours, at most 24: time, wind, angle, speed, and
+/// whether the depth of that leg was checked.
+fn leg_rows(s: &Summary) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    let mut last = i64::MIN;
+    for (i, p) in s.route.iter().enumerate() {
+        let (Some(tws), Some(twd), Some(twa), Some(sog)) =
+            (p.tws_kn, p.twd_deg, p.twa_deg, p.sog_kn)
+        else {
+            continue;
+        };
+        if last != i64::MIN && p.time_ms - last < LEG_ROW_EVERY_MS {
+            continue;
+        }
+        last = p.time_ms;
+        let unchecked = s.route.get(i + 1).is_some_and(|n| n.depth_unchecked);
+        out.push(vec![
+            hhmm(p.time_ms),
+            text::wind_row(tws, compass(twd)),
+            format!("{:.0}°", twa.abs()),
+            format!("{sog:.1} kn"),
+            if unchecked {
+                text::DEPTH_UNKNOWN
+            } else {
+                text::DEPTH_OK
+            }
+            .to_string(),
+        ]);
+        if out.len() >= MAX_LEG_ROWS {
+            break;
+        }
+    }
+    out
+}

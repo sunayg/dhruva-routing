@@ -28,6 +28,11 @@ pub const KIND_VIA: &str = "Via";
 pub const KIND_STOP: &str = "Stop";
 pub const KIND_ROUND: &str = "Round";
 pub const KIND_GATE: &str = "Gate";
+pub const KIND: &str = "Type";
+pub const AT: &str = "At";
+pub const POINT_A: &str = "Point A";
+pub const POINT_B: &str = "Point B";
+pub const WHY_STOP_UNSET: &str = "Set every stop";
 pub const STAY_H: &str = "Stay (h)";
 pub const SIDE: &str = "Leave to";
 pub const SIDE_PORT: &str = "Port";
@@ -71,7 +76,6 @@ pub const COL_SPEED: &str = "Speed";
 pub const COL_DEPTH: &str = "Depth";
 pub const DEPTH_OK: &str = "ok";
 pub const DEPTH_UNKNOWN: &str = "unknown";
-pub const NOW: &str = "now";
 
 // ---- problems
 pub const CANCELLED: &str = "Cancelled";
@@ -294,6 +298,11 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("KIND_STOP", KIND_STOP),
         c("KIND_ROUND", KIND_ROUND),
         c("KIND_GATE", KIND_GATE),
+        c("KIND", KIND),
+        c("AT", AT),
+        c("POINT_A", POINT_A),
+        c("POINT_B", POINT_B),
+        c("WHY_STOP_UNSET", WHY_STOP_UNSET),
         c("STAY_H", STAY_H),
         c("SIDE", SIDE),
         c("SIDE_PORT", SIDE_PORT),
@@ -328,7 +337,6 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("COL_DEPTH", COL_DEPTH),
         c("DEPTH_OK", DEPTH_OK),
         c("DEPTH_UNKNOWN", DEPTH_UNKNOWN),
-        c("NOW", NOW),
         c("CANCELLED", CANCELLED),
         c("BACKGROUND_STOP", BACKGROUND_STOP),
         c("NO_WAY", NO_WAY),
