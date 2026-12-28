@@ -470,11 +470,15 @@ impl Guest for Routing {
 
 impl TimeGuest for Routing {
     // A field the last run read was replaced or dropped: its result is
-    // stale. Nothing re-runs by itself.
+    // stale. The list of fields changed (a forecast came, went or was
+    // replaced): the panel is drawn again, so a new forecast shows at once
+    // and a gone one is said. Nothing re-runs by itself (`jobs.start` is
+    // refused here anyway).
     fn on_time_event(e: TimeEvent) {
         let changed = match e {
             TimeEvent::FieldReplaced(id) => STATE.with(|s| s.borrow_mut().field_replaced(&id)),
             TimeEvent::FieldDropped(id) => STATE.with(|s| s.borrow_mut().field_dropped(&id)),
+            TimeEvent::FieldsChanged => true,
             _ => false,
         };
         if changed {

@@ -654,3 +654,27 @@ fn a_picked_marks_name_is_shown_and_goes_into_the_request_and_the_draft() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_new_forecast_shows_at_once_when_the_list_of_fields_changes() {
+    let d = dir("kp-fields");
+    let mut kit = builder(&d.0).start().unwrap();
+    let wx = |kit: &Kit| find(&panel(kit), "wx").map(|n| n.kind.clone());
+    assert!(
+        matches!(wx(&kit), Some(UiKind::Status { text, .. }) if text == "No forecast here"),
+        "{:?}",
+        wx(&kit)
+    );
+    // a forecast arrives (the panel is not asked to redraw by anything else)
+    seed(&mut kit);
+    assert!(
+        matches!(wx(&kit), Some(UiKind::Status { .. })),
+        "nothing redraws it by itself"
+    );
+    kit.fields_changed().unwrap();
+    match wx(&kit) {
+        Some(UiKind::Facts { rows, .. }) => assert_eq!(rows[0].0, "Wind"),
+        other => panic!("{other:?}"),
+    }
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
