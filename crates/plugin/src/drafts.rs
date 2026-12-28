@@ -35,13 +35,11 @@ pub fn route_draft(s: &Summary) -> Option<DraftRoute> {
     if s.route.is_empty() || s.draft.points.len() < 2 {
         return None;
     }
-    let last = s.draft.points.len() - 1;
     let points = s
         .draft
         .points
         .iter()
-        .enumerate()
-        .map(|(i, p)| {
+        .map(|p| {
             let name = match p.kind.as_str() {
                 "stop" => {
                     let stay = trip::thin::format_stay(p.stay_s.unwrap_or(0));
@@ -55,7 +53,6 @@ pub fn route_draft(s: &Summary) -> Option<DraftRoute> {
                 "via" => p.name.clone(),
                 _ => None,
             };
-            let _ = (i, last);
             DraftPoint {
                 lat_deg: p.lat_deg,
                 lon_deg: p.lon_deg,
@@ -65,7 +62,7 @@ pub fn route_draft(s: &Summary) -> Option<DraftRoute> {
         })
         .collect();
     let leave = clock_text(s.departure_ms);
-    let arrive = clock_text(s.draft.points[last].time_ms);
+    let arrive = clock_text(s.draft.points[s.draft.points.len() - 1].time_ms);
     let note: String = text::draft_note(&leave, &arrive)
         .chars()
         .take(MAX_NOTE_CHARS)

@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! B4 wiring under the Dhruva test kit, with the wasm component: the plan
+//! panel at start, the run and result panels and layers, Save as route,
+//! the picked polar kept in storage, the last result across a restart.
+//! The trees themselves are checked natively in `panel.rs`.
+//!
+//! Needs the wasm: `scripts/build-plugin.sh` first.
+
+mod common;
+
+use common::*;
+use dhruva_plugin_testkit::protocol::{ColourRole, Geometry, ProposedData, UiKind, UiNode, Value};
+use dhruva_plugin_testkit::{Kit, KitBuilder, LatLon, Permission, UiAction};
+use std::path::{Path, PathBuf};
+
+const ALL: &[Permission] = &[
+    Permission::FieldsRead,
+    Permission::ChartQuery,
+    Permission::RoutesRead,
+    Permission::Position,
+    Permission::Propose,
+    Permission::Files,
+];
+const ME: &str = "org.dhruva.routing";
+const RUN_MS: i64 = T0 - 6 * 3_600_000;
+
+fn wasm_path(name: &str) -> PathBuf {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    target.join(format!("plugins/{name}.wasm"))
+}
+
+/// A data folder outside /tmp (RAM), removed at the end.
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir(name: &str) -> Dir {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap();
+    let d = home
+        .join(".cache/dhruva-scratch/routing-plugin-data")
+        .join(format!("{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(
+        d.join("uniform-w.wgrid"),
+        read("testdata/wgrid/uniform-w.wgrid"),
+    )
+    .unwrap();
+    Dir(d)
+}
+
+fn builder(d: &Path) -> KitBuilder {
+    let wasm = Kit::read_wasm(&wasm_path("routing-probe"))
+        .unwrap_or_else(|e| panic!("{e} (run scripts/build-plugin.sh first)"));
+    Kit::builder(wasm)
+        .plugin_id(ME)
+        .permissions(ALL)
+        .data_dir(d)
+        .fix(50.0, -5.0)
+        .memory_bytes(256 * 1024 * 1024)
+        .call_timeout(std::time::Duration::from_secs(600))
+}
+
+fn text(v: Value) -> String {
+    match v {
+        Value::Text(t) => t,
+        other => panic!("not a text: {other:?}"),
+    }
+}
+
+fn seed(kit: &mut Kit) -> String {
+    text(
+        kit.command(
+            "test-seed",
+            &[
+                ("wgrid", Value::Text("uniform-w.wgrid".into())),
+                ("dataset", Value::Text("gfs-00".into())),
+                ("run_time_ms", Value::Text(RUN_MS.to_string())),
+            ],
+        )
+        .unwrap(),
+    )
+}
+
+fn find<'a>(n: &'a UiNode, id: &str) -> Option<&'a UiNode> {
+    if n.id == id {
+        return Some(n);
+    }
+    n.children.iter().find_map(|c| find(c, id))
+}
+
+fn panel(kit: &Kit) -> UiNode {
+    kit.panel("routing").expect("the panel is set")
+}
+
+fn ids(kit: &Kit) -> Vec<String> {
+    panel(kit).children.iter().map(|c| c.id.clone()).collect()
+}
+
+fn texts(kit: &Kit) -> Vec<String> {
+    fn walk(n: &UiNode, out: &mut Vec<String>) {
+        match &n.kind {
+            UiKind::Text { text, .. } | UiKind::Status { text, .. } => out.push(text.clone()),
+            UiKind::Button { label, .. } => out.push(label.clone()),
+            _ => {}
+        }
+        n.children.iter().for_each(|c| walk(c, out));
+    }
+    let mut v = Vec::new();
+    walk(&panel(kit), &mut v);
+    v
+}
+
+fn press(kit: &mut Kit, id: &str) {
+    kit.ui("routing", id, UiAction::Press).unwrap();
+}
+
+fn set_to(kit: &mut Kit) {
+    kit.ui(
+        "routing",
+        "to",
+        UiAction::SetPosition(LatLon {
+            lat_deg: 49.989615385,
+            lon_deg: -3.445548393,
+        }),
+    )
+    .unwrap();
+}
+
+/// A boat picked, a forecast seeded, a place to go.
+fn ready(d: &Dir) -> Kit {
+    let polar = read("testdata/polars/cruiser-35ft.pol");
+    let mut kit = builder(&d.0)
+        .picked_file("cruiser-35ft.pol", polar)
+        .start()
+        .unwrap();
+    seed(&mut kit);
+    press(&mut kit, "boat");
+    set_to(&mut kit);
+    kit
+}
+
+fn spec(polar: &str) -> String {
+    format!(
+        r#"{{"start":{{"lat_deg":50.0,"lon_deg":-5.0}},
+            "end":{{"lat_deg":49.989615385,"lon_deg":-3.445548393}},
+            "departure_ms":{T0},"polar":"{polar}","delta_time_s":3600,
+            "waypoints":[{{"kind":"stop","at":{{"lat_deg":50.0,"lon_deg":-4.4}},
+                           "name":"Cowes","stay_h":12.0}}]}}"#
+    )
+}
+
+fn run_job(kit: &mut Kit, job: u64) -> routing_plugin::job::Summary {
+    let polar = kit_polar(kit);
+    let v = kit
+        .job(job, "compute", &[("spec", Value::Text(spec(&polar)))])
+        .unwrap();
+    serde_json::from_str(&text(v)).unwrap()
+}
+
+/// The kept copy's name, from the folder.
+fn kit_polar(kit: &Kit) -> String {
+    let p = kit.data_path().unwrap().join("polars");
+    let mut v: Vec<_> = std::fs::read_dir(p)
+        .expect("a kept polar")
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    v.sort();
+    format!("polars/{}", v[0])
+}
+
+#[test]
+fn at_the_start_the_plan_is_set_and_the_layers_are_offered() {
+    let d = dir("kp-init");
+    let kit = builder(&d.0).start().unwrap();
+    assert_eq!(
+        ids(&kit),
+        [
+            "from", "to", "addStop", "leave", "boat", "wx", "compute", "why", "settings"
+        ]
+    );
+    let layers: Vec<_> = kit.offers().layers.iter().map(|l| l.id.as_str()).collect();
+    assert_eq!(layers, ["isochrones", "route", "limits"]);
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn the_picked_polar_is_copied_into_storage_and_the_panel_names_it() {
+    let d = dir("kp-pick");
+    let kit = ready(&d);
+    let kept = kit.data_path().unwrap().join("polars/cruiser-35ft.pol");
+    assert_eq!(
+        std::fs::read(kept).unwrap(),
+        read("testdata/polars/cruiser-35ft.pol")
+    );
+    match &find(&panel(&kit), "boat").unwrap().kind {
+        UiKind::File { name, .. } => assert_eq!(name.as_deref(), Some("cruiser-35ft.pol")),
+        other => panic!("{other:?}"),
+    }
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn a_file_that_is_not_a_polar_is_refused_in_a_few_words() {
+    let d = dir("kp-badpolar");
+    let mut kit = builder(&d.0)
+        .picked_file("notes.txt", b"hello".to_vec())
+        .start()
+        .unwrap();
+    press(&mut kit, "boat");
+    assert!(
+        texts(&kit).contains(&"Not a polar file".to_string()),
+        "{:?}",
+        texts(&kit)
+    );
+    assert!(!kit.data_path().unwrap().join("polars").exists());
+}
+
+#[test]
+fn the_compute_press_says_it_needs_host_support_and_starts_nothing() {
+    let d = dir("kp-compute");
+    let mut kit = ready(&d);
+    press(&mut kit, "compute");
+    assert!(
+        texts(&kit).contains(&"Needs host support".to_string()),
+        "{:?}",
+        texts(&kit)
+    );
+    assert!(kit.progress().is_empty(), "no job was started");
+}
+
+#[test]
+fn a_run_sets_the_run_panel_the_isochrones_then_the_result_and_the_route() {
+    let d = dir("kp-run");
+    let mut kit = ready(&d);
+    let s = run_job(&mut kit, 3);
+    assert_eq!(s.status, "reached", "{}", s.message);
+    // the isochrones are a timed layer
+    let iso = kit.layer("isochrones").expect("isochrones");
+    assert!(iso.features.len() > 10);
+    assert_eq!(iso.times.len(), iso.features.len());
+    assert!(kit.layer_replacements("isochrones") >= 1);
+    // the route: primary, one line when depths are known
+    let route = kit.layer("route").expect("the route");
+    assert!(
+        route
+            .features
+            .iter()
+            .all(|f| matches!(f.role, ColourRole::Primary | ColourRole::Caution))
+    );
+    // the stop is on the chart's limits? (a stop has no circle) none drawn
+    assert!(kit.layer("limits").is_none() || kit.layer("limits").unwrap().features.is_empty());
+    // the panel now shows the result
+    let t = texts(&kit);
+    assert!(t[0].starts_with("Arrive "), "{t:?}");
+    assert!(t.contains(&"Save as route".to_string()));
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+    assert!(kit.faults().is_empty());
+}
+
+#[test]
+fn unknown_depth_legs_are_dashed_in_caution_on_the_chart() {
+    let d = dir("kp-dash");
+    let mut kit = ready(&d);
+    run_job(&mut kit, 4);
+    let route = kit.layer("route").unwrap();
+    // no charts in this kit: every leg is of unknown depth
+    assert!(
+        route
+            .features
+            .iter()
+            .any(|f| matches!(f.role, ColourRole::Caution)
+                && matches!(&f.geometry, Geometry::Polyline { style, .. }
+            if matches!(style, dhruva_plugin_testkit::protocol::LineStyle::Dash)))
+    );
+}
+
+#[test]
+fn save_as_route_proposes_a_named_draft_with_etas_and_activates_nothing() {
+    let d = dir("kp-save");
+    let mut kit = ready(&d);
+    run_job(&mut kit, 5);
+    assert!(kit.drafts().is_empty());
+    press(&mut kit, "save");
+    let drafts = kit.drafts();
+    assert_eq!(drafts.len(), 1);
+    match &drafts[0].proposal.data {
+        ProposedData::NewNamedRoute(r) => {
+            assert!(r.name.starts_with("Weather route to "), "{}", r.name);
+            let names: Vec<_> = r.points.iter().filter_map(|p| p.name.as_deref()).collect();
+            assert!(names.contains(&"Cowes, stop 12 h"), "{names:?}");
+            assert_eq!(r.points[0].eta_ms, Some(T0));
+            assert!(r.points.iter().all(|p| p.eta_ms.is_some()));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        drafts[0]
+            .proposal
+            .note
+            .as_deref()
+            .unwrap()
+            .starts_with("Leave ")
+    );
+    assert!(texts(&kit).contains(&"In drafts".to_string()));
+    // pressing again does not propose again
+    press(&mut kit, "save");
+    assert_eq!(kit.drafts().len(), 1);
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn a_mark_to_round_draws_its_circle_as_soon_as_it_is_set() {
+    let d = dir("kp-limits");
+    let mut kit = builder(&d.0).start().unwrap();
+    press(&mut kit, "addStop");
+    kit.ui("routing", "stop0-kind", UiAction::SetChoice(2))
+        .unwrap();
+    assert!(kit.layer("limits").is_none());
+    kit.ui(
+        "routing",
+        "stop0-at",
+        UiAction::SetPosition(LatLon {
+            lat_deg: 50.0,
+            lon_deg: -4.2,
+        }),
+    )
+    .unwrap();
+    let l = kit.layer("limits").expect("the circle");
+    assert!(matches!(l.features[0].geometry, Geometry::Polygon { .. }));
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn the_last_result_and_the_boats_survive_a_restart() {
+    let d = dir("kp-restart");
+    {
+        let mut kit = ready(&d);
+        run_job(&mut kit, 6);
+        press(&mut kit, "save");
+    }
+    let kit = builder(&d.0).start().unwrap();
+    let t = texts(&kit);
+    assert!(t.iter().any(|x| x.starts_with("Last run, ")), "{t:?}");
+    assert!(
+        t.contains(&"In drafts".to_string()),
+        "drafted survives: {t:?}"
+    );
+    assert!(
+        kit.layer("route").is_some(),
+        "the route is back on the chart"
+    );
+    // and the boat is still chosen once the person goes back to the plan
+    let mut kit = kit;
+    press(&mut kit, "edit");
+    match &find(&panel(&kit), "boat").unwrap().kind {
+        UiKind::File { name, .. } => assert_eq!(name.as_deref(), Some("cruiser-35ft.pol")),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn clear_takes_the_run_off_the_chart_and_forgets_it() {
+    let d = dir("kp-clear");
+    let mut kit = ready(&d);
+    run_job(&mut kit, 7);
+    press(&mut kit, "clear");
+    assert!(kit.layer("route").is_none() || kit.layer("route").unwrap().features.is_empty());
+    assert!(!kit.data_path().unwrap().join("last.json").exists());
+    assert!(ids(&kit).contains(&"compute".to_string()));
+    let kit2 = builder(&d.0).start().unwrap();
+    assert!(
+        ids(&kit2).contains(&"compute".to_string()),
+        "nothing comes back"
+    );
+}
+
+#[test]
+fn a_run_mark_left_behind_says_the_app_was_in_the_background() {
+    let d = dir("kp-bg");
+    std::fs::write(d.0.join("running"), b"1").unwrap();
+    let kit = builder(&d.0).start().unwrap();
+    assert!(
+        texts(&kit).contains(&"Stopped: app in background".to_string()),
+        "{:?}",
+        texts(&kit)
+    );
+    assert!(texts(&kit).contains(&"Run again".to_string()));
+    // told once
+    assert!(!d.0.join("running").exists());
+    let kit2 = builder(&d.0).start().unwrap();
+    assert!(ids(&kit2).contains(&"compute".to_string()));
+}
+
+#[test]
+fn a_cancelled_run_is_a_status_with_compute_again_and_clear() {
+    let d = dir("kp-cancel");
+    let mut kit = ready(&d);
+    kit.cancel_job(8);
+    let polar = kit_polar(&kit);
+    let v = kit
+        .job(8, "compute", &[("spec", Value::Text(spec(&polar)))])
+        .unwrap();
+    let s: routing_plugin::job::Summary = serde_json::from_str(&text(v)).unwrap();
+    assert_eq!(s.status, "cancelled");
+    assert_eq!(texts(&kit), ["Cancelled", "Compute again", "Clear"]);
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}

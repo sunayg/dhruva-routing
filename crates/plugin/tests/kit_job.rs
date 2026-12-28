@@ -123,14 +123,22 @@ fn compute(kit: &mut Kit, job: u64, spec: &str) -> Result<Summary, CallError> {
 
 fn panel_text(kit: &Kit) -> String {
     fn walk(n: &UiNode, out: &mut Vec<String>) {
-        if let UiKind::Text { text, .. } = &n.kind {
-            out.push(text.clone());
+        match &n.kind {
+            UiKind::Text { text, .. } | UiKind::Status { text, .. } => out.push(text.clone()),
+            _ => {}
         }
         n.children.iter().for_each(|c| walk(c, out));
     }
     let mut v = Vec::new();
     walk(&kit.panel("routing").unwrap(), &mut v);
     v.join(" | ")
+}
+
+fn has_node(kit: &Kit, id: &str) -> bool {
+    fn walk(n: &UiNode, id: &str) -> bool {
+        n.id == id || n.children.iter().any(|c| walk(c, id))
+    }
+    walk(&kit.panel("routing").unwrap(), id)
 }
 
 fn status(kit: &mut Kit) -> String {
@@ -193,10 +201,14 @@ fn a_new_forecast_run_makes_the_result_stale_and_compute_again_clears_it() {
     let mut r = rig("stale", None);
     let id = seed(&mut r.kit, "gfs-00", RUN_MS);
     assert_eq!(status(&mut r.kit), "none");
-    assert_eq!(panel_text(&r.kit), "No route yet.");
+    assert!(has_node(&r.kit, "compute"), "the plan");
     compute(&mut r.kit, 1, &uniform_w_spec("")).unwrap();
     assert_eq!(status(&mut r.kit), "fresh");
-    assert_eq!(panel_text(&r.kit), "Route ready.");
+    assert!(
+        panel_text(&r.kit).starts_with("Arrive "),
+        "{}",
+        panel_text(&r.kit)
+    );
 
     // a field it did not read changes nothing
     r.kit.field_replaced("some-other-field").unwrap();
@@ -204,9 +216,10 @@ fn a_new_forecast_run_makes_the_result_stale_and_compute_again_clears_it() {
 
     r.kit.field_replaced(&id).unwrap();
     assert_eq!(status(&mut r.kit), "stale");
-    assert_eq!(
-        panel_text(&r.kit),
-        "The forecast has been updated. Compute again?"
+    assert!(
+        panel_text(&r.kit).contains("Forecast updated: compute again"),
+        "{}",
+        panel_text(&r.kit)
     );
 
     compute(&mut r.kit, 2, &uniform_w_spec("")).unwrap();
@@ -319,7 +332,7 @@ fn a_cancelled_run_is_not_a_result_and_leaves_the_state_as_it_was() {
     r.kit.cancel_job(3);
     compute(&mut r.kit, 3, &uniform_w_spec("")).unwrap();
     assert_eq!(status(&mut r.kit), "none");
-    assert_eq!(panel_text(&r.kit), "No route yet.");
+    assert_eq!(panel_text(&r.kit), "Cancelled");
     // a good run, a new forecast, then a cancelled run: still stale
     compute(&mut r.kit, 4, &uniform_w_spec("")).unwrap();
     r.kit.field_replaced(&id).unwrap();

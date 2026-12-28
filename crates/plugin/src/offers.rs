@@ -2,6 +2,8 @@
 //! What the plugin offers the engine: one job, one panel and the field
 //! events.
 
+use crate::layers;
+use crate::text;
 use dhruva_plugin_sdk::prelude::*;
 
 /// The one panel.
@@ -12,22 +14,33 @@ pub const JOB_COMPUTE: &str = "compute";
 pub const COMMAND_STATUS: &str = "status";
 /// Test only: publish a `.wgrid` wind as the plugin's own field.
 pub const COMMAND_TEST_SEED: &str = "test-seed";
-/// What the placeholder panel says, until the real panel (task B4).
-pub const PANEL_PLACEHOLDER: &str = "Routing panel coming soon.";
 
 /// The answer to `init`.
 pub fn offers() -> Offers {
     #[allow(unused_mut)]
     let mut o = Offers {
-        layers: Vec::new(),
+        layers: vec![
+            LayerInfo {
+                id: layers::ISOCHRONES.to_string(),
+                name: text::LAYER_ISOCHRONES.to_string(),
+            },
+            LayerInfo {
+                id: layers::ROUTE.to_string(),
+                name: text::LAYER_ROUTE.to_string(),
+            },
+            LayerInfo {
+                id: layers::LIMITS.to_string(),
+                name: text::LAYER_LIMITS.to_string(),
+            },
+        ],
         panels: vec![PanelInfo {
             id: PANEL.to_string(),
-            title: "Routing".to_string(),
+            title: text::PANEL_TITLE.to_string(),
         }],
         commands: vec![
             CommandInfo {
                 name: JOB_COMPUTE.to_string(),
-                title: "Compute a route".to_string(),
+                title: text::CMD_COMPUTE.to_string(),
                 effect: EffectClass::Computes,
                 is_job: true,
                 takes_position: false,
@@ -36,7 +49,7 @@ pub fn offers() -> Offers {
             // and for the panel.
             CommandInfo {
                 name: COMMAND_STATUS.to_string(),
-                title: "Routing status".to_string(),
+                title: text::CMD_STATUS.to_string(),
                 effect: EffectClass::Reads,
                 is_job: false,
                 takes_position: false,
@@ -70,31 +83,3 @@ pub fn offers() -> Offers {
 /// Test only: run a golden scenario and fingerprint it (the bit-identity
 /// check). Offered by the `test-probe` component.
 pub const JOB_TEST_GOLDEN: &str = "test-golden";
-
-/// The placeholder panel: a line of text and a Compute button for testing.
-/// The real panel waits for the user's OK on the prototype.
-pub fn panel(status_line: &str) -> UiTree {
-    Node::new(
-        "root",
-        UiKind::Column,
-        vec![
-            Node::new(
-                "status",
-                UiKind::Text(UiText {
-                    text: status_line.to_string(),
-                    style: TextStyle::Body,
-                }),
-                vec![],
-            ),
-            Node::new(
-                "compute",
-                UiKind::Button(UiButton {
-                    label: "Compute".to_string(),
-                    style: ButtonStyle::Primary,
-                }),
-                vec![],
-            ),
-        ],
-    )
-    .flatten()
-}

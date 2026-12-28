@@ -506,6 +506,13 @@ impl Summary {
     pub fn is_result(&self) -> bool {
         !self.route.is_empty()
     }
+
+    /// A result the panel offers (and keeps as the last): one that
+    /// reached the end, or the forecast's end. Any other run with a route
+    /// (a step limit) is shown as a problem.
+    pub fn is_offered(&self) -> bool {
+        self.is_result() && matches!(self.status.as_str(), "reached" | "forecast-ended")
+    }
 }
 
 /// A finished job.

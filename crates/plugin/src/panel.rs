@@ -36,6 +36,18 @@ pub struct Env {
     pub forecasts: Vec<ForecastInfo>,
 }
 
+impl Env {
+    /// Nothing known: enough to draw the run and the result.
+    pub fn bare(now_ms: i64) -> Env {
+        Env {
+            boat_fix: None,
+            now_ms,
+            boats: Boats::default(),
+            forecasts: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopKind {
     /// Pass through a point.
@@ -382,6 +394,11 @@ impl Model {
         }
     }
 
+    /// A short line under Compute (a refused pick, for instance).
+    pub fn set_note(&mut self, level: Level, line: &str) {
+        self.note = Some((level, line.to_string()));
+    }
+
     pub fn plan(&self) -> &Plan {
         &self.plan
     }
@@ -389,6 +406,13 @@ impl Model {
     /// The last good result (kept while a later run fails).
     pub fn last_result(&self) -> Option<&Summary> {
         self.last.as_ref()
+    }
+
+    /// Forgets the result (Clear): back to the plan.
+    pub fn forget_result(&mut self) {
+        self.last = None;
+        self.drafted = false;
+        self.view = View::Plan;
     }
 
     pub fn is_running(&self) -> bool {
@@ -445,7 +469,7 @@ impl Model {
     /// good result stays.
     pub fn finish(&mut self, s: Summary, age_ms: Option<i64>) {
         self.note = None;
-        let shown = s.is_result() && matches!(s.status.as_str(), "reached" | "forecast-ended");
+        let shown = s.is_offered();
         if shown {
             self.last = Some(s.clone());
             self.drafted = false;
