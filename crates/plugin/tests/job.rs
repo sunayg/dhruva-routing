@@ -502,3 +502,113 @@ fn asking_for_currents_with_none_covering_the_departure_warns_no_currents() {
     let s = run(&h, &uniform_w_spec("")).unwrap();
     assert!(codes(&s).iter().all(|c| *c != "no-currents"));
 }
+
+// ------------------------------------------------------------ B4: data for the panel
+
+#[test]
+fn route_points_carry_the_leg_weather_and_the_unchecked_flag() {
+    let h = FakeHost::uniform_w();
+    let s = run(&h, &uniform_w_spec("")).unwrap();
+    assert_eq!(s.status, "reached");
+    let first = &s.route[0];
+    assert!(first.tws_kn.is_some_and(|w| w > 0.0), "{first:?}");
+    assert!(first.twa_deg.is_some() && first.sog_kn.is_some());
+    let last = s.route.last().unwrap();
+    assert!(last.tws_kn.is_none(), "no leg leaves the last point");
+    // no charts at all: the legs are unchecked, said once per point
+    assert!(s.route.iter().skip(1).all(|p| p.depth_unchecked));
+    // no duplicate point where the legs join
+    let mut times: Vec<_> = s.route.iter().map(|p| p.time_ms).collect();
+    let n = times.len();
+    times.dedup();
+    assert_eq!(times.len(), n);
+}
+
+#[test]
+fn the_summary_has_the_figures_the_panel_shows() {
+    let h = FakeHost::uniform_w();
+    let s = run(&h, &uniform_w_spec("")).unwrap();
+    assert_eq!(s.departure_ms, T0);
+    assert!(
+        s.distance_nm > 50.0 && s.distance_nm < 200.0,
+        "{}",
+        s.distance_nm
+    );
+    assert!(
+        s.distance_nm >= s.total_nm * 0.99 && s.distance_nm < s.total_nm * 1.3,
+        "{} {}",
+        s.distance_nm,
+        s.total_nm
+    );
+    assert!(s.message.starts_with("Arrive "), "{}", s.message);
+}
+
+#[test]
+fn stops_and_via_marks_are_named_in_the_draft_with_their_stay() {
+    let h = FakeHost::uniform_w();
+    let spec = uniform_w_spec(
+        r#","waypoints":[
+        {"kind":"stop","at":{"lat_deg":50.0,"lon_deg":-4.4},"name":"Cowes","stay_h":12.0},
+        {"kind":"via","at":{"lat_deg":50.0,"lon_deg":-3.9}}]"#,
+    );
+    let s = run(&h, &spec).unwrap();
+    assert_eq!(s.status, "reached", "{}", s.message);
+    let stop = s
+        .draft
+        .points
+        .iter()
+        .find(|p| p.kind == "stop")
+        .unwrap_or_else(|| panic!("{:?}", s.draft));
+    assert_eq!(stop.name.as_deref(), Some("Cowes"));
+    assert_eq!(stop.stay_s, Some(12 * 3600));
+    let via = s.draft.points.iter().find(|p| p.kind == "via").unwrap();
+    assert_eq!(via.name.as_deref(), Some("Via 2"));
+    assert_eq!(s.draft.points.first().unwrap().kind, "start");
+    assert_eq!(s.draft.points.last().unwrap().kind, "end");
+    assert!(
+        s.draft
+            .points
+            .windows(2)
+            .all(|w| w[0].time_ms <= w[1].time_ms)
+    );
+}
+
+#[test]
+fn a_leave_to_port_mark_gives_a_gate_the_layer_can_draw() {
+    let h = FakeHost::uniform_w();
+    let spec = uniform_w_spec(
+        r#","waypoints":[
+        {"kind":"round","at":{"lat_deg":50.02,"lon_deg":-4.2},"side":"port","clearance_nm":0.3}]"#,
+    );
+    let s = run(&h, &spec).unwrap();
+    assert_eq!(s.status, "reached", "{}", s.message);
+    assert_eq!(s.gates.len(), 1, "{:?}", s.gates);
+}
+
+#[test]
+fn a_run_without_a_route_has_no_draft_and_no_gates() {
+    let mut h = FakeHost::uniform_w();
+    h.busy_after_depth = true;
+    let s = run(&h, &uniform_w_spec("")).unwrap();
+    assert_eq!(s.status, "charts-failed");
+    assert!(s.draft.points.is_empty() && s.gates.is_empty());
+}
+
+#[test]
+fn old_summaries_without_the_new_fields_still_read() {
+    let h = FakeHost::uniform_w();
+    let s = run(&h, &uniform_w_spec("")).unwrap();
+    let mut v: serde_json::Value = serde_json::to_value(&s).unwrap();
+    let o = v.as_object_mut().unwrap();
+    for k in ["draft", "gates", "distance_nm", "total_nm", "departure_ms"] {
+        o.remove(k);
+    }
+    for p in o["route"].as_array_mut().unwrap() {
+        let p = p.as_object_mut().unwrap();
+        for k in ["depth_unchecked", "tws_kn", "twd_deg", "twa_deg", "sog_kn"] {
+            p.remove(k);
+        }
+    }
+    let back: Summary = serde_json::from_value(v).unwrap();
+    assert_eq!(back.route.len(), s.route.len());
+}

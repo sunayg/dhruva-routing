@@ -26,7 +26,7 @@ use isochrone::hazards::SegmentClass;
 use isochrone::result::{BlockReason, Finish, FuelField, RoutePoint, Warning};
 use polar::{Boat, Polar};
 use serde::{Deserialize, Serialize};
-use trip::{Settings, Trip, TripStatus, TripWarning, Waypoint};
+use trip::{Leave, PointKind, Settings, Side, Trip, TripStatus, TripWarning, Waypoint};
 
 /// What a running job can do: say how it is going, ask whether to stop,
 /// tell the time, wait.
@@ -57,7 +57,7 @@ pub const BUDGET_BYTES: u64 = 160 * 1024 * 1024;
 /// What the person is told when the run does not fit the device.
 pub const TOO_BIG_TEXT: &str = text::TOO_BIG;
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Pos {
     pub lat_deg: f64,
     pub lon_deg: f64,
@@ -72,8 +72,111 @@ impl Pos {
     }
 }
 
+/// Which side of a mark the boat passes.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum SideSpec {
+    /// The mark is left to port.
+    Port,
+    Starboard,
+}
+
+fn default_clearance_nm() -> f64 {
+    0.2
+}
+
+/// A place between the start and the end, as the person set it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WaypointSpec {
+    /// Pass through a point.
+    Via {
+        at: Pos,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Arrive, stay, leave.
+    Stop {
+        at: Pos,
+        #[serde(default)]
+        name: Option<String>,
+        stay_h: f64,
+    },
+    /// Leave a mark to port or starboard, at least `clearance_nm` off.
+    Round {
+        at: Pos,
+        side: SideSpec,
+        #[serde(default = "default_clearance_nm")]
+        clearance_nm: f64,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Pass between two points.
+    Between {
+        a: Pos,
+        b: Pos,
+        #[serde(default = "default_clearance_nm")]
+        clearance_nm: f64,
+        #[serde(default)]
+        name: Option<String>,
+    },
+}
+
+impl WaypointSpec {
+    fn name(&self) -> Option<String> {
+        match self {
+            WaypointSpec::Via { name, .. }
+            | WaypointSpec::Stop { name, .. }
+            | WaypointSpec::Round { name, .. }
+            | WaypointSpec::Between { name, .. } => name.clone().filter(|n| !n.is_empty()),
+        }
+    }
+
+    /// Where the leg to it is aimed.
+    fn reference(&self) -> LatLon {
+        match self {
+            WaypointSpec::Via { at, .. }
+            | WaypointSpec::Stop { at, .. }
+            | WaypointSpec::Round { at, .. } => at.ll(),
+            WaypointSpec::Between { a, b, .. } => trip::gate::mid_point(a.ll(), b.ll()),
+        }
+    }
+
+    fn waypoint(&self) -> Waypoint {
+        match self {
+            WaypointSpec::Via { at, .. } => Waypoint::PassThrough(at.ll()),
+            WaypointSpec::Stop { at, stay_h, .. } => Waypoint::Stop {
+                at: at.ll(),
+                leave: Leave::After {
+                    stay_s: (stay_h.max(0.0) * 3600.0).round() as i64,
+                },
+            },
+            WaypointSpec::Round {
+                at,
+                side,
+                clearance_nm,
+                ..
+            } => Waypoint::Round {
+                mark: at.ll(),
+                side: match side {
+                    SideSpec::Port => Side::Port,
+                    SideSpec::Starboard => Side::Starboard,
+                },
+                clearance_nm: *clearance_nm,
+            },
+            WaypointSpec::Between {
+                a, b, clearance_nm, ..
+            } => Waypoint::Between {
+                a: a.ll(),
+                b: b.ll(),
+                clearance_nm: *clearance_nm,
+            },
+        }
+    }
+}
+
 /// The request, as the job's `spec` argument (JSON).
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RunSpec {
     pub start: Pos,
@@ -84,6 +187,9 @@ pub struct RunSpec {
     /// Places to pass through, in order.
     #[serde(default)]
     pub via: Vec<Pos>,
+    /// Stops, via marks and gates, in order, after any `via` points.
+    #[serde(default)]
+    pub waypoints: Vec<WaypointSpec>,
     /// A fixed step; without it the step follows the water.
     #[serde(default)]
     pub delta_time_s: Option<f64>,
@@ -131,6 +237,53 @@ pub struct RoutePt {
     pub lat_deg: f64,
     pub lon_deg: f64,
     pub time_ms: i64,
+    /// The leg into this point was kept although its depth could not be
+    /// checked (drawn dashed).
+    #[serde(default)]
+    pub depth_unchecked: bool,
+    /// The leg that leaves this point: true wind and the boat's speed.
+    /// `None` at the last point.
+    #[serde(default)]
+    pub tws_kn: Option<f64>,
+    #[serde(default)]
+    pub twd_deg: Option<f64>,
+    /// Angle of the wind to the course through the water.
+    #[serde(default)]
+    pub twa_deg: Option<f64>,
+    #[serde(default)]
+    pub sog_kn: Option<f64>,
+}
+
+/// A line to be crossed (a leave-to-port mark's gate, or the line between
+/// two points), for the chart.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct GateOut {
+    pub a_lat_deg: f64,
+    pub a_lon_deg: f64,
+    pub b_lat_deg: f64,
+    pub b_lon_deg: f64,
+}
+
+/// A point of the draft route.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct DraftPt {
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub time_ms: i64,
+    /// `start`, `stop`, `via`, `end` or `turn`.
+    pub kind: String,
+    pub name: Option<String>,
+    /// How long the boat stays, for a stop.
+    #[serde(default)]
+    pub stay_s: Option<i64>,
+}
+
+/// The route as it would be saved: thinned, named, with times.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct DraftOut {
+    pub name: String,
+    pub note: String,
+    pub points: Vec<DraftPt>,
 }
 
 /// One thing to tell the person, as data the panel can show.
@@ -313,6 +466,19 @@ pub struct Summary {
     pub message: String,
     pub arrival_ms: Option<i64>,
     pub route: Vec<RoutePt>,
+    /// The leave time and the distances the panel shows.
+    #[serde(default)]
+    pub departure_ms: i64,
+    /// Along the route as far as it goes, nm.
+    #[serde(default)]
+    pub distance_nm: f64,
+    /// From the start to the end by way of the marks, nm.
+    #[serde(default)]
+    pub total_nm: f64,
+    #[serde(default)]
+    pub gates: Vec<GateOut>,
+    #[serde(default)]
+    pub draft: DraftOut,
     pub isochrones: u32,
     pub candidates: u64,
     pub points_merged: u64,
@@ -383,12 +549,67 @@ fn route_points(legs: &[trip::LegResult]) -> Vec<RoutePt> {
             lat_deg: p.at.lat_deg,
             lon_deg: p.at.lon_deg,
             time_ms: p.time_ms,
+            depth_unchecked: p.depth_unchecked,
+            tws_kn: p.leg.map(|l| l.tws_kn),
+            twd_deg: p.leg.map(|l| l.twd_deg),
+            twa_deg: p.leg.map(|l| l.twa_deg),
+            sog_kn: p.leg.map(|l| l.sog_kn),
         };
-        if out.last() != Some(&pt) {
-            out.push(pt);
+        // where two legs join, the next leg's first point is the same
+        // place and time as the last of the one before: keep the one
+        // that has a leg leaving it
+        match out.last_mut() {
+            Some(last)
+                if (last.lat_deg, last.lon_deg, last.time_ms)
+                    == (pt.lat_deg, pt.lon_deg, pt.time_ms) =>
+            {
+                last.tws_kn = pt.tws_kn;
+                last.twd_deg = pt.twd_deg;
+                last.twa_deg = pt.twa_deg;
+                last.sog_kn = pt.sog_kn;
+            }
+            _ => out.push(pt),
         }
     }
     out
+}
+
+fn kind_text(k: trip::DraftKind) -> &'static str {
+    match k {
+        trip::DraftKind::Turn => "turn",
+        trip::DraftKind::Start => "start",
+        trip::DraftKind::Stop => "stop",
+        trip::DraftKind::Via => "via",
+        trip::DraftKind::End => "end",
+    }
+}
+
+fn draft_of(out: &trip::TripOutcome) -> DraftOut {
+    let stay_of = |at: LatLon| {
+        out.points
+            .iter()
+            .find(|p| p.kind == PointKind::Stop && p.at == at)
+            .map(|p| (p.departure_ms - p.arrival_ms) / 1000)
+    };
+    DraftOut {
+        name: out.draft.name.clone(),
+        note: out.draft.note.clone(),
+        points: out
+            .draft
+            .points
+            .iter()
+            .map(|p| DraftPt {
+                lat_deg: p.at.lat_deg,
+                lon_deg: p.at.lon_deg,
+                time_ms: p.time_ms,
+                kind: kind_text(p.kind).to_string(),
+                name: p.name.clone(),
+                stay_s: (p.kind == trip::DraftKind::Stop)
+                    .then(|| stay_of(p.at))
+                    .flatten(),
+            })
+            .collect(),
+    }
 }
 
 fn status_of(
@@ -457,6 +678,11 @@ fn no_route(
         message,
         arrival_ms: None,
         route: Vec::new(),
+        departure_ms: 0,
+        distance_nm: 0.0,
+        total_nm: 0.0,
+        gates: Vec::new(),
+        draft: DraftOut::default(),
         isochrones: 0,
         candidates: 0,
         points_merged: 0,
@@ -492,11 +718,16 @@ pub fn run_compute<H: Host>(host: &H, spec_json: &str) -> Result<Done, String> {
         serde_json::from_str(spec_json).map_err(|e| text::bad_request(&e.to_string()))?;
     let (start, end) = (spec.start.ll(), spec.end.ll());
     let via: Vec<LatLon> = spec.via.iter().map(|p| p.ll()).collect();
+    let aims: Vec<LatLon> = via
+        .iter()
+        .copied()
+        .chain(spec.waypoints.iter().map(|w| w.reference()))
+        .collect();
 
     // The distance the progress fraction and the time left are measured by.
     let mut leg_nm = Vec::new();
     let mut at = start;
-    for p in via.iter().copied().chain(std::iter::once(end)) {
+    for p in aims.iter().copied().chain(std::iter::once(end)) {
         leg_nm.push(gc_distance_nm(at, p));
         at = p;
     }
@@ -561,8 +792,17 @@ pub fn run_compute<H: Host>(host: &H, spec_json: &str) -> Result<Done, String> {
     };
 
     // 3. the run, with the weather counted against the budget
-    let waypoints = via.iter().map(|p| Waypoint::PassThrough(*p)).collect();
-    let trip = Trip::new(start, spec.departure_ms, waypoints, end);
+    let waypoints = via
+        .iter()
+        .map(|p| Waypoint::PassThrough(*p))
+        .chain(spec.waypoints.iter().map(|w| w.waypoint()))
+        .collect();
+    let mut trip = Trip::new(start, spec.departure_ms, waypoints, end);
+    trip.names = via
+        .iter()
+        .map(|_| None)
+        .chain(spec.waypoints.iter().map(|w| w.name()))
+        .collect();
     settings.budget_bytes = engine_budget_bytes(weather.bytes);
     let out = trip::plan(&trip, &settings, &weather, &hazards, &mut reporter);
 
@@ -654,6 +894,32 @@ pub fn run_compute<H: Host>(host: &H, spec_json: &str) -> Result<Done, String> {
             arrival_ms
         } else {
             None
+        },
+        departure_ms: spec.departure_ms,
+        distance_nm: if route.is_empty() {
+            0.0
+        } else {
+            out.legs.iter().map(|l| l.distance_nm).sum()
+        },
+        total_nm: leg_nm.iter().sum(),
+        gates: if route.is_empty() {
+            Vec::new()
+        } else {
+            out.gates
+                .iter()
+                .flatten()
+                .map(|g| GateOut {
+                    a_lat_deg: g.a.lat_deg,
+                    a_lon_deg: g.a.lon_deg,
+                    b_lat_deg: g.b.lat_deg,
+                    b_lon_deg: g.b.lon_deg,
+                })
+                .collect()
+        },
+        draft: if route.is_empty() {
+            DraftOut::default()
+        } else {
+            draft_of(&out)
         },
         route,
         isochrones: work.0,
