@@ -28,6 +28,8 @@ pub const KIND_VIA: &str = "Via";
 pub const KIND_STOP: &str = "Stop";
 pub const KIND_ROUND: &str = "Round";
 pub const KIND_GATE: &str = "Gate";
+pub const START: &str = "Start";
+pub const END: &str = "End";
 pub const KIND: &str = "Type";
 pub const AT: &str = "At";
 pub const POINT_A: &str = "Point A";
@@ -227,6 +229,9 @@ pub fn night_departure(name: &str, t: &str) -> String {
 pub fn legs_past(first: usize, last: usize, t: &str) -> String {
     format!("Legs {first}–{last} past forecast ({t})")
 }
+pub fn draft_note(leave: &str, arrive: &str) -> String {
+    format!("Leave {leave} · arrive {arrive}")
+}
 pub fn last_run(age: &str) -> String {
     format!("Last run, {age} ago")
 }
@@ -298,6 +303,8 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("KIND_STOP", KIND_STOP),
         c("KIND_ROUND", KIND_ROUND),
         c("KIND_GATE", KIND_GATE),
+        c("START", START),
+        c("END", END),
         c("KIND", KIND),
         c("AT", AT),
         c("POINT_A", POINT_A),
@@ -420,6 +427,10 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("night_departure", night_departure("Cowes", "Wed 04:00 UTC")),
         ("legs_past", legs_past(3, 4, "Fri 06:00 UTC")),
         ("last_run", last_run("3 h")),
+        ("draft_note", draft_note("Wed 06:00 UTC", "Wed 13:28 UTC")),
+        ("age_min", age_min(5)),
+        ("age_h", age_h(3)),
+        ("age_d", age_d(2)),
         ("left_in_s", left_in_s(40)),
         ("left_in_min", left_in_min(2)),
         ("to_go", to_go("182")),
