@@ -13,6 +13,7 @@ use crate::keep::{self, Boats, Files, Last};
 use crate::layers::{self as lay, limit_features, route_features};
 use crate::offers;
 use crate::panel::{Effect, Env, Model};
+use crate::settings::Settings;
 use crate::state::ResultState;
 use crate::text;
 use dhruva_plugin_sdk::dhruva::plugin::chart_query as wit;
@@ -98,6 +99,7 @@ fn env() -> Env {
         boats: BOATS.with(|b| b.borrow().clone()),
         forecasts,
         gps_old: boat.old,
+        settings: Settings::parse(&settings::get()),
     }
 }
 

@@ -102,6 +102,7 @@ fn env_with(b: Boats, fc: Vec<ForecastInfo>, fix: Option<Pos>) -> Env {
         boats: b,
         forecasts: fc,
         gps_old: false,
+        settings: Default::default(),
     }
 }
 
@@ -483,7 +484,7 @@ fn the_settings_link_says_where_the_page_is() {
     m.act(&env, "settings", UiAction::Press);
     assert_eq!(
         status_text(&m.tree(&env), "note"),
-        "Menu › Plugins › Routing"
+        "Settings › Plugins › Routing"
     );
 }
 

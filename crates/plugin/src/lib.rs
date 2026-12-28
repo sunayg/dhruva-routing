@@ -18,6 +18,7 @@ pub mod panel;
 #[cfg(any(test, feature = "test-probe"))]
 pub mod probe;
 pub mod progress;
+pub mod settings;
 pub mod state;
 pub mod text;
 

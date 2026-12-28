@@ -170,8 +170,14 @@ fn set_to(kit: &mut Kit) {
 
 /// A boat picked, a forecast seeded, a place to go.
 fn ready(d: &Dir) -> Kit {
+    ready_with(d, "{}")
+}
+
+/// The same, with the settings page's values.
+fn ready_with(d: &Dir, settings: &str) -> Kit {
     let polar = read("testdata/polars/cruiser-35ft.pol");
     let mut kit = builder(&d.0)
+        .settings_json(settings)
         .picked_file("cruiser-35ft.pol", polar)
         .start()
         .unwrap();
@@ -538,4 +544,70 @@ fn a_simulated_fix_brings_its_own_clock() {
     assert_eq!(from_at(&kit), Some((50.0, -5.0)));
     assert_eq!(leave_ms(&kit), T0 + 5 * 3_600_000);
     assert!(!texts(&kit).contains(&"No GPS fix".to_string()));
+}
+
+/// The request the last Compute press sent to the job.
+fn started_spec(kit: &Kit) -> serde_json::Value {
+    let started = kit.started_jobs();
+    let (_, v) = started
+        .last()
+        .expect("a job was started")
+        .args
+        .iter()
+        .find(|(k, _)| k == "spec")
+        .expect("a spec");
+    serde_json::from_str(&text(v.clone())).unwrap()
+}
+
+#[test]
+fn the_settings_page_values_go_into_the_job_request() {
+    let d = dir("kp-settings");
+    let mut kit = ready_with(
+        &d,
+        r#"{"currents":true,"waves":true,"min_depth_m":3.5,
+            "clearance_nm":0.5,"avoid_unknown":true}"#,
+    );
+    kit.ui("routing", "leave", UiAction::SetDateTime(T0))
+        .unwrap();
+    press(&mut kit, "compute");
+    let s = started_spec(&kit);
+    assert_eq!(s["currents"], true, "currents");
+    assert_eq!(s["waves"], true, "waves");
+    assert_eq!(s["min_depth_m"], 3.5, "min depth");
+    assert_eq!(s["clearance_m"], 926.0, "clearance");
+    assert_eq!(s["avoid_unknown"], true, "avoid unknown");
+}
+
+#[test]
+fn settings_changed_later_are_used_by_the_next_press() {
+    let d = dir("kp-settings2");
+    let mut kit = ready_with(&d, "{}");
+    kit.ui("routing", "leave", UiAction::SetDateTime(T0))
+        .unwrap();
+    press(&mut kit, "compute");
+    let s = started_spec(&kit);
+    assert_eq!(s["currents"], false);
+    assert_eq!(s["avoid_unknown"], false);
+    assert!(s["min_depth_m"].is_null(), "0: the chart's safety depth");
+    let c = s["clearance_m"].as_f64().expect("a clearance");
+    assert!((c - 185.2).abs() < 1e-9, "0.1 nm, got {c}");
+    press(&mut kit, "edit");
+    kit.set_settings_json(r#"{"currents":true,"min_depth_m":2.0}"#)
+        .unwrap();
+    press(&mut kit, "compute");
+    let s = started_spec(&kit);
+    assert_eq!(s["currents"], true);
+    assert_eq!(s["min_depth_m"], 2.0);
+}
+
+#[test]
+fn route_settings_says_where_the_page_is() {
+    let d = dir("kp-where");
+    let mut kit = builder(&d.0).start().unwrap();
+    press(&mut kit, "settings");
+    assert!(
+        texts(&kit).contains(&"Settings › Plugins › Routing".to_string()),
+        "{:?}",
+        texts(&kit)
+    );
 }

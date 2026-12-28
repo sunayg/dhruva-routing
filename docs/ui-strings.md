@@ -16,7 +16,13 @@
 | 1 | UNTIL | Until |
 | 1 | COMPUTE | Compute |
 | 2 | ROUTE_SETTINGS | Route settings |
-| 3 | SETTINGS_WHERE | Menu › Plugins › Routing |
+| 3 | SETTINGS_WHERE | Settings › Plugins › Routing |
+| 2 | SET_CURRENTS | Use currents |
+| 2 | SET_WAVES | Use waves |
+| 2 | SET_MIN_DEPTH | Min depth |
+| 4 | SET_MIN_DEPTH_NOTE | 0: chart's safety depth |
+| 3 | SET_CLEARANCE | Clearance from land |
+| 3 | SET_AVOID_UNKNOWN | Avoid unknown depth |
 | 1 | KIND_VIA | Via |
 | 1 | KIND_STOP | Stop |
 | 1 | KIND_ROUND | Round |

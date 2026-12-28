@@ -14,6 +14,7 @@ use crate::job::{ForecastInfo, Pos, RunSpec, SideSpec, Summary, WaypointSpec};
 use crate::keep::Boats;
 use crate::layers::Mark;
 use crate::progress::clock_text;
+use crate::settings::Settings;
 use crate::text;
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::LatLon as GeoLatLon;
@@ -36,6 +37,8 @@ pub struct Env {
     pub forecasts: Vec<ForecastInfo>,
     /// A fix came, but it is too old to be the boat's position.
     pub gps_old: bool,
+    /// The settings page's values.
+    pub settings: Settings,
 }
 
 impl Env {
@@ -47,6 +50,7 @@ impl Env {
             boats: Boats::default(),
             forecasts: Vec::new(),
             gps_old: false,
+            settings: Settings::default(),
         }
     }
 }
@@ -177,7 +181,7 @@ pub fn request_compute(plan: &Plan, env: &Env) -> ComputeRequest {
             })
         })
         .collect();
-    ComputeRequest::Ready(RunSpec {
+    let mut spec = RunSpec {
         start,
         end,
         departure_ms: plan.leave_ms.unwrap_or(env.now_ms),
@@ -194,7 +198,9 @@ pub fn request_compute(plan: &Plan, env: &Env) -> ComputeRequest {
         min_depth_m: None,
         clearance_m: None,
         avoid_unknown: false,
-    })
+    };
+    env.settings.apply(&mut spec);
+    ComputeRequest::Ready(spec)
 }
 
 #[derive(Clone, Debug, PartialEq)]
