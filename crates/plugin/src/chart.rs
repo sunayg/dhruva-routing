@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `Hazards` over `chart-query` (design §6.2, G17).
 //!
-//! The engine asks, this asks the service. Three rules that keep it safe:
+//! The engine asks, this asks the service. Four rules that keep it safe:
 //!
 //! - **By name, never by number.** The service's classes and mask cells
 //!   have other numbers than the engine's (and the mask has its rows the
@@ -10,6 +10,10 @@
 //!   pause and a smaller batch, and the progress line says "Checking
 //!   charts…". Only a cancel, or a service that stays busy for minutes,
 //!   ends the wait.
+//! - **Over the rate limit is waited for too** ([`crate::rate`]). The engine
+//!   takes 100 calls a second and a run near a coast makes more, so this is
+//!   normal: a short pause, the same batch again (the limit is on calls, not
+//!   legs), and no word unless it lasts.
 //! - **What cannot be answered is a short answer.** The engine refuses an
 //!   answer of the wrong length whole (every leg counts as failed), so
 //!   nothing is ever padded with `Clear`; the reason is kept in
@@ -21,6 +25,7 @@
 
 use crate::job::JobIo;
 use crate::progress::CHECKING_CHARTS;
+use crate::rate;
 use crate::text;
 use dhruva_plugin_sdk::dhruva::plugin::chart_query as wit;
 use dhruva_plugin_sdk::dhruva::plugin::types::{HostError, LatLon as WitLatLon};
@@ -126,7 +131,25 @@ fn leg_key(a: (f64, f64), b: (f64, f64)) -> [u64; 4] {
     [a.0.to_bits(), a.1.to_bits(), b.0.to_bits(), b.1.to_bits()]
 }
 
-/// Waits for a busy service: the pause, and what has been waited so far.
+/// Why a call is to be asked again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Again {
+    Busy,
+    /// Over the engine's calls a second.
+    Rate,
+}
+
+/// Is `e` an answer that passes by itself?
+fn again(e: &HostError) -> Option<Again> {
+    match e {
+        HostError::Busy => Some(Again::Busy),
+        HostError::RateLimited => Some(Again::Rate),
+        _ => None,
+    }
+}
+
+/// The waits for one call: the next pause while busy, and what has been
+/// waited so far.
 struct Backoff {
     pause_ms: u64,
     waited_ms: u64,
@@ -161,8 +184,8 @@ impl<'a> ChartHazards<'a> {
                         false,
                     ));
                 }
-                Err(HostError::Busy) => {
-                    if !h.wait_busy(&mut wait) {
+                Err(e) if let Some(why) = again(&e) => {
+                    if !h.wait(why, &mut wait) {
                         if h.cancelled.get() {
                             return Err(ChartError(text::CANCELLED.to_string(), true));
                         }
@@ -233,9 +256,9 @@ impl<'a> ChartHazards<'a> {
         }
     }
 
-    /// One wait on a busy service. False: stop asking (cancelled, or
-    /// busy for too long; the reason is kept).
-    fn wait_busy(&self, wait: &mut Backoff) -> bool {
+    /// One wait before the same call is made again. False: stop asking
+    /// (cancelled, or no answer for too long; the reason is kept).
+    fn wait(&self, why: Again, wait: &mut Backoff) -> bool {
         if self.io.cancelled() {
             self.cancelled.set(true);
             return false;
@@ -243,6 +266,16 @@ impl<'a> ChartHazards<'a> {
         if wait.waited_ms >= self.policy.give_up_after_ms {
             self.fail(text::charts_busy_for(wait.waited_ms / 1000));
             return false;
+        }
+        if why == Again::Rate {
+            // The limit is per second, so it passes within one. Only a wait
+            // that goes on past that is worth a word.
+            if wait.waited_ms >= MAX_SILENCE_MS {
+                self.io.report(None, CHECKING_CHARTS);
+            }
+            self.io.sleep_ms(rate::PAUSE_MS);
+            wait.waited_ms += rate::PAUSE_MS;
+            return true;
         }
         // The pause in pieces, each with its line, so the row never goes
         // quiet for long (a call takes time too).
@@ -336,11 +369,13 @@ impl Hazards for ChartHazards<'_> {
                     self.fail(text::charts_answered(answers.len(), asked.len()));
                     return out;
                 }
-                Err(HostError::Busy) => {
-                    if !self.wait_busy(&mut wait) {
+                Err(e) if let Some(why) = again(&e) => {
+                    if !self.wait(why, &mut wait) {
                         return out;
                     }
-                    batch = (batch / 2).max(self.policy.min_batch).max(1);
+                    if why == Again::Busy {
+                        batch = (batch / 2).max(self.policy.min_batch).max(1);
+                    }
                 }
                 Err(HostError::TooLarge) if end - i > 1 => {
                     batch = (end - i) / 2;
@@ -364,8 +399,8 @@ impl Hazards for ChartHazards<'_> {
         let grid = loop {
             match self.calls.safety_mask(area, request.cell_deg, &opts) {
                 Ok(g) => break g,
-                Err(HostError::Busy) => {
-                    if !self.wait_busy(&mut wait) {
+                Err(e) if let Some(why) = again(&e) => {
+                    if !self.wait(why, &mut wait) {
                         return None;
                     }
                 }

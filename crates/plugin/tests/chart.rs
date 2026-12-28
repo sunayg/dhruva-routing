@@ -611,6 +611,144 @@ fn after_a_cancel_later_calls_answer_at_once() {
     );
 }
 
+// ------------------------------------------------- too many calls (#214)
+
+/// The engine's limit as it is: `per_s` calls in a window of one second,
+/// then `rate-limited` until the next window. The clock is the time slept.
+struct Limited<'a> {
+    io: &'a FakeIo,
+    per_s: u32,
+    window: RefCell<(u64, u32)>,
+    refused: StdCell<u32>,
+    answered: RefCell<Vec<usize>>,
+}
+
+impl Limited<'_> {
+    fn call(&self) -> Result<(), HostError> {
+        let now = self.io.slept_ms.get();
+        let mut w = self.window.borrow_mut();
+        if now - w.0 >= 1_000 {
+            *w = (now, 0);
+        }
+        w.1 += 1;
+        if w.1 > self.per_s {
+            self.refused.set(self.refused.get() + 1);
+            return Err(HostError::RateLimited);
+        }
+        Ok(())
+    }
+}
+
+impl ChartCalls for Limited<'_> {
+    fn check_segments(
+        &self,
+        s: &[wit::Segment],
+        _o: &wit::CheckOptions,
+    ) -> Result<Vec<wit::SegmentResult>, HostError> {
+        self.call()?;
+        self.answered.borrow_mut().push(s.len());
+        Ok(s.iter().map(|_| result(wit::SegmentClass::Clear)).collect())
+    }
+    fn safety_mask(
+        &self,
+        a: wit::MaskArea,
+        cell_deg: f64,
+        _o: &wit::CheckOptions,
+    ) -> Result<wit::SafetyGrid, HostError> {
+        self.call()?;
+        Ok(grid(a, cell_deg, 2, 2, vec![0b10_10_10_10]))
+    }
+    fn safety_depth_m(&self) -> Result<f64, HostError> {
+        self.call().map(|()| 3.0)
+    }
+}
+
+fn limited(io: &FakeIo, per_s: u32) -> Limited<'_> {
+    Limited {
+        io,
+        per_s,
+        window: RefCell::new((0, 0)),
+        refused: StdCell::new(0),
+        answered: RefCell::new(Vec::new()),
+    }
+}
+
+#[test]
+fn past_the_rate_limit_every_leg_is_still_checked() {
+    let io = FakeIo::new();
+    let calls = limited(&io, 100);
+    let h = ChartHazards::open(&calls, &io, policy()).expect("opens");
+    // As the engine asks: one small batch for each point it steps from.
+    for i in 0..450 {
+        let got = h.check_segments(&segs(40), &OPTS);
+        assert_eq!(got.len(), 40, "call {i}: {:?}", h.failure());
+    }
+    assert!(calls.refused.get() > 0, "the limit was met");
+    assert_eq!(h.failure(), None);
+    // The limit is on calls: a smaller batch would only make more of them.
+    assert_eq!(*calls.answered.borrow(), vec![40; 450]);
+    // 451 calls need four more windows, and little is lost beside that.
+    let slept = io.slept_ms.get();
+    assert!((4_000..5_000).contains(&slept), "{slept} ms");
+    // It is met every second of a long run: the line stays as it was.
+    assert!(io.said.borrow().is_empty(), "{:?}", io.said.borrow());
+}
+
+#[test]
+fn past_the_rate_limit_the_mask_and_the_safety_depth_are_asked_again() {
+    let io = FakeIo::new();
+    let calls = limited(&io, 1);
+    assert!(calls.call().is_ok(), "the window is used up");
+    let h = ChartHazards::open(&calls, &io, policy()).expect("opens");
+    assert_eq!(h.safety_depth_m(), Some(3.0));
+    assert!(h.mask(&request(50.0, -5.0, 51.0, -4.0, 0.5)).is_some());
+    assert_eq!(h.failure(), None);
+}
+
+#[test]
+fn a_rate_limit_that_never_ends_gives_up_and_nothing_passes_as_clear() {
+    let io = FakeIo::new();
+    let mut calls = limited(&io, 1);
+    let h = ChartHazards::open(&calls, &io, policy()).expect("opens");
+    drop(h);
+    calls.per_s = 0;
+    let e = ChartHazards::open(&calls, &io, policy())
+        .err()
+        .expect("an error");
+    assert!(!e.is_cancelled(), "{e}");
+    let mut script = FakeCalls::new();
+    for _ in 0..200 {
+        script = script.then(Reply::Error(HostError::RateLimited));
+    }
+    let io = FakeIo::new();
+    let h = open(&script, &io);
+    assert!(h.check_segments(&segs(50), &OPTS).is_empty());
+    assert!(h.failure().is_some());
+    assert!((5_000..7_000).contains(&io.slept_ms.get()));
+    // By then the row says what it waits for, with no long silence.
+    assert!(io.said.borrow().iter().all(|t| t == "Checking charts…"));
+    let stamps = io.stamps.borrow();
+    assert!(stamps[0] <= 1_000, "{stamps:?}");
+    assert!(
+        stamps.windows(2).all(|w| w[1] - w[0] <= 1_000),
+        "{stamps:?}"
+    );
+}
+
+#[test]
+fn cancel_while_rate_limited_gives_a_short_answer() {
+    let mut script = FakeCalls::new();
+    for _ in 0..50 {
+        script = script.then(Reply::Error(HostError::RateLimited));
+    }
+    let io = FakeIo::new();
+    io.cancel_after_ms.set(Some(300));
+    let h = open(&script, &io);
+    assert!(h.check_segments(&segs(50), &OPTS).is_empty());
+    assert!(h.was_cancelled());
+    assert!(io.slept_ms.get() < 1_000);
+}
+
 // ------------------------------------------------------- review fixes
 
 #[test]

@@ -463,7 +463,8 @@ pub fn longest_passage_ms(step: &Step, max_steps: u32, legs: usize) -> i64 {
     }
 }
 
-/// What the job answers (JSON text).
+/// What a run came to: the panel's data, kept as JSON. The job itself
+/// answers with [`Summary::answer`].
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Summary {
     /// `reached`, `forecast-ended`, `blocked`, `step-limit`, `gate-failed`,
@@ -520,14 +521,23 @@ impl Summary {
     pub fn is_offered(&self) -> bool {
         self.is_result() && matches!(self.status.as_str(), "reached" | "forecast-ended")
     }
+
+    /// What the job answers: one short line for the person, which the app
+    /// shows on the job's chip while the panel is closed. No route to offer
+    /// is an error, so the chip shows the reason in the caution colour.
+    pub fn answer(&self) -> Result<String, String> {
+        if self.is_offered() || self.status == "cancelled" {
+            Ok(self.message.clone())
+        } else {
+            Err(self.message.clone())
+        }
+    }
 }
 
 /// A finished job.
 #[derive(Clone, Debug)]
 pub struct Done {
     pub summary: Summary,
-    /// The summary as JSON: the job's answer.
-    pub text: String,
     /// The fields the run read (its result goes stale if one changes).
     pub used: Vec<String>,
 }
@@ -715,15 +725,6 @@ fn no_route(
     }
 }
 
-fn done_of(summary: Summary, used: Vec<String>) -> Result<Done, String> {
-    let text = serde_json::to_string(&summary).map_err(|e| e.to_string())?;
-    Ok(Done {
-        summary,
-        text,
-        used,
-    })
-}
-
 fn push_unique(v: &mut Vec<WarningOut>, w: WarningOut) {
     if !v.contains(&w) {
         v.push(w);
@@ -786,7 +787,10 @@ pub fn run_compute<H: Host>(host: &H, spec_json: &str) -> Result<Done, String> {
                 Vec::new(),
                 0.0,
             );
-            return done_of(s, Vec::new());
+            return Ok(Done {
+                summary: s,
+                used: Vec::new(),
+            });
         }
         Err(p) => return Err(p.to_string()),
     };
@@ -805,7 +809,10 @@ pub fn run_compute<H: Host>(host: &H, spec_json: &str) -> Result<Done, String> {
                 Vec::new(),
                 0.0,
             );
-            return done_of(s, weather.used.clone());
+            return Ok(Done {
+                summary: s,
+                used: weather.used.clone(),
+            });
         }
         Err(e) => return Err(e.0),
     };
@@ -961,5 +968,8 @@ pub fn run_compute<H: Host>(host: &H, spec_json: &str) -> Result<Done, String> {
         notes: weather.notes.clone(),
         warnings,
     };
-    done_of(summary, weather.used.clone())
+    Ok(Done {
+        summary,
+        used: weather.used.clone(),
+    })
 }

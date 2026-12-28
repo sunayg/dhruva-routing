@@ -87,7 +87,28 @@ fn the_run_reports_which_fields_it_read() {
     let h = FakeHost::uniform_w();
     let d = run_compute(&h, &uniform_w_spec("")).unwrap();
     assert_eq!(d.used, ["w1"]);
-    assert!(d.text.starts_with('{') && d.text.contains("\"status\":\"reached\""));
+}
+
+/// The chip of a job that ended shows what `run-job` returned (#216).
+#[test]
+fn the_job_answers_with_one_short_line_for_the_person() {
+    let mut s = run(&FakeHost::uniform_w(), &uniform_w_spec("")).unwrap();
+    let line = s.answer().unwrap();
+    assert!(
+        line.starts_with("Arrive ") && line.ends_with(" UTC"),
+        "{line}"
+    );
+    // No route to offer is the reason, in the caution colour (an error).
+    for status in ["blocked", "charts-failed", "route-unsafe", "too-big"] {
+        s.status = status.into();
+        s.message = "No way through".into();
+        assert_eq!(s.answer(), Err("No way through".to_string()), "{status}");
+    }
+    // The person's own cancel is not a failure.
+    s.status = "cancelled".into();
+    s.message = "Cancelled".into();
+    s.route.clear();
+    assert_eq!(s.answer(), Ok("Cancelled".to_string()));
 }
 
 #[test]
@@ -316,9 +337,9 @@ fn the_summary_carries_the_engines_warnings_as_data() {
         .find(|w| w.code == "depth-not-checked")
         .unwrap_or_else(|| panic!("{:?}", s.warnings));
     assert!(w.text.starts_with("Depth unchecked on "), "{}", w.text);
-    // it survives the JSON the job answers with
-    let d = run_compute(&h, &uniform_w_spec("")).unwrap();
-    assert!(d.text.contains("\"warnings\":[{"), "{}", d.text);
+    // it survives the JSON the last result is kept as
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(json.contains("\"warnings\":[{"), "{json}");
 }
 
 #[test]
