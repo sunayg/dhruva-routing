@@ -80,6 +80,9 @@ pub struct Row {
     pub at: Option<Pos>,
     /// The second end of a gate.
     pub b: Option<Pos>,
+    /// The names of the places, when a mark was picked.
+    pub at_name: Option<String>,
+    pub b_name: Option<String>,
     pub stay_h: f64,
     pub side: SideSpec,
     pub clearance_nm: f64,
@@ -91,6 +94,8 @@ impl Row {
             kind: StopKind::Via,
             at: None,
             b: None,
+            at_name: None,
+            b_name: None,
             stay_h: 1.0,
             side: SideSpec::Port,
             clearance_nm: 0.2,
@@ -107,6 +112,9 @@ impl Row {
 pub struct Plan {
     pub from: Option<Pos>,
     pub to: Option<Pos>,
+    /// The names of From and To, when a mark was picked.
+    pub from_name: Option<String>,
+    pub to_name: Option<String>,
     pub rows: Vec<Row>,
     pub leave_ms: Option<i64>,
     /// The forecast the person chose, by field id (not by place in the
@@ -201,23 +209,30 @@ pub fn request_compute(plan: &Plan, env: &Env) -> ComputeRequest {
         .filter_map(|r| {
             let at = r.at?;
             Some(match r.kind {
-                StopKind::Via => WaypointSpec::Via { at, name: None },
+                StopKind::Via => WaypointSpec::Via {
+                    at,
+                    name: r.at_name.clone(),
+                },
                 StopKind::Stop => WaypointSpec::Stop {
                     at,
-                    name: None,
+                    name: r.at_name.clone(),
                     stay_h: r.stay_h,
                 },
                 StopKind::Round => WaypointSpec::Round {
                     at,
                     side: r.side,
                     clearance_nm: r.clearance_nm,
-                    name: None,
+                    name: r.at_name.clone(),
                 },
                 StopKind::Gate => WaypointSpec::Between {
                     a: at,
                     b: r.b?,
                     clearance_nm: r.clearance_nm,
-                    name: None,
+                    // both ends named: "A – B"
+                    name: match (&r.at_name, &r.b_name) {
+                        (Some(a), Some(b)) => Some(format!("{a} – {b}")),
+                        _ => None,
+                    },
                 },
             })
         })
@@ -239,6 +254,7 @@ pub fn request_compute(plan: &Plan, env: &Env) -> ComputeRequest {
         min_depth_m: None,
         clearance_m: None,
         avoid_unknown: false,
+        end_name: plan.to_name.clone(),
     };
     env.settings.apply(&mut spec);
     ComputeRequest::Ready(spec)
@@ -310,6 +326,11 @@ fn pos(p: LatLon) -> Pos {
     }
 }
 
+/// A picked mark's name: none if it is empty or only blanks.
+fn clean_name(n: Option<String>) -> Option<String> {
+    n.map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
+}
+
 fn wit(p: Pos) -> LatLon {
     LatLon {
         lat_deg: p.lat_deg,
@@ -366,13 +387,14 @@ fn row(id: &str, children: Vec<Node>) -> Node {
     Node::new(id, UiKind::Row, children)
 }
 
-fn position(id: &str, label: &str, at: Option<Pos>) -> Node {
+fn position(id: &str, label: &str, at: Option<Pos>, name: Option<&String>) -> Node {
     node(
         id,
         UiKind::Position(UiPosition {
             label: label.to_string(),
             at: at.map(wit),
-            name: None,
+            // shown instead of the coordinates
+            name: name.filter(|_| at.is_some()).cloned(),
         }),
     )
 }
@@ -669,8 +691,14 @@ impl Model {
 
     fn act_plan(&mut self, env: &Env, id: &str, a: UiAction) -> Vec<Effect> {
         match (id, a) {
-            ("from", UiAction::SetPosition(p)) => self.plan.from = Some(pos(p.at)),
-            ("to", UiAction::SetPosition(p)) => self.plan.to = Some(pos(p.at)),
+            ("from", UiAction::SetPosition(p)) => {
+                self.plan.from = Some(pos(p.at));
+                self.plan.from_name = clean_name(p.name);
+            }
+            ("to", UiAction::SetPosition(p)) => {
+                self.plan.to = Some(pos(p.at));
+                self.plan.to_name = clean_name(p.name);
+            }
             ("leave", UiAction::SetDateTime(ms)) => self.plan.leave_ms = Some(ms),
             ("addStop", UiAction::Press) => self.plan.rows.push(Row::new()),
             ("boat", UiAction::Press) => return vec![Effect::PickBoat],
@@ -717,8 +745,14 @@ impl Model {
                     r.kind = *k;
                 }
             }
-            ("at", UiAction::SetPosition(p)) => r.at = Some(pos(p.at)),
-            ("b", UiAction::SetPosition(p)) => r.b = Some(pos(p.at)),
+            ("at", UiAction::SetPosition(p)) => {
+                r.at = Some(pos(p.at));
+                r.at_name = clean_name(p.name);
+            }
+            ("b", UiAction::SetPosition(p)) => {
+                r.b = Some(pos(p.at));
+                r.b_name = clean_name(p.name);
+            }
             ("stay", UiAction::SetNumber(h)) if h.is_finite() => r.stay_h = h.clamp(0.0, 240.0),
             ("side", UiAction::SetChoice(s)) => {
                 r.side = if s == 0 {
@@ -753,11 +787,16 @@ impl Model {
         } else {
             text::FROM
         };
-        c.push(position("from", from_label, start_of(plan, env)));
+        c.push(position(
+            "from",
+            from_label,
+            start_of(plan, env),
+            plan.from_name.as_ref(),
+        ));
         if plan.from.is_none() && env.gps_old {
             c.push(status("gps", Level::Warning, text::GPS_OLD));
         }
-        c.push(position("to", text::TO, plan.to));
+        c.push(position("to", text::TO, plan.to, plan.to_name.as_ref()));
         for (i, r) in plan.rows.iter().enumerate() {
             c.push(self.row_tree(i, r));
         }
@@ -832,10 +871,10 @@ impl Model {
             KINDS.iter().position(|k| *k == r.kind).unwrap_or(0),
         )];
         if r.kind == StopKind::Gate {
-            c.push(position(&id("at"), text::POINT_A, r.at));
-            c.push(position(&id("b"), text::POINT_B, r.b));
+            c.push(position(&id("at"), text::POINT_A, r.at, r.at_name.as_ref()));
+            c.push(position(&id("b"), text::POINT_B, r.b, r.b_name.as_ref()));
         } else {
-            c.push(position(&id("at"), text::AT, r.at));
+            c.push(position(&id("at"), text::AT, r.at, r.at_name.as_ref()));
         }
         match r.kind {
             StopKind::Stop => c.push(number(

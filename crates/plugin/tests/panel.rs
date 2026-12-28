@@ -1009,3 +1009,75 @@ fn a_legs_row_says_unknown_when_any_leg_it_covers_is_unchecked() {
     assert_eq!(col.last().unwrap(), "unknown", "{col:?}");
     assert_eq!(col[0], "ok", "{col:?}");
 }
+
+// ----------------------------------------------------------- picked places
+
+fn named(lat: f64, lon: f64, name: Option<&str>) -> UiAction {
+    UiAction::SetPosition(PickedPlace {
+        at: LatLon {
+            lat_deg: lat,
+            lon_deg: lon,
+        },
+        name: name.map(str::to_string),
+    })
+}
+
+fn pos_name(t: &Node, id: &str) -> Option<String> {
+    match &find(t, id).unwrap_or_else(|| panic!("no node {id}")).kind {
+        UiKind::Position(p) => p.name.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_picked_place_shows_its_name_on_the_row() {
+    let mut m = Model::new();
+    let env = ready_env();
+    assert_eq!(
+        pos_name(&m.tree(&env), "from"),
+        None,
+        "the boat has no name"
+    );
+    m.act(&env, "to", named(49.99, -3.4, Some("Cowes")));
+    m.act(&env, "from", named(50.1, -5.1, Some("Falmouth")));
+    let t = m.tree(&env);
+    assert_eq!(pos_name(&t, "to").as_deref(), Some("Cowes"));
+    assert_eq!(pos_name(&t, "from").as_deref(), Some("Falmouth"));
+    // a stop's place and a gate's two ends
+    m.act(&env, "addStop", UiAction::Press);
+    m.act(&env, "stop0-kind", UiAction::SetChoice(3));
+    m.act(&env, "stop0-at", named(50.0, -4.4, Some("Pier A")));
+    m.act(&env, "stop0-b", named(50.0, -4.3, None));
+    let t = m.tree(&env);
+    assert_eq!(pos_name(&t, "stop0-at").as_deref(), Some("Pier A"));
+    assert_eq!(pos_name(&t, "stop0-b"), None);
+    // a later pick of a bare point takes the name off
+    m.act(&env, "to", named(49.9, -3.3, None));
+    assert_eq!(pos_name(&m.tree(&env), "to"), None);
+}
+
+#[test]
+fn the_names_go_into_the_request_and_so_into_the_draft() {
+    let mut m = Model::new();
+    let env = ready_env();
+    m.act(&env, "to", named(49.99, -3.4, Some("Cowes")));
+    m.act(&env, "addStop", UiAction::Press);
+    m.act(&env, "stop0-kind", UiAction::SetChoice(1));
+    m.act(&env, "stop0-at", named(50.0, -4.4, Some("Yarmouth")));
+    m.act(&env, "addStop", UiAction::Press);
+    m.act(&env, "stop1-at", named(50.0, -4.0, None));
+    match request_compute(m.plan(), &env) {
+        ComputeRequest::Ready(spec) => {
+            assert_eq!(spec.end_name.as_deref(), Some("Cowes"));
+            assert!(matches!(
+                &spec.waypoints[0],
+                WaypointSpec::Stop { name: Some(n), .. } if n == "Yarmouth"
+            ));
+            assert!(matches!(
+                &spec.waypoints[1],
+                WaypointSpec::Via { name: None, .. }
+            ));
+        }
+        other => panic!("{other:?}"),
+    }
+}

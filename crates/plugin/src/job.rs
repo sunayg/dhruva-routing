@@ -210,6 +210,10 @@ pub struct RunSpec {
     pub clearance_m: Option<f64>,
     #[serde(default)]
     pub avoid_unknown: bool,
+    /// The name of the end, as the person picked it (a mark's name): the
+    /// draft's name says "to <name>" instead of "to End".
+    #[serde(default)]
+    pub end_name: Option<String>,
 }
 
 /// One forecast, for the panel's "Wind: …" line and its choice.
@@ -813,6 +817,7 @@ pub fn run_compute<H: Host>(host: &H, spec_json: &str) -> Result<Done, String> {
         .chain(spec.waypoints.iter().map(|w| w.waypoint()))
         .collect();
     let mut trip = Trip::new(start, spec.departure_ms, waypoints, end);
+    trip.end_name = spec.end_name.clone().filter(|n| !n.trim().is_empty());
     trip.names = via
         .iter()
         .map(|_| None)

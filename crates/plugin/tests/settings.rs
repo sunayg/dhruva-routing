@@ -73,6 +73,7 @@ fn the_settings_go_into_the_request() {
         min_depth_m: None,
         clearance_m: None,
         avoid_unknown: false,
+        end_name: None,
     };
     Settings {
         currents: true,

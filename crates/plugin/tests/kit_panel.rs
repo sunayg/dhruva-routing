@@ -612,3 +612,45 @@ fn route_settings_says_where_the_page_is() {
         texts(&kit)
     );
 }
+
+#[test]
+fn a_picked_marks_name_is_shown_and_goes_into_the_request_and_the_draft() {
+    let d = dir("kp-name");
+    let polar = read("testdata/polars/cruiser-35ft.pol");
+    let mut kit = builder(&d.0)
+        .picked_file("cruiser-35ft.pol", polar)
+        .start()
+        .unwrap();
+    seed(&mut kit);
+    press(&mut kit, "boat");
+    kit.ui(
+        "routing",
+        "to",
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg: 49.989615385,
+                lon_deg: -3.445548393,
+            },
+            name: Some("Cowes".to_string()),
+        }),
+    )
+    .unwrap();
+    match &find(&panel(&kit), "to").unwrap().kind {
+        UiKind::Position { name, at, .. } => {
+            assert_eq!(name.as_deref(), Some("Cowes"));
+            assert!(at.is_some());
+        }
+        other => panic!("{other:?}"),
+    }
+    kit.ui("routing", "leave", UiAction::SetDateTime(T0))
+        .unwrap();
+    press(&mut kit, "compute");
+    assert_eq!(started_spec(&kit)["end_name"], "Cowes");
+    press(&mut kit, "save");
+    match &kit.drafts()[0].proposal.data {
+        ProposedData::NewNamedRoute(r) => {
+            assert!(r.name.starts_with("Weather route to Cowes "), "{}", r.name);
+        }
+        other => panic!("{other:?}"),
+    }
+}

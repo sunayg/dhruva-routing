@@ -131,3 +131,18 @@ fn a_route_with_unchecked_legs_says_depth_unknown_in_the_note() {
         "{note}"
     );
 }
+
+#[test]
+fn the_ends_name_is_in_the_drafts_name_instead_of_end() {
+    let h = FakeHost::uniform_w();
+    let s = run_compute(&h, &uniform_w_spec(r#","end_name":"Cowes""#))
+        .unwrap()
+        .summary;
+    let d = route_draft(&s).unwrap();
+    assert!(d.name.starts_with("Weather route to Cowes "), "{}", d.name);
+    assert_eq!(d.points.last().unwrap().name.as_deref(), Some("Cowes"));
+    // without one it is still "End"
+    let s = run_compute(&h, &uniform_w_spec("")).unwrap().summary;
+    let d = route_draft(&s).unwrap();
+    assert!(d.name.starts_with("Weather route to End "), "{}", d.name);
+}
