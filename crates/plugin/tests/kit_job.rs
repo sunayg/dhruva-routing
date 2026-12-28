@@ -117,8 +117,8 @@ fn seed(kit: &mut Kit, dataset: &str, run_time_ms: i64) -> String {
 }
 
 fn compute(kit: &mut Kit, job: u64, spec: &str) -> Result<Summary, CallError> {
-    kit.job(job, "compute", &[("spec", Value::Text(spec.to_string()))])
-        .map(|v| serde_json::from_str(&text(v)).unwrap())
+    kit.job(job, "compute", &[("spec", Value::Text(spec.to_string()))])?;
+    Ok(serde_json::from_str(&text(kit.command("test-summary", &[]).unwrap())).unwrap())
 }
 
 fn panel_text(kit: &Kit) -> String {

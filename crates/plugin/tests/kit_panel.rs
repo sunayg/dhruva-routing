@@ -199,10 +199,14 @@ fn spec(polar: &str) -> String {
 
 fn run_job(kit: &mut Kit, job: u64) -> routing_plugin::job::Summary {
     let polar = kit_polar(kit);
-    let v = kit
-        .job(job, "compute", &[("spec", Value::Text(spec(&polar)))])
+    kit.job(job, "compute", &[("spec", Value::Text(spec(&polar)))])
         .unwrap();
-    serde_json::from_str(&text(v)).unwrap()
+    summary(kit)
+}
+
+/// The last run's whole summary (the job itself answers with one line).
+fn summary(kit: &mut Kit) -> routing_plugin::job::Summary {
+    serde_json::from_str(&text(kit.command("test-summary", &[]).unwrap())).unwrap()
 }
 
 /// The kept copy's name, from the folder.
@@ -276,10 +280,13 @@ fn the_compute_press_starts_the_job_and_the_panel_shows_the_result() {
     assert_eq!(started.len(), 1, "{started:?}");
     assert_eq!(started[0].name, "compute");
     assert!(started[0].args.iter().any(|(k, _)| k == "spec"));
-    let s: routing_plugin::job::Summary = serde_json::from_str(&text(
-        started[0].result.clone().expect("the job ran to its end"),
-    ))
-    .unwrap();
+    // what it answers is what its chip on the chart says
+    let line = text(started[0].result.clone().expect("the job ran to its end"));
+    assert!(
+        line.starts_with("Arrive ") && line.ends_with(" UTC"),
+        "{line}"
+    );
+    let s = summary(&mut kit);
     assert_eq!(s.status, "reached", "{}", s.message);
     // the run state was shown on the way (progress went to this job)
     assert!(
@@ -484,8 +491,8 @@ fn a_cancelled_run_is_a_status_with_compute_again_and_clear() {
     let v = kit
         .job(8, "compute", &[("spec", Value::Text(spec(&polar)))])
         .unwrap();
-    let s: routing_plugin::job::Summary = serde_json::from_str(&text(v)).unwrap();
-    assert_eq!(s.status, "cancelled");
+    assert_eq!(text(v), "Cancelled");
+    assert_eq!(summary(&mut kit).status, "cancelled");
     assert_eq!(texts(&kit), ["Cancelled", "Compute again", "Clear"]);
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }

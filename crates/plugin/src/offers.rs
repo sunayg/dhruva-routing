@@ -14,6 +14,8 @@ pub const JOB_COMPUTE: &str = "compute";
 pub const COMMAND_STATUS: &str = "status";
 /// Test only: publish a `.wgrid` wind as the plugin's own field.
 pub const COMMAND_TEST_SEED: &str = "test-seed";
+/// Test only: the last run's whole summary, as JSON.
+pub const COMMAND_TEST_SUMMARY: &str = "test-summary";
 
 /// The answer to `init`.
 pub fn offers() -> Offers {
@@ -73,6 +75,13 @@ pub fn offers() -> Offers {
             name: COMMAND_TEST_SEED.to_string(),
             title: "Test: publish a wind field".to_string(),
             effect: EffectClass::Computes,
+            is_job: false,
+            takes_position: false,
+        },
+        CommandInfo {
+            name: COMMAND_TEST_SUMMARY.to_string(),
+            title: "Test: the last run's summary".to_string(),
+            effect: EffectClass::Reads,
             is_job: false,
             takes_position: false,
         },

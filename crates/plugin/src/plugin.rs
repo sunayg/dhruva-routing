@@ -38,6 +38,21 @@ thread_local! {
     static BOATS: RefCell<Boats> = RefCell::new(Boats::default());
 }
 
+#[cfg(feature = "test-probe")]
+thread_local! {
+    /// The last run's summary, whatever it came to.
+    static LAST_SUMMARY: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// A call to the engine that must not be lost to its limit on calls (a run
+/// near a coast uses it up every second).
+fn patiently<T>(call: impl FnMut() -> Result<T, HostError>) -> Result<T, HostError> {
+    crate::rate::patiently(
+        |ms| std::thread::sleep(std::time::Duration::from_millis(ms)),
+        call,
+    )
+}
+
 /// The plugin's folder, through the host.
 struct StorageFiles;
 
@@ -70,7 +85,7 @@ fn pos_of(p: LatLon) -> Pos {
 /// What the panel needs now: the boat, the boats kept and the forecasts
 /// that cover the start. Best effort: a refusal is "none".
 fn env() -> Env {
-    let fix = nav::latest_fix().ok().flatten().map(|f| gps::Fix {
+    let fix = patiently(nav::latest_fix).ok().flatten().map(|f| gps::Fix {
         at: pos_of(f.at),
         utc_ms: f.utc_ms,
         simulated: f.simulated,
@@ -86,7 +101,7 @@ fn env() -> Env {
             lat_deg: p.lat_deg,
             lon_deg: p.lon_deg,
         });
-    let forecasts: Vec<ForecastInfo> = match (start, fields::list_fields()) {
+    let forecasts: Vec<ForecastInfo> = match (start, patiently(fields::list_fields)) {
         (Some(at), Ok(list)) => wind_choices(&list, at)
             .iter()
             .map(ForecastInfo::from)
@@ -105,19 +120,20 @@ fn env() -> Env {
 
 fn set_panel(env: &Env) {
     let tree = MODEL.with(|m| m.borrow().tree(env)).flatten();
-    if let Err(e) = ui::set_panel(offers::PANEL, &tree) {
+    if let Err(e) = patiently(|| ui::set_panel(offers::PANEL, &tree)) {
         warn(format!("Cannot set the panel: {e:?}"));
     }
 }
 
 fn set_layer(id: &str, features: Vec<Feature>) {
     let r = if features.is_empty() {
-        layers::remove_layer(id)
+        patiently(|| layers::remove_layer(id))
     } else {
-        layers::set_layer(&LayerData {
+        let data = LayerData {
             layer: id.to_string(),
             features,
-        })
+        };
+        patiently(|| layers::set_layer(&data))
     };
     if let Err(e) = r {
         warn(format!("Cannot set layer {id}: {e:?}"));
@@ -277,18 +293,19 @@ impl JobIo for WasmHost {
     }
 
     fn report(&self, fraction: Option<f32>, text: &str) {
-        // A refusal (too many calls) only costs a line.
-        let _ = jobs::progress(self.job, fraction, text);
+        // Over the limit the next chart call would wait as long, so waiting
+        // here costs nothing and the row never falls behind.
+        let _ = patiently(|| jobs::progress(self.job, fraction, text));
         MODEL.with(|m| m.borrow_mut().run_report(fraction, text));
         set_panel(&Env::bare(now_ms()));
     }
 
     fn show_isochrones(&self, features: Vec<timed_layers::TimedFeature>) {
-        let r = timed_layers::set_timed_layer(&timed_layers::TimedLayerData {
+        let data = timed_layers::TimedLayerData {
             layer: lay::ISOCHRONES.to_string(),
             features,
-        });
-        if let Err(e) = r {
+        };
+        if let Err(e) = patiently(|| timed_layers::set_timed_layer(&data)) {
             warn(format!("Cannot set the isochrones: {e:?}"));
         }
     }
@@ -333,7 +350,7 @@ impl ChartCalls for WasmHost {
 
 impl FieldSource for WasmHost {
     fn list_fields(&self) -> Result<Vec<fields::FieldInfo>, HostError> {
-        fields::list_fields()
+        patiently(fields::list_fields)
     }
 
     fn read_grid(
@@ -414,6 +431,10 @@ impl Guest for Routing {
             )),
             #[cfg(feature = "test-probe")]
             offers::COMMAND_TEST_SEED => test_seed(&args),
+            #[cfg(feature = "test-probe")]
+            offers::COMMAND_TEST_SUMMARY => {
+                Ok(Value::Text(LAST_SUMMARY.with(|s| s.borrow().clone())))
+            }
             other => {
                 let _ = &args;
                 Err(format!("unknown command {other}"))
@@ -432,13 +453,18 @@ impl Guest for Routing {
                 keep::mark_running(&StorageFiles);
                 MODEL.with(|m| m.borrow_mut().start_run(job));
                 // the last run's lines go; the new isochrones come
-                let _ = layers::remove_layer(lay::ISOCHRONES);
-                let _ = layers::remove_layer(lay::ROUTE);
+                let _ = patiently(|| layers::remove_layer(lay::ISOCHRONES));
+                let _ = patiently(|| layers::remove_layer(lay::ROUTE));
                 set_panel(&Env::bare(now_ms()));
                 let result = run_compute(&host, spec);
                 keep::clear_running(&StorageFiles);
                 match result {
                     Ok(done) => {
+                        #[cfg(feature = "test-probe")]
+                        LAST_SUMMARY.with(|s| {
+                            *s.borrow_mut() =
+                                serde_json::to_string(&done.summary).unwrap_or_default();
+                        });
                         let offered = done.summary.is_offered();
                         MODEL.with(|m| m.borrow_mut().finish(done.summary.clone(), None));
                         // Only a result is kept; a cancelled or failed run
@@ -449,7 +475,7 @@ impl Guest for Routing {
                             show_route();
                         }
                         show_all();
-                        Ok(Value::Text(done.text))
+                        done.summary.answer().map(Value::Text)
                     }
                     Err(e) => {
                         MODEL.with(|m| m.borrow_mut().fail(&e));
