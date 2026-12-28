@@ -960,3 +960,48 @@ fn the_merge_asks_whether_to_stop_before_each_attempt() {
     };
     assert_eq!(partial.isochrones.len(), 4);
 }
+
+/// Counts the fronts the run shows the caller.
+#[derive(Default)]
+struct Fronts {
+    times: Vec<i64>,
+}
+
+impl Control for Fronts {
+    fn cancelled(&mut self) -> bool {
+        false
+    }
+    fn progress(&mut self, _p: &Progress) {}
+    fn isochrone(&mut self, iso: &isochrone::result::Isochrone) {
+        self.times.push(iso.time_ms);
+    }
+}
+
+#[test]
+fn the_caller_is_shown_each_new_front_as_the_run_goes() {
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 60.0);
+    let w = uniform_wind(6.0, 90.0, 40);
+    let mut fronts = Fronts::default();
+    let out = route(
+        &request(start, end, config(start, end)),
+        &w,
+        &NoHazards,
+        &mut fronts,
+    )
+    .expect("a run");
+    assert!(
+        fronts.times.len() as u32 >= out.work.isochrones,
+        "{} fronts for {} isochrones",
+        fronts.times.len(),
+        out.work.isochrones
+    );
+    let mut last = i64::MIN;
+    for t in &fronts.times {
+        assert!(*t >= last, "never goes back in time");
+        last = *t;
+    }
+    // the default does nothing: the same run with NoControl is the same
+    let same = run_ok(&request(start, end, config(start, end)), &w);
+    assert_eq!(same.arrival_ms, out.arrival_ms);
+}

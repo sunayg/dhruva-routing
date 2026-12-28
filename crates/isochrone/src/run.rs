@@ -820,6 +820,9 @@ pub fn route(
             } else {
                 0.0
             };
+            if let Some(iso) = isos.last() {
+                ctl.isochrone(iso);
+            }
             ctl.progress(&Progress {
                 step: k,
                 time_ms: isos.last().map_or(req.departure_ms, |i| i.time_ms),
