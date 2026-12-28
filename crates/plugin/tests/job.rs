@@ -631,3 +631,25 @@ fn a_run_shows_its_isochrones_and_the_last_ones_even_when_cancelled() {
     assert_eq!(s.status, "cancelled");
     assert!(!h.layers.borrow().is_empty());
 }
+
+#[test]
+fn the_request_settings_reach_the_engines_config() {
+    use isochrone::config::BoatModel;
+    use polar::Boat;
+    use routing_plugin::job::{RunSpec, config_for};
+    let spec: RunSpec = serde_json::from_str(&uniform_w_spec(
+        r#","currents":true,"min_depth_m":3.5,"clearance_m":926.0,"avoid_unknown":true"#,
+    ))
+    .unwrap();
+    let boat = || BoatModel::Sail(Boat { polars: vec![] });
+    let c = config_for(&spec, boat());
+    assert!(c.currents, "currents");
+    assert_eq!(c.hazard.min_depth_m, 3.5, "min depth");
+    assert_eq!(c.hazard.clearance_m, 926.0, "clearance");
+    assert!(c.hazard.avoid_unknown, "avoid unknown");
+    // nothing asked for: Dhruva's defaults
+    let plain: RunSpec = serde_json::from_str(&uniform_w_spec("")).unwrap();
+    let c = config_for(&plain, boat());
+    assert!(!c.currents && !c.hazard.avoid_unknown);
+    assert_eq!(c.hazard.min_depth_m, 0.0);
+}

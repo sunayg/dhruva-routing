@@ -521,6 +521,48 @@ fn a_current_that_does_not_cover_the_departure_is_no_current() {
 }
 
 #[test]
+fn a_current_that_ended_before_the_departure_is_no_current() {
+    let mut src = wind_source();
+    let old = Grid::new(
+        Quantity::Current,
+        [50.0, -5.0, 51.0, -3.0],
+        3,
+        2,
+        vec![T0 - 12 * H, T0 - 9 * H],
+        vec![0.1; 24],
+    )
+    .unwrap();
+    // the newest run of its dataset, but it ended 9 h before the departure
+    src.fields.push(info(
+        "c-over",
+        "org.dhruva.weather",
+        "gfs-00",
+        FieldQuantity::CurrentMps,
+        FieldLevel::Surface,
+        T0 - 12 * H,
+        &[T0 - 12 * H, T0 - 9 * H],
+        bbox(50.0, -5.0, 51.0, -3.0),
+    ));
+    src.sets
+        .push(("c-over".into(), grid_set_from_wgrid(&old, T0)));
+    let w = FieldWeather::load(
+        &src,
+        ll(50.2, -4.5),
+        ll(50.6, -3.5),
+        T0,
+        Want {
+            currents: true,
+            waves: false,
+        },
+        None,
+    )
+    .unwrap();
+    assert!(w.current(ll(50.5, -4.0), T0).is_none());
+    assert_eq!(w.used, ["w1"], "a run that ended is not used");
+    assert!(w.no_currents, "and the result says No currents");
+}
+
+#[test]
 fn no_waves_in_the_forecast_is_a_note_not_an_error() {
     let src = wind_source();
     let w = FieldWeather::load(
