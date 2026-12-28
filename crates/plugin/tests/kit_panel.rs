@@ -55,6 +55,15 @@ fn real_fix(age_ms: i64) -> FixData {
     }
 }
 
+/// The boat for most tests: a simulated fix at T0. It is always fresh and
+/// brings its own clock, so a slow runner or today's date changes nothing.
+fn sim_fix() -> FixData {
+    let mut f = real_fix(0);
+    f.simulated = true;
+    f.utc_ms = T0;
+    f
+}
+
 /// A data folder outside /tmp (RAM), removed at the end.
 struct Dir(PathBuf);
 
@@ -85,7 +94,7 @@ fn builder(d: &Path) -> KitBuilder {
         .plugin_id(ME)
         .permissions(ALL)
         .data_dir(d)
-        .fix_data(real_fix(0))
+        .fix_data(sim_fix())
         .memory_bytes(256 * 1024 * 1024)
         .call_timeout(std::time::Duration::from_secs(600))
 }
