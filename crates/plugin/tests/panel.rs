@@ -101,6 +101,7 @@ fn env_with(b: Boats, fc: Vec<ForecastInfo>, fix: Option<Pos>) -> Env {
         now_ms: T0,
         boats: b,
         forecasts: fc,
+        gps_old: false,
     }
 }
 
@@ -212,6 +213,36 @@ fn compute_is_off_with_one_short_reason_until_everything_is_set() {
     let t = m.tree(&env);
     assert!(!has(&t, "why"));
     assert!(matches!(button(&t, "compute").style, ButtonStyle::Primary));
+}
+
+#[test]
+fn an_old_gps_fix_is_said_while_from_is_the_boat_and_not_silently_dropped() {
+    let mut m = Model::new();
+    let mut env = ready_env();
+    env.boat_fix = None;
+    env.gps_old = true;
+    let t = m.tree(&env);
+    assert_eq!(status_text(&t, "gps"), "No GPS fix");
+    assert!(
+        matches!(find(&t, "gps").unwrap().kind, UiKind::Status(ref s) if s.level == Level::Warning)
+    );
+    // no fix at all is not "old": the From row already says no position
+    env.gps_old = false;
+    assert!(!has(&m.tree(&env), "gps"));
+    // a From the person set is used, so there is nothing to say
+    env.gps_old = true;
+    m.act(
+        &env,
+        "from",
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg: 51.0,
+                lon_deg: -2.0,
+            },
+            name: None,
+        }),
+    );
+    assert!(!has(&m.tree(&env), "gps"));
 }
 
 fn status_or_text(n: &Node, id: &str) -> String {

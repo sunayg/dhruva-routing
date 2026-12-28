@@ -34,6 +34,8 @@ pub struct Env {
     pub boats: Boats,
     /// The wind forecasts that cover the start, newest first.
     pub forecasts: Vec<ForecastInfo>,
+    /// A fix came, but it is too old to be the boat's position.
+    pub gps_old: bool,
 }
 
 impl Env {
@@ -44,6 +46,7 @@ impl Env {
             now_ms,
             boats: Boats::default(),
             forecasts: Vec::new(),
+            gps_old: false,
         }
     }
 }
@@ -698,6 +701,9 @@ impl Model {
             text::FROM
         };
         c.push(position("from", from_label, start_of(plan, env)));
+        if plan.from.is_none() && env.gps_old {
+            c.push(status("gps", Level::Warning, text::GPS_OLD));
+        }
         c.push(position("to", text::TO, plan.to));
         for (i, r) in plan.rows.iter().enumerate() {
             c.push(self.row_tree(i, r));

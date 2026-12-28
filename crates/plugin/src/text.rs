@@ -44,6 +44,7 @@ pub const CLEARANCE_NM: &str = "Clearance (nm)";
 // why Compute is off
 pub const WHY_NO_END: &str = "Choose where to go";
 pub const WHY_NO_START: &str = "No boat position";
+pub const GPS_OLD: &str = "No GPS fix";
 pub const WHY_NO_BOAT: &str = "Add a boat";
 pub const WHY_NO_WIND: &str = "No forecast here";
 pub const BUSY: &str = "Already routing";
@@ -318,6 +319,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("CLEARANCE_NM", CLEARANCE_NM),
         c("WHY_NO_END", WHY_NO_END),
         c("WHY_NO_START", WHY_NO_START),
+        c("GPS_OLD", GPS_OLD),
         c("WHY_NO_BOAT", WHY_NO_BOAT),
         c("WHY_NO_WIND", WHY_NO_WIND),
         c("BUSY", BUSY),

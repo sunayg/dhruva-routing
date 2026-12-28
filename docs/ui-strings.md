@@ -35,6 +35,7 @@
 | 2 | CLEARANCE_NM | Clearance (nm) |
 | 4 | WHY_NO_END | Choose where to go |
 | 3 | WHY_NO_START | No boat position |
+| 3 | GPS_OLD | No GPS fix |
 | 3 | WHY_NO_BOAT | Add a boat |
 | 3 | WHY_NO_WIND | No forecast here |
 | 2 | BUSY | Already routing |

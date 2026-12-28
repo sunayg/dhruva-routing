@@ -7,6 +7,7 @@
 use crate::chart::ChartCalls;
 use crate::drafts::route_draft;
 use crate::fields::{FieldSource, wind_choices};
+use crate::gps;
 use crate::job::{ForecastInfo, Host, JobIo, Pos, run_compute};
 use crate::keep::{self, Boats, Files, Last};
 use crate::layers::{self as lay, limit_features, route_features};
@@ -68,9 +69,15 @@ fn pos_of(p: LatLon) -> Pos {
 /// What the panel needs now: the boat, the boats kept and the forecasts
 /// that cover the start. Best effort: a refusal is "none".
 fn env() -> Env {
-    let fix = nav::latest_fix().ok().flatten();
-    let now = fix.as_ref().map_or_else(now_ms, |f| f.utc_ms);
-    let boat_fix = fix.map(|f| pos_of(f.at));
+    let fix = nav::latest_fix().ok().flatten().map(|f| gps::Fix {
+        at: pos_of(f.at),
+        utc_ms: f.utc_ms,
+        simulated: f.simulated,
+    });
+    // An old fix is not the boat's position, and only a simulated fix
+    // brings its own clock (the engine keeps the last fix after a loss).
+    let boat = gps::boat_and_now(fix, now_ms());
+    let (now, boat_fix) = (boat.now_ms, boat.at);
     let start = MODEL
         .with(|m| m.borrow().plan().from)
         .or(boat_fix)
@@ -90,6 +97,7 @@ fn env() -> Env {
         now_ms: now,
         boats: BOATS.with(|b| b.borrow().clone()),
         forecasts,
+        gps_old: boat.old,
     }
 }
 

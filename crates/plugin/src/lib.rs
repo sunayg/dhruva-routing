@@ -9,6 +9,7 @@ pub mod chart;
 pub mod digest;
 pub mod drafts;
 pub mod fields;
+pub mod gps;
 pub mod job;
 pub mod keep;
 pub mod layers;

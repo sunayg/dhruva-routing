@@ -11,7 +11,7 @@ mod common;
 use common::*;
 use dhruva_plugin_testkit::protocol::PickedPlace;
 use dhruva_plugin_testkit::protocol::{ColourRole, Geometry, ProposedData, UiKind, UiNode, Value};
-use dhruva_plugin_testkit::{Kit, KitBuilder, LatLon, Permission, UiAction};
+use dhruva_plugin_testkit::{FixData, Kit, KitBuilder, LatLon, Permission, UiAction};
 use std::path::{Path, PathBuf};
 
 const ALL: &[Permission] = &[
@@ -30,6 +30,29 @@ fn wasm_path(name: &str) -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
     target.join(format!("plugins/{name}.wasm"))
+}
+
+/// The wall clock the component sees (the kit gives it the host's clock).
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// A real (not simulated) fix of the boat, `age_ms` old by the wall clock.
+fn real_fix(age_ms: i64) -> FixData {
+    FixData {
+        at: LatLon {
+            lat_deg: 50.0,
+            lon_deg: -5.0,
+        },
+        cog_deg: None,
+        sog_kn: None,
+        accuracy_m: Some(5.0),
+        utc_ms: wall_ms() - age_ms,
+        simulated: false,
+    }
 }
 
 /// A data folder outside /tmp (RAM), removed at the end.
@@ -62,7 +85,7 @@ fn builder(d: &Path) -> KitBuilder {
         .plugin_id(ME)
         .permissions(ALL)
         .data_dir(d)
-        .fix(50.0, -5.0)
+        .fix_data(real_fix(0))
         .memory_bytes(256 * 1024 * 1024)
         .call_timeout(std::time::Duration::from_secs(600))
 }
@@ -445,4 +468,61 @@ fn a_cancelled_run_is_a_status_with_compute_again_and_clear() {
     assert_eq!(s.status, "cancelled");
     assert_eq!(texts(&kit), ["Cancelled", "Compute again", "Clear"]);
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+fn from_at(kit: &Kit) -> Option<(f64, f64)> {
+    match &find(&panel(kit), "from").unwrap().kind {
+        UiKind::Position { at, .. } => at.map(|a| (a.lat_deg, a.lon_deg)),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn leave_ms(kit: &Kit) -> i64 {
+    match &find(&panel(kit), "leave").unwrap().kind {
+        UiKind::DateTime { utc_ms, .. } => *utc_ms,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_fresh_real_fix_is_the_start_and_leave_defaults_to_the_wall_clock() {
+    let d = dir("kp-fresh");
+    let kit = builder(&d.0).fix_data(real_fix(10_000)).start().unwrap();
+    assert_eq!(from_at(&kit), Some((50.0, -5.0)));
+    assert!(
+        (leave_ms(&kit) - wall_ms()).abs() < 60_000,
+        "{}",
+        leave_ms(&kit)
+    );
+    assert!(!texts(&kit).contains(&"No GPS fix".to_string()));
+}
+
+#[test]
+fn a_lost_gps_is_not_the_start_and_the_panel_says_so() {
+    let d = dir("kp-lost");
+    let kit = builder(&d.0).fix_data(real_fix(120_000)).start().unwrap();
+    assert_eq!(from_at(&kit), None, "an old fix is not the boat");
+    assert!(
+        texts(&kit).contains(&"No GPS fix".to_string()),
+        "{:?}",
+        texts(&kit)
+    );
+    // and the leave time is now, not the old fix's time
+    assert!(
+        (leave_ms(&kit) - wall_ms()).abs() < 60_000,
+        "{}",
+        leave_ms(&kit)
+    );
+}
+
+#[test]
+fn a_simulated_fix_brings_its_own_clock() {
+    let d = dir("kp-sim");
+    let mut f = real_fix(0);
+    f.simulated = true;
+    f.utc_ms = T0 + 5 * 3_600_000;
+    let kit = builder(&d.0).fix_data(f).start().unwrap();
+    assert_eq!(from_at(&kit), Some((50.0, -5.0)));
+    assert_eq!(leave_ms(&kit), T0 + 5 * 3_600_000);
+    assert!(!texts(&kit).contains(&"No GPS fix".to_string()));
 }
