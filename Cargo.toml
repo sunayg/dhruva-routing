@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/polar", "crates/isochrone", "crates/trip", "crates/golden", "tools/make-wgrid"]
+members = ["crates/polar", "crates/isochrone", "crates/trip", "crates/golden", "crates/plugin", "tools/make-wgrid"]
 
 [workspace.package]
 edition = "2024"
@@ -17,3 +17,12 @@ opt-level = 2
 
 [profile.dev.package.libm]
 opt-level = 2
+
+# TEMP: until dhruva-nav claude/routing-part-b is merged; then pin rev.
+# The chart-query bindings are only on that unpushed branch. The plugin
+# crate asks for the SDK and the test kit by git URL (as dhruva-weather
+# does); this points both at the local worktree. CI cannot see this path,
+# so CI stays red until the branch is merged and the rev is pinned.
+[patch."https://github.com/sunayg/dhruva-nav"]
+dhruva-plugin-sdk = { path = "/home/sunay/code/worktrees/dhruva-nav/routing-part-b/crates/dhruva-plugin-sdk" }
+dhruva-plugin-testkit = { path = "/home/sunay/code/worktrees/dhruva-nav/routing-part-b/crates/dhruva-plugin-testkit" }

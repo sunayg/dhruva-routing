@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "routing-plugin"
+description = "The Dhruva routing plugin (a WebAssembly component)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# A test-only second component: adds commands that run the golden
+# scenario inside the wasm and that seed a field from a .wgrid. The shipped
+# component is built without it. scripts/build-plugin.sh builds both.
+test-probe = []
+
+[dependencies]
+# TEMP rev: see the [patch] in the workspace Cargo.toml.
+dhruva-plugin-sdk = { git = "https://github.com/sunayg/dhruva-nav", rev = "fa98df4692cbd962444dc5da96bf7fcf06cd0667" }
+isochrone = { path = "../isochrone" }
+polar = { path = "../polar" }
+trip = { path = "../trip" }
+libm = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+dhruva-plugin-testkit = { git = "https://github.com/sunayg/dhruva-nav", rev = "fa98df4692cbd962444dc5da96bf7fcf06cd0667" }
+golden = { path = "../golden" }
+toml = "0.8"

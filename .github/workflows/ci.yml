@@ -9,6 +9,19 @@ jobs:
       - run: rustup show
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The plugin component (wasm32-wasip2), built before the tests: the
+      # test kit tests run it. Needs the dhruva-nav SDK; see the TEMP
+      # [patch] in Cargo.toml (CI is red until that branch is merged and
+      # the rev is pinned).
+      - run: cargo install wasm-tools --locked --version 1.264.0
+      - run: scripts/build-plugin.sh
+      - name: The component is valid
+        run: |
+          for c in routing routing-probe; do
+            wasm-tools validate --features component-model "${CARGO_TARGET_DIR:-target}/plugins/$c.wasm"
+          done
+          wasm-tools component wit "${CARGO_TARGET_DIR:-target}/plugins/routing.wasm"
+      - run: cargo clippy --target wasm32-wasip2 -p routing-plugin -- -D warnings
       # Release: the golden runs (25 scenarios, each run twice by
       # `work_counts`) take minutes unoptimised. The slow tests are
       # `work_counts` (~1 min) and the golden scenarios (~1 min); the whole
