@@ -164,6 +164,12 @@ impl<'a> ChartHazards<'a> {
         self.cancelled.get()
     }
 
+    /// A call already failed or the job was cancelled: later calls answer
+    /// at once (short), so one give-up is one wait, not one per call.
+    fn stopped(&self) -> bool {
+        self.cancelled.get() || self.failure.borrow().is_some()
+    }
+
     fn backoff(&self) -> Backoff {
         Backoff {
             pause_ms: self.policy.first_backoff_ms,
@@ -233,6 +239,9 @@ fn engine_class(c: wit::SegmentClass) -> SegmentClass {
 
 impl Hazards for ChartHazards<'_> {
     fn check_segments(&self, segments: &[Segment], options: &CheckOptions) -> Vec<SegmentCheck> {
+        if self.stopped() {
+            return Vec::new();
+        }
         let n = segments.len();
         let opts = wit_options(options);
         let mut out = Vec::with_capacity(n);
@@ -288,6 +297,9 @@ impl Hazards for ChartHazards<'_> {
     }
 
     fn mask(&self, request: &MaskRequest) -> Option<Mask> {
+        if self.stopped() {
+            return None;
+        }
         let area = wit_area(request)?;
         let opts = wit_options(&request.options);
         let mut wait = self.backoff();

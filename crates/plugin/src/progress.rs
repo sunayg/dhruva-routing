@@ -81,20 +81,55 @@ pub fn left_text(left_s: f64) -> String {
     }
 }
 
-/// The engine's [`Control`]: progress out, cancel in.
+/// Sleeps `total_ms` in slices of `slice_ms`, asking `cancelled` before
+/// each; stops early when it says yes.
+pub fn sleep_in_slices(
+    total_ms: u64,
+    slice_ms: u64,
+    mut cancelled: impl FnMut() -> bool,
+    mut sleep: impl FnMut(u64),
+) {
+    let mut left = total_ms;
+    while left > 0 {
+        if cancelled() {
+            return;
+        }
+        let ms = left.min(slice_ms.max(1));
+        sleep(ms);
+        left -= ms;
+    }
+}
+
+/// The engine's [`Control`]: progress out, cancel in. A trip with via
+/// points is several legs; the engine counts steps and distance per leg,
+/// so the distance and steps of the legs before and after are added here.
 pub struct Reporter<'a> {
     io: &'a dyn JobIo,
+    leg_nm: Vec<f64>,
     total_nm: f64,
+    leg: usize,
+    /// Steps of the legs finished, and the last step seen in this one.
+    steps_before: u32,
+    last_leg_step: u32,
     last_step: Option<u32>,
     last_said_s: f64,
 }
 
 impl<'a> Reporter<'a> {
-    /// `total_nm` is the distance from the start to the end.
+    /// `total_nm` is the distance from the start to the end (one leg).
     pub fn new(io: &'a dyn JobIo, total_nm: f64) -> Reporter<'a> {
+        Reporter::with_legs(io, &[total_nm])
+    }
+
+    /// `leg_nm`: the distance of each leg, in order.
+    pub fn with_legs(io: &'a dyn JobIo, leg_nm: &[f64]) -> Reporter<'a> {
         Reporter {
             io,
-            total_nm,
+            leg_nm: leg_nm.to_vec(),
+            total_nm: leg_nm.iter().sum(),
+            leg: 0,
+            steps_before: 0,
+            last_leg_step: 0,
             last_step: None,
             last_said_s: 0.0,
         }
@@ -113,20 +148,35 @@ impl Control for Reporter<'_> {
 
     fn progress(&mut self, p: &Progress) {
         let now = self.io.elapsed_s();
-        let new_step = self.last_step != Some(p.step);
+        let step = self.steps_before + p.step;
+        self.last_leg_step = p.step;
+        let new_step = self.last_step != Some(step);
         if !new_step && now - self.last_said_s < MIN_GAP_S {
             return;
         }
-        self.last_step = Some(p.step);
+        self.last_step = Some(step);
         self.last_said_s = now;
-        let left = time_left_s(now, p.step, self.total_nm, p.nm_to_go);
-        let fraction = p
-            .fraction
-            .is_finite()
-            .then(|| p.fraction.clamp(0.0, 1.0) as f32);
+        let after_nm: f64 = self.leg_nm.iter().skip(self.leg + 1).sum();
+        let to_go = p.nm_to_go + after_nm;
+        let left = time_left_s(now, step, self.total_nm, to_go);
+        let fraction = if self.leg_nm.len() > 1 {
+            (self.total_nm > 0.0).then(|| (1.0 - to_go / self.total_nm).clamp(0.0, 1.0) as f32)
+        } else {
+            p.fraction
+                .is_finite()
+                .then(|| p.fraction.clamp(0.0, 1.0) as f32)
+        };
         self.io
-            .report(fraction, &progress_line(p.time_ms, p.nm_to_go, left));
+            .report(fraction, &progress_line(p.time_ms, to_go, left));
     }
 }
 
-impl TripControl for Reporter<'_> {}
+impl TripControl for Reporter<'_> {
+    fn leg_started(&mut self, leg: usize, _legs: usize, _departure_ms: i64) {
+        if leg > self.leg {
+            self.steps_before += self.last_leg_step;
+        }
+        self.leg = leg;
+        self.last_leg_step = 0;
+    }
+}

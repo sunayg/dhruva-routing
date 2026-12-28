@@ -268,13 +268,13 @@ pub fn run_compute<H: Host>(host: &H, spec_json: &str) -> Result<Done, String> {
     let via: Vec<LatLon> = spec.via.iter().map(|p| p.ll()).collect();
 
     // The distance the progress fraction and the time left are measured by.
-    let mut total_nm = 0.0;
+    let mut leg_nm = Vec::new();
     let mut at = start;
     for p in via.iter().copied().chain(std::iter::once(end)) {
-        total_nm += gc_distance_nm(at, p);
+        leg_nm.push(gc_distance_nm(at, p));
         at = p;
     }
-    let mut reporter = Reporter::new(host, total_nm);
+    let mut reporter = Reporter::with_legs(host, &leg_nm);
 
     // 1. weather
     reporter.stage(LOADING_WEATHER);

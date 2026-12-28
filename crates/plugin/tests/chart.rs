@@ -88,7 +88,10 @@ impl ChartCalls for FakeCalls {
     ) -> Result<Vec<wit::SegmentResult>, HostError> {
         self.batch_sizes.borrow_mut().push(segments.len());
         match self.script.borrow_mut().pop_front() {
-            None => Ok(segments.iter().map(|_| result(wit::SegmentClass::Clear)).collect()),
+            None => Ok(segments
+                .iter()
+                .map(|_| result(wit::SegmentClass::Clear))
+                .collect()),
             Some(Reply::Busy) => Err(HostError::Busy),
             Some(Reply::TooLarge) => Err(HostError::TooLarge),
             Some(Reply::Error(e)) => Err(e),
@@ -208,7 +211,7 @@ fn the_first_failing_point_comes_through() {
             _s: &[wit::Segment],
             _o: &wit::CheckOptions,
         ) -> Result<Vec<wit::SegmentResult>, HostError> {
-            Ok(vec![self.0.clone()])
+            Ok(vec![self.0])
         }
         fn safety_mask(
             &self,
@@ -247,7 +250,9 @@ fn no_chart_query_at_all_is_an_error_at_the_start_not_an_empty_route() {
     let mut calls = FakeCalls::new();
     calls.depth = Err(HostError::NotAllowed);
     let io = FakeIo::new();
-    let e = ChartHazards::open(&calls, &io, policy()).err().expect("an error");
+    let e = ChartHazards::open(&calls, &io, policy())
+        .err()
+        .expect("an error");
     assert!(e.0.contains("chart"), "{}", e.0);
     let mut calls = FakeCalls::new();
     calls.depth = Err(HostError::Unavailable("no charts".into()));
@@ -308,7 +313,11 @@ fn busy_halves_the_batch_down_to_the_minimum() {
     assert_eq!(got.len(), 1_000);
     let sizes = calls.batch_sizes.borrow().clone();
     assert_eq!(&sizes[..4], [1_000, 500, 250, 125]);
-    assert!(sizes.iter().all(|&s| s >= 100 || s == *sizes.last().unwrap()));
+    assert!(
+        sizes
+            .iter()
+            .all(|&s| s >= 100 || s == *sizes.last().unwrap())
+    );
 }
 
 #[test]
@@ -330,7 +339,11 @@ fn cancel_while_busy_gives_a_short_answer_never_clear() {
     io.cancel_after_ms.set(Some(300));
     let h = open(&calls, &io);
     let got = h.check_segments(&segs(500), &OPTS);
-    assert!(got.len() < 500, "short, so the engine refuses it: {}", got.len());
+    assert!(
+        got.len() < 500,
+        "short, so the engine refuses it: {}",
+        got.len()
+    );
     assert!(
         got.iter().all(|c| c.class != SegmentClass::Clear) || got.is_empty(),
         "nothing is passed off as clear"
@@ -395,7 +408,13 @@ fn request(south: f64, west: f64, north: f64, east: f64, cell: f64) -> MaskReque
     }
 }
 
-fn grid(area: wit::MaskArea, cell: f64, columns: u32, rows: u32, cells: Vec<u8>) -> wit::SafetyGrid {
+fn grid(
+    area: wit::MaskArea,
+    cell: f64,
+    columns: u32,
+    rows: u32,
+    cells: Vec<u8>,
+) -> wit::SafetyGrid {
     wit::SafetyGrid {
         area,
         cell_deg: cell,
@@ -421,15 +440,27 @@ fn mask_cells_are_decoded_by_name_and_rows_flip_to_south_first() {
     // 0 | 1<<2 | 2<<4 | 3<<6.
     let packed = 0b11_10_01_00;
     let calls = FakeCalls::new();
-    *calls.grid.borrow_mut() = Some(Ok(grid(area(50.0, -5.0, 51.0, -4.0), 0.5, 2, 2, vec![packed])));
+    *calls.grid.borrow_mut() = Some(Ok(grid(
+        area(50.0, -5.0, 51.0, -4.0),
+        0.5,
+        2,
+        2,
+        vec![packed],
+    )));
     let io = FakeIo::new();
     let h = open(&calls, &io);
-    let m = h.mask(&request(50.0, -5.0, 51.0, -4.0, 0.5)).expect("a mask");
+    let m = h
+        .mask(&request(50.0, -5.0, 51.0, -4.0, 0.5))
+        .expect("a mask");
     assert_eq!((m.columns(), m.rows()), (2, 2));
     // the engine's rows run from the south
     assert_eq!(m.get(0, 0), Some(Cell::Open), "SW");
     assert_eq!(m.get(1, 0), Some(Cell::OpenUncharted), "SE");
-    assert_eq!(m.get(0, 1), Some(Cell::Check), "NW: WIT 0 is check, not open");
+    assert_eq!(
+        m.get(0, 1),
+        Some(Cell::Check),
+        "NW: WIT 0 is check, not open"
+    );
     assert_eq!(m.get(1, 1), Some(Cell::Land), "NE");
     assert_eq!((m.south_deg(), m.west_deg()), (50.0, -5.0));
 }
@@ -440,10 +471,18 @@ fn the_engine_mask_hangs_from_the_north_edge_not_the_asked_south() {
     // grid has 2 rows from the north edge, so it reaches 0.2° past the
     // asked south, and that padding is `check`.
     let calls = FakeCalls::new();
-    *calls.grid.borrow_mut() = Some(Ok(grid(area(50.2, -5.0, 51.0, -4.0), 0.5, 2, 2, vec![0b10_10_10_10])));
+    *calls.grid.borrow_mut() = Some(Ok(grid(
+        area(50.2, -5.0, 51.0, -4.0),
+        0.5,
+        2,
+        2,
+        vec![0b10_10_10_10],
+    )));
     let io = FakeIo::new();
     let h = open(&calls, &io);
-    let m = h.mask(&request(50.2, -5.0, 51.0, -4.0, 0.5)).expect("a mask");
+    let m = h
+        .mask(&request(50.2, -5.0, 51.0, -4.0, 0.5))
+        .expect("a mask");
     assert!((m.south_deg() - 50.0).abs() < 1e-12, "{}", m.south_deg());
     assert_eq!(m.get(0, 0), Some(Cell::Open));
 }
@@ -451,11 +490,19 @@ fn the_engine_mask_hangs_from_the_north_edge_not_the_asked_south() {
 #[test]
 fn a_mask_across_180_is_asked_as_a_wrapping_area() {
     let calls = FakeCalls::new();
-    *calls.grid.borrow_mut() = Some(Ok(grid(area(10.0, 179.0, 11.0, -179.0), 1.0, 2, 1, vec![0b00_00_10_10])));
+    *calls.grid.borrow_mut() = Some(Ok(grid(
+        area(10.0, 179.0, 11.0, -179.0),
+        1.0,
+        2,
+        1,
+        vec![0b00_00_10_10],
+    )));
     let io = FakeIo::new();
     let h = open(&calls, &io);
-    let m = h.mask(&request(10.0, 179.0, 11.0, 181.0, 1.0)).expect("a mask");
-    let a = calls.asked_area.borrow().clone().unwrap();
+    let m = h
+        .mask(&request(10.0, 179.0, 11.0, 181.0, 1.0))
+        .expect("a mask");
+    let a = calls.asked_area.borrow().unwrap();
     assert_eq!((a.west_deg, a.east_deg), (179.0, -179.0));
     assert_eq!(m.west_deg(), 179.0, "the engine keeps its own longitudes");
     assert_eq!(m.get(1, 0), Some(Cell::Open));
@@ -464,11 +511,17 @@ fn a_mask_across_180_is_asked_as_a_wrapping_area() {
 #[test]
 fn a_mask_west_of_minus_180_is_shifted_into_range_for_the_service() {
     let calls = FakeCalls::new();
-    *calls.grid.borrow_mut() = Some(Ok(grid(area(10.0, 179.0, 11.0, -179.0), 1.0, 2, 1, vec![0b10_10])));
+    *calls.grid.borrow_mut() = Some(Ok(grid(
+        area(10.0, 179.0, 11.0, -179.0),
+        1.0,
+        2,
+        1,
+        vec![0b10_10],
+    )));
     let io = FakeIo::new();
     let h = open(&calls, &io);
     assert!(h.mask(&request(10.0, -181.0, 11.0, -179.0, 1.0)).is_some());
-    let a = calls.asked_area.borrow().clone().unwrap();
+    let a = calls.asked_area.borrow().unwrap();
     assert_eq!((a.west_deg, a.east_deg), (179.0, -179.0));
 }
 
@@ -498,5 +551,49 @@ fn mask_says_checking_charts_and_waits_when_busy() {
     let h = open(&calls, &io);
     // busy once, then nothing scripted: the fake answers unavailable
     assert!(h.mask(&request(50.0, -5.0, 51.0, -4.0, 0.5)).is_none());
-    assert_eq!(io.said.borrow().first().map(String::as_str), Some("Checking charts…"));
+    assert_eq!(
+        io.said.borrow().first().map(String::as_str),
+        Some("Checking charts…")
+    );
+}
+
+#[test]
+fn after_giving_up_later_calls_answer_at_once_without_waiting_again() {
+    let mut calls = FakeCalls::new();
+    for _ in 0..400 {
+        calls = calls.then(Reply::Busy);
+    }
+    let io = FakeIo::new();
+    let h = open(&calls, &io);
+    h.check_segments(&segs(500), &OPTS);
+    let waited = io.slept_ms.get();
+    assert!(waited >= 5_000);
+    // the engine goes on asking: legs, then a mask. None waits again.
+    for _ in 0..20 {
+        assert!(h.check_segments(&segs(50), &OPTS).is_empty());
+    }
+    assert_eq!(
+        io.slept_ms.get(),
+        waited,
+        "no second wait for the same failure"
+    );
+    assert!(h.failure().is_some());
+}
+
+#[test]
+fn after_a_cancel_later_calls_answer_at_once() {
+    let calls = FakeCalls::new();
+    let io = FakeIo::new();
+    io.cancel_after_ms.set(Some(0));
+    let h = open(&calls, &io);
+    assert!(h.check_segments(&segs(10), &OPTS).is_empty());
+    assert!(h.was_cancelled());
+    io.cancel_after_ms.set(None);
+    let before = calls.batch_sizes.borrow().len();
+    assert!(h.check_segments(&segs(10), &OPTS).is_empty());
+    assert_eq!(
+        calls.batch_sizes.borrow().len(),
+        before,
+        "no chart call after a cancel"
+    );
 }

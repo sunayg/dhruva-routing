@@ -9,6 +9,7 @@ use routing_plugin::progress::{
     CHECKING_CHARTS, LOADING_WEATHER, Reporter, clock_text, left_text, progress_line, time_left_s,
 };
 use std::cell::{Cell, RefCell};
+use trip::TripControl;
 
 struct FakeIo {
     said: RefCell<Vec<(Option<f32>, String)>>,
@@ -43,7 +44,8 @@ impl JobIo for FakeIo {
         self.elapsed_s.get()
     }
     fn sleep_ms(&self, ms: u64) {
-        self.elapsed_s.set(self.elapsed_s.get() + ms as f64 / 1000.0);
+        self.elapsed_s
+            .set(self.elapsed_s.get() + ms as f64 / 1000.0);
     }
 }
 
@@ -63,7 +65,10 @@ const FRI_0000: i64 = 1_798_761_600_000;
 #[test]
 fn clock_text_is_weekday_hour_minute_utc() {
     assert_eq!(clock_text(FRI_0000), "Fri 00:00 UTC");
-    assert_eq!(clock_text(FRI_0000 + 5 * 86_400_000 + 14 * 3_600_000), "Wed 14:00 UTC");
+    assert_eq!(
+        clock_text(FRI_0000 + 5 * 86_400_000 + 14 * 3_600_000),
+        "Wed 14:00 UTC"
+    );
     assert_eq!(clock_text(FRI_0000 + 59 * 60_000 + 59_999), "Fri 00:59 UTC");
     // before 1970 still gives a weekday
     assert_eq!(clock_text(-86_400_000), "Wed 00:00 UTC");
@@ -185,4 +190,58 @@ fn cancel_is_asked_every_time_the_engine_asks() {
     assert_eq!(io.cancel_asked.get(), 2);
     io.cancel.set(true);
     assert!(r.cancelled());
+}
+
+#[test]
+fn with_via_points_the_fraction_and_distance_run_over_the_whole_trip() {
+    // two legs of 60 and 40 nm
+    let io = FakeIo::new();
+    let mut r = Reporter::with_legs(&io, &[60.0, 40.0]);
+    r.leg_started(0, 2, FRI_0000);
+    r.progress(&step(1, FRI_0000, 30.0));
+    // halfway along leg 1: 30 + 40 nm to go of 100
+    assert_eq!(io.texts()[0], "Fri 00:00 UTC · 70 nm to go");
+    let f1 = io.said.borrow()[0].0.unwrap();
+    assert!((f1 - 0.30).abs() < 1e-6, "{f1}");
+    r.leg_started(1, 2, FRI_0000 + 3_600_000);
+    // the engine counts steps and distance again from zero for leg 2
+    r.progress(&step(1, FRI_0000 + 3_600_000, 40.0));
+    let f2 = io.said.borrow()[1].0.unwrap();
+    assert!(f2 >= f1, "the fraction never goes back: {f1} then {f2}");
+    assert!((f2 - 0.60).abs() < 1e-6, "{f2}");
+    assert!(io.texts()[1].contains("40 nm to go"), "{:?}", io.texts());
+}
+
+#[test]
+fn with_via_points_the_time_left_counts_steps_of_all_legs() {
+    let io = FakeIo::new();
+    let mut r = Reporter::with_legs(&io, &[50.0, 50.0]);
+    r.leg_started(0, 2, FRI_0000);
+    r.progress(&step(5, FRI_0000, 0.0));
+    r.leg_started(1, 2, FRI_0000);
+    io.elapsed_s.set(20.0);
+    // 10 steps in all so far (5 + 5): 20 s for 75 nm covered of 100
+    r.progress(&step(5, FRI_0000, 25.0));
+    let t = io.texts();
+    // 25 nm left at 7.5 nm a step is 3.33 steps, 2 s a step: about 10 s
+    assert!(t[1].ends_with("about 10 s left"), "{t:?}");
+}
+
+#[test]
+fn a_sleep_is_taken_in_small_slices_and_stops_when_cancelled() {
+    let mut slept = Vec::new();
+    let mut asked = 0;
+    routing_plugin::progress::sleep_in_slices(
+        2_000,
+        100,
+        || {
+            asked += 1;
+            asked > 3
+        },
+        |ms| slept.push(ms),
+    );
+    assert_eq!(slept, [100, 100, 100], "cancelled after three slices");
+    let mut total = 0;
+    routing_plugin::progress::sleep_in_slices(950, 100, || false, |ms| total += ms);
+    assert_eq!(total, 950, "the whole time when not cancelled");
 }

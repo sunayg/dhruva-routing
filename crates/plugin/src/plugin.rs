@@ -55,7 +55,13 @@ impl JobIo for WasmHost {
     }
 
     fn sleep_ms(&self, ms: u64) {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
+        // In slices, so a cancel is seen within 100 ms, not after the pause.
+        crate::progress::sleep_in_slices(
+            ms,
+            100,
+            || jobs::is_cancelled(self.job),
+            |s| std::thread::sleep(std::time::Duration::from_millis(s)),
+        );
     }
 }
 
@@ -149,8 +155,12 @@ impl Guest for Routing {
                     started: Instant::now(),
                 };
                 let done = run_compute(&host, spec)?;
-                STATE.with(|s| s.borrow_mut().finished(done.used));
-                show_state();
+                // Only a run with a route is a result: a cancelled or
+                // failed run leaves the last state as it was.
+                if !done.summary.route.is_empty() {
+                    STATE.with(|s| s.borrow_mut().finished(done.used.clone()));
+                    show_state();
+                }
                 Ok(Value::Text(done.text))
             }
             #[cfg(feature = "test-probe")]
