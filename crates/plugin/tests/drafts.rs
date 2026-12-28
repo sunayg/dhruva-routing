@@ -63,3 +63,71 @@ fn the_turns_are_unnamed_points() {
         assert_eq!(p.name, None);
     }
 }
+
+fn short_summary() -> routing_plugin::job::Summary {
+    let mut h = FakeHost::uniform_w();
+    // the forecast ends about 3 h into an 11 h run
+    let times = vec![T0 - 3_600_000, T0 + 3 * 3_600_000];
+    h.fields[0].meta.valid_times_ms = times.clone();
+    h.sets[0].1.valid_times_ms = times;
+    let s = run_compute(&h, &uniform_w_spec("")).unwrap().summary;
+    assert_eq!(s.status, "forecast-ended", "{}", s.message);
+    s
+}
+
+#[test]
+fn a_route_cut_by_the_forecast_says_it_stops_short_and_not_that_it_arrives() {
+    let s = short_summary();
+    let d = route_draft(&s).expect("what there is can be saved");
+    assert!(d.note.starts_with("Leave "), "{}", d.note);
+    assert!(d.note.contains(" nm short"), "{}", d.note);
+    assert!(
+        !d.note.contains("arrive"),
+        "no arrival time for a route that does not arrive: {}",
+        d.note
+    );
+    // the same distance the panel says
+    let nm = |t: &str| {
+        t.split(" nm short")
+            .next()
+            .unwrap()
+            .rsplit(' ')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(nm(&d.note), nm(&s.message), "{} / {}", d.note, s.message);
+    // the last point is where the forecast ends, not "End"
+    assert_eq!(
+        d.points.last().unwrap().name.as_deref(),
+        Some("Forecast end")
+    );
+    assert!(d.note.chars().count() <= MAX_NOTE_CHARS);
+}
+
+#[test]
+fn a_route_with_unchecked_legs_says_depth_unknown_in_the_note() {
+    let mut s = stop_summary();
+    s.unchecked_legs = 31;
+    let d = route_draft(&s).unwrap();
+    assert!(d.note.ends_with("31 legs depth unknown"), "{}", d.note);
+    assert!(d.note.contains(" · arrive "), "{}", d.note);
+    s.unchecked_legs = 1;
+    assert!(
+        route_draft(&s)
+            .unwrap()
+            .note
+            .ends_with("1 leg depth unknown")
+    );
+    s.unchecked_legs = 0;
+    let note = route_draft(&s).unwrap().note;
+    assert!(!note.contains("depth"), "{note}");
+    // a short route with unchecked legs says both
+    let mut short = short_summary();
+    short.unchecked_legs = 4;
+    let note = route_draft(&short).unwrap().note;
+    assert!(
+        note.contains("nm short") && note.ends_with("4 legs depth unknown"),
+        "{note}"
+    );
+}

@@ -29,6 +29,7 @@
 | 1 | KIND_GATE | Gate |
 | 1 | START | Start |
 | 1 | END | End |
+| 2 | FORECAST_END | Forecast end |
 | 1 | KIND | Type |
 | 1 | AT | At |
 | 2 | POINT_A | Point A |
@@ -147,6 +148,8 @@
 | 7 | legs_past | Legs 3–4 past forecast (Fri 06:00 UTC) |
 | 5 | last_run | Last run, 3 h ago |
 | 8 | draft_note | Leave Wed 06:00 UTC · arrive Wed 13:28 UTC |
+| 7 | draft_note_short | Leave Wed 06:00 UTC · 42 nm short |
+| 4 | depth_unknown_legs | 31 legs depth unknown |
 | 2 | age_min | 5 min |
 | 2 | age_h | 3 h |
 | 2 | age_d | 2 d |

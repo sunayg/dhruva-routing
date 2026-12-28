@@ -479,6 +479,9 @@ pub struct Summary {
     /// From the start to the end by way of the marks, nm.
     #[serde(default)]
     pub total_nm: f64,
+    /// How far short of the end a route stops when the forecast ends, nm.
+    #[serde(default)]
+    pub short_nm: Option<f64>,
     #[serde(default)]
     pub gates: Vec<GateOut>,
     #[serde(default)]
@@ -692,6 +695,7 @@ fn no_route(
         departure_ms: 0,
         distance_nm: 0.0,
         total_nm: 0.0,
+        short_nm: None,
         gates: Vec::new(),
         draft: DraftOut::default(),
         isochrones: 0,
@@ -915,6 +919,12 @@ pub fn run_compute<H: Host>(host: &H, spec_json: &str) -> Result<Done, String> {
             out.legs.iter().map(|l| l.distance_nm).sum()
         },
         total_nm: leg_nm.iter().sum(),
+        short_nm: match out.legs.last().map(|l| &l.finish) {
+            Some(Finish::ForecastEnded { short_by_nm, .. }) if status == "forecast-ended" => {
+                Some(*short_by_nm)
+            }
+            _ => None,
+        },
         gates: if route.is_empty() {
             Vec::new()
         } else {

@@ -38,6 +38,7 @@ pub const KIND_ROUND: &str = "Round";
 pub const KIND_GATE: &str = "Gate";
 pub const START: &str = "Start";
 pub const END: &str = "End";
+pub const FORECAST_END: &str = "Forecast end";
 pub const KIND: &str = "Type";
 pub const AT: &str = "At";
 pub const POINT_A: &str = "Point A";
@@ -244,6 +245,21 @@ pub fn legs_past(first: usize, last: usize, t: &str) -> String {
 pub fn draft_note(leave: &str, arrive: &str) -> String {
     format!("Leave {leave} · arrive {arrive}")
 }
+/// A route the forecast cut short: it does not arrive, and how far short.
+pub fn draft_note_short(leave: &str, short_nm: Option<i64>) -> String {
+    match short_nm {
+        Some(n) => format!("Leave {leave} · {n} nm short"),
+        None => format!("Leave {leave} · stops short"),
+    }
+}
+/// "31 legs depth unknown" (design §6.2).
+pub fn depth_unknown_legs(n: u32) -> String {
+    if n == 1 {
+        "1 leg depth unknown".to_string()
+    } else {
+        format!("{n} legs depth unknown")
+    }
+}
 pub fn last_run(age: &str) -> String {
     format!("Last run, {age} ago")
 }
@@ -331,6 +347,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("KIND_GATE", KIND_GATE),
         c("START", START),
         c("END", END),
+        c("FORECAST_END", FORECAST_END),
         c("KIND", KIND),
         c("AT", AT),
         c("POINT_A", POINT_A),
@@ -458,6 +475,11 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("legs_past", legs_past(3, 4, "Fri 06:00 UTC")),
         ("last_run", last_run("3 h")),
         ("draft_note", draft_note("Wed 06:00 UTC", "Wed 13:28 UTC")),
+        (
+            "draft_note_short",
+            draft_note_short("Wed 06:00 UTC", Some(42)),
+        ),
+        ("depth_unknown_legs", depth_unknown_legs(31)),
         ("age_min", age_min(5)),
         ("age_h", age_h(3)),
         ("age_d", age_d(2)),

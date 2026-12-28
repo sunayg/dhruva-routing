@@ -35,7 +35,9 @@ pub fn route_draft(s: &Summary) -> Option<DraftRoute> {
     if s.route.is_empty() || s.draft.points.len() < 2 {
         return None;
     }
-    let points = s
+    // the forecast ended before the route reached its end
+    let short = s.status == "forecast-ended";
+    let mut points: Vec<DraftPoint> = s
         .draft
         .points
         .iter()
@@ -61,12 +63,23 @@ pub fn route_draft(s: &Summary) -> Option<DraftRoute> {
             }
         })
         .collect();
+    if short && let Some(p) = points.last_mut() {
+        // the route stops where the forecast ends: not the end it was asked for
+        p.name.get_or_insert_with(|| text::FORECAST_END.to_string());
+    }
     let leave = clock_text(s.departure_ms);
-    let arrive = clock_text(s.draft.points[s.draft.points.len() - 1].time_ms);
-    let note: String = text::draft_note(&leave, &arrive)
-        .chars()
-        .take(MAX_NOTE_CHARS)
-        .collect();
+    let last = clock_text(s.draft.points[s.draft.points.len() - 1].time_ms);
+    let mut note = if short {
+        // never an arrival time for a route that does not arrive
+        text::draft_note_short(&leave, s.short_nm.map(|n| n.round() as i64))
+    } else {
+        text::draft_note(&leave, &last)
+    };
+    if s.unchecked_legs > 0 {
+        note.push_str(" · ");
+        note.push_str(&text::depth_unknown_legs(s.unchecked_legs));
+    }
+    let note: String = note.chars().take(MAX_NOTE_CHARS).collect();
     Some(DraftRoute {
         name: s.draft.name.clone(),
         note,
