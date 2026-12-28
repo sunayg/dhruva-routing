@@ -13,7 +13,7 @@
 use crate::job::{ForecastInfo, Pos, RunSpec, SideSpec, Summary, WaypointSpec};
 use crate::keep::Boats;
 use crate::layers::Mark;
-use crate::progress::clock_text;
+use crate::progress::{clock_text, day_name};
 use crate::settings::Settings;
 use crate::text;
 use dhruva_plugin_sdk::prelude::*;
@@ -109,8 +109,9 @@ pub struct Plan {
     pub to: Option<Pos>,
     pub rows: Vec<Row>,
     pub leave_ms: Option<i64>,
-    /// Which forecast, of those that cover the start.
-    pub wind: usize,
+    /// The forecast the person chose, by field id (not by place in the
+    /// list, which changes when a newer run comes). None: the newest.
+    pub wind: Option<String>,
 }
 
 /// What Compute asks for.
@@ -120,6 +121,44 @@ pub enum ComputeRequest {
     Blocked(&'static str),
     /// Ready to run with this request.
     Ready(RunSpec),
+}
+
+/// Which forecast Compute would use.
+enum Wind<'a> {
+    Pick(&'a ForecastInfo),
+    /// The person chose one and it is no longer in the list.
+    Gone,
+    NoneHere,
+}
+
+fn wind_of<'a>(plan: &Plan, env: &'a Env) -> Wind<'a> {
+    match &plan.wind {
+        Some(id) => env
+            .forecasts
+            .iter()
+            .find(|f| &f.field_id == id)
+            .map_or(Wind::Gone, Wind::Pick),
+        None => env.forecasts.first().map_or(Wind::NoneHere, Wind::Pick),
+    }
+}
+
+/// "ICON 06Z" for each forecast; with the day when two would be alike.
+fn forecast_names(list: &[ForecastInfo]) -> Vec<String> {
+    let hour = |f: &ForecastInfo| f.run_time_ms.rem_euclid(DAY_MS) / HOUR_MS;
+    let plain: Vec<String> = list
+        .iter()
+        .map(|f| text::forecast_name(&f.model, hour(f)))
+        .collect();
+    list.iter()
+        .zip(&plain)
+        .map(|(f, p)| {
+            if plain.iter().filter(|q| *q == p).count() > 1 {
+                text::forecast_name_day(&f.model, day_name(f.run_time_ms), hour(f))
+            } else {
+                p.clone()
+            }
+        })
+        .collect()
 }
 
 fn start_of(plan: &Plan, env: &Env) -> Option<Pos> {
@@ -136,6 +175,8 @@ fn why_off(plan: &Plan, env: &Env) -> Option<&'static str> {
         Some(text::WHY_NO_BOAT)
     } else if env.forecasts.is_empty() {
         Some(text::WHY_NO_WIND)
+    } else if matches!(wind_of(plan, env), Wind::Gone) {
+        Some(text::WHY_WIND_GONE)
     } else if plan.rows.iter().any(|r| !r.set()) {
         Some(text::WHY_STOP_UNSET)
     } else {
@@ -191,10 +232,10 @@ pub fn request_compute(plan: &Plan, env: &Env) -> ComputeRequest {
         delta_time_s: None,
         currents: false,
         waves: false,
-        wind_field: env
-            .forecasts
-            .get(plan.wind.min(env.forecasts.len().saturating_sub(1)))
-            .map(|f| f.field_id.clone()),
+        wind_field: match wind_of(plan, env) {
+            Wind::Pick(f) => Some(f.field_id.clone()),
+            Wind::Gone | Wind::NoneHere => None,
+        },
         min_depth_m: None,
         clearance_m: None,
         avoid_unknown: false,
@@ -635,7 +676,14 @@ impl Model {
             ("addStop", UiAction::Press) => self.plan.rows.push(Row::new()),
             ("boat", UiAction::Press) => return vec![Effect::PickBoat],
             ("boats", UiAction::SetChoice(i)) => return vec![Effect::ChooseBoat(i as usize)],
-            ("wind", UiAction::SetChoice(i)) => self.plan.wind = i as usize,
+            ("wind", UiAction::SetChoice(i)) => {
+                // With the choice gone, option 0 is "Choose": nothing yet.
+                let gone = matches!(wind_of(&self.plan, env), Wind::Gone);
+                let at = (i as usize).checked_sub(usize::from(gone));
+                if let Some(f) = at.and_then(|k| env.forecasts.get(k)) {
+                    self.plan.wind = Some(f.field_id.clone());
+                }
+            }
             ("compute", UiAction::Press) => return self.compute_press(env),
             ("settings", UiAction::Press) => {
                 self.note = Some((Level::Info, text::SETTINGS_WHERE.to_string()));
@@ -881,21 +929,36 @@ impl Model {
 }
 
 fn wind_nodes(plan: &Plan, env: &Env) -> Vec<Node> {
-    let Some(f) = env
-        .forecasts
-        .get(plan.wind.min(env.forecasts.len().saturating_sub(1)))
-    else {
-        return vec![status("wx", Level::Warning, text::WHY_NO_WIND)];
+    let names = forecast_names(&env.forecasts);
+    let f = match wind_of(plan, env) {
+        Wind::Pick(f) => f,
+        Wind::NoneHere => return vec![status("wx", Level::Warning, text::WHY_NO_WIND)],
+        Wind::Gone => {
+            // say so, and offer the choice with nothing chosen
+            let mut options = vec![text::PICK_WIND.to_string()];
+            options.extend(names);
+            return vec![
+                node(
+                    "wind",
+                    UiKind::Choice(UiChoice {
+                        label: text::WIND.to_string(),
+                        options,
+                        selected: 0,
+                    }),
+                ),
+                status("wx", Level::Warning, text::WHY_WIND_GONE),
+            ];
+        }
     };
     let mut out = Vec::new();
     if env.forecasts.len() >= 2 {
-        let names: Vec<&str> = env.forecasts.iter().map(|f| f.model.as_str()).collect();
-        out.push(choice(
-            "wind",
-            text::WIND,
-            &names,
-            plan.wind.min(env.forecasts.len() - 1),
-        ));
+        let at = env
+            .forecasts
+            .iter()
+            .position(|x| x.field_id == f.field_id)
+            .unwrap_or(0);
+        let options: Vec<&str> = names.iter().map(String::as_str).collect();
+        out.push(choice("wind", text::WIND, &options, at));
     }
     out.push(node(
         "wx",
@@ -956,6 +1019,14 @@ fn problem_tree(t: &str, kind: ProblemKind) -> Node {
 
 fn facts(s: &Summary) -> Vec<(String, String)> {
     let leave = (text::LEAVE.to_string(), clock_text(s.departure_ms));
+    // the forecast the run used, by model and run (design §4.1)
+    let wind = (
+        text::WIND.to_string(),
+        text::forecast_name(
+            &s.wind.model,
+            s.wind.run_time_ms.rem_euclid(DAY_MS) / HOUR_MS,
+        ),
+    );
     if s.status == "forecast-ended" {
         return vec![
             (
@@ -963,6 +1034,7 @@ fn facts(s: &Summary) -> Vec<(String, String)> {
                 text::of_nm(s.distance_nm.round() as i64, s.total_nm.round() as i64),
             ),
             leave,
+            wind,
         ];
     }
     let end_ms = s
@@ -985,6 +1057,7 @@ fn facts(s: &Summary) -> Vec<(String, String)> {
             format!("{:.1} kn", s.distance_nm / hours),
         ),
         leave,
+        wind,
     ]
 }
 

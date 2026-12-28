@@ -22,13 +22,17 @@ const MIN_GAP_S: f64 = 0.5;
 
 const DAY_MS: i64 = 86_400_000;
 
+/// "Wed" (UTC).
+pub fn day_name(ms: i64) -> &'static str {
+    const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    // 1970-01-01 was a Thursday
+    DAYS[(ms.div_euclid(DAY_MS) + 3).rem_euclid(7) as usize]
+}
+
 /// "Wed 14:00 UTC".
 pub fn clock_text(ms: i64) -> String {
-    const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-    let days = ms.div_euclid(DAY_MS);
     let rem = ms.rem_euclid(DAY_MS);
-    // 1970-01-01 was a Thursday
-    let day = DAYS[(days + 3).rem_euclid(7) as usize];
+    let day = day_name(ms);
     format!(
         "{day} {:02}:{:02} UTC",
         rem / 3_600_000,

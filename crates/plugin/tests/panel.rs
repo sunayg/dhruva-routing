@@ -560,7 +560,7 @@ fn the_result_has_facts_warnings_save_change_legs_and_clear() {
     match &find(&t, "facts").unwrap().kind {
         UiKind::Facts(rows) => {
             let k: Vec<_> = rows.iter().map(|r| r.0.as_str()).collect();
-            assert_eq!(k, ["Time", "Distance", "Average", "Leave"]);
+            assert_eq!(k, ["Time", "Distance", "Average", "Leave", "Wind"]);
             assert!(rows[0].1.contains(" h "), "{}", rows[0].1);
             assert!(rows[1].1.ends_with(" nm") && rows[2].1.ends_with(" kn"));
         }
@@ -806,4 +806,133 @@ fn after_a_run_the_gates_of_the_result_are_drawn() {
     });
     let m = done(s);
     assert!(matches!(m.marks()[..], [Mark::Gate { .. }]));
+}
+
+// ---------------------------------------------------------- the forecast
+
+fn fc(id: &str, model: &str, run_h_ago: i64) -> ForecastInfo {
+    ForecastInfo {
+        field_id: id.into(),
+        publisher: "org.dhruva.weather".into(),
+        dataset: format!("{id}-ds"),
+        model: model.into(),
+        run_time_ms: T0 - run_h_ago * H,
+        last_valid_ms: T0 + 40 * H,
+    }
+}
+
+fn env_fc(list: Vec<ForecastInfo>) -> Env {
+    env_with(ready_env().boats, list, Some(here()))
+}
+
+fn wind_selected(t: &Node) -> (Vec<String>, u32) {
+    match &find(t, "wind").expect("the wind choice").kind {
+        UiKind::Choice(c) => (c.options.clone(), c.selected),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn wind_field(m: &Model, env: &Env) -> Option<String> {
+    match request_compute(m.plan(), env) {
+        ComputeRequest::Ready(spec) => spec.wind_field,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_chosen_forecast_stays_chosen_when_a_newer_run_changes_the_list_order() {
+    let mut m = Model::new();
+    let before = env_fc(vec![fc("gfs", "GFS", 3), fc("icon", "ICON", 6)]);
+    set_to(&mut m, &before);
+    // the person chooses ICON, the second in the list
+    m.act(&before, "wind", UiAction::SetChoice(1));
+    assert_eq!(wind_field(&m, &before).as_deref(), Some("icon"));
+    // a newer GFS run arrives: the list is now [gfs-new, gfs, icon]
+    let after = env_fc(vec![
+        fc("gfs-new", "GFS", 0),
+        fc("gfs", "GFS", 3),
+        fc("icon", "ICON", 6),
+    ]);
+    assert_eq!(
+        wind_field(&m, &after).as_deref(),
+        Some("icon"),
+        "Compute still uses ICON"
+    );
+    // and the choice shows ICON, now third
+    let (options, selected) = wind_selected(&m.tree(&after));
+    assert_eq!(options[selected as usize], "ICON 18Z");
+}
+
+#[test]
+fn nothing_chosen_is_the_newest_run() {
+    let mut m = Model::new();
+    let env = env_fc(vec![fc("gfs", "GFS", 3), fc("icon", "ICON", 6)]);
+    set_to(&mut m, &env);
+    assert_eq!(wind_field(&m, &env).as_deref(), Some("gfs"));
+}
+
+#[test]
+fn a_chosen_forecast_that_is_gone_is_said_and_compute_is_off_until_one_is_picked() {
+    let mut m = Model::new();
+    let before = env_fc(vec![fc("gfs", "GFS", 3), fc("icon", "ICON", 6)]);
+    set_to(&mut m, &before);
+    m.act(&before, "wind", UiAction::SetChoice(1));
+    // ICON is dropped: only GFS is left
+    let after = env_fc(vec![fc("gfs", "GFS", 3)]);
+    assert_eq!(
+        request_compute(m.plan(), &after),
+        ComputeRequest::Blocked("Forecast gone"),
+        "no quiet switch to GFS"
+    );
+    let t = m.tree(&after);
+    assert_eq!(status_text(&t, "wx"), "Forecast gone");
+    assert_eq!(status_or_text(&t, "why"), "Forecast gone");
+    assert!(matches!(button(&t, "compute").style, ButtonStyle::Normal));
+    // a press on Compute starts nothing
+    assert!(m.act(&after, "compute", UiAction::Press).is_empty());
+    // the choice is there to pick again, with nothing chosen
+    let (options, selected) = wind_selected(&m.tree(&after));
+    assert_eq!((options[0].as_str(), selected), ("Choose", 0));
+    assert_eq!(options.len(), 2);
+    // picking GFS (option 1 here) makes it ready
+    m.act(&after, "wind", UiAction::SetChoice(1));
+    assert_eq!(wind_field(&m, &after).as_deref(), Some("gfs"));
+    let t = m.tree(&after);
+    assert!(!has(&t, "why"));
+    assert!(matches!(button(&t, "compute").style, ButtonStyle::Primary));
+}
+
+#[test]
+fn runs_of_one_model_are_told_apart_in_the_choice() {
+    let mut m = Model::new();
+    let env = env_fc(vec![
+        fc("a", "GFS", 3),
+        fc("b", "GFS", 15),
+        fc("c", "ICON", 6),
+    ]);
+    set_to(&mut m, &env);
+    let (options, _) = wind_selected(&m.tree(&env));
+    // GFS 21Z, GFS 09Z and ICON 18Z of T0 = 1 Jan 2027 00:00
+    assert_eq!(options, ["GFS 21Z", "GFS 09Z", "ICON 18Z"]);
+    let same_hour = env_fc(vec![fc("a", "GFS", 3), fc("b", "GFS", 27)]);
+    let (options, _) = wind_selected(&m.tree(&same_hour));
+    assert_ne!(options[0], options[1], "{options:?}");
+}
+
+#[test]
+fn the_result_names_the_model_and_the_run() {
+    let mut m = Model::new();
+    let env = ready_env();
+    let mut s = result_summary();
+    s.wind.model = "ICON".into();
+    s.wind.run_time_ms = T0 - 18 * H;
+    m.finish(s, None);
+    let t = m.tree(&env);
+    match &find(&t, "facts").unwrap().kind {
+        UiKind::Facts(rows) => {
+            let wind = rows.iter().find(|r| r.0 == "Wind").expect("a Wind row");
+            assert_eq!(wind.1, "ICON 06Z");
+        }
+        other => panic!("{other:?}"),
+    }
 }

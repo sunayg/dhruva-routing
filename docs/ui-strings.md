@@ -44,6 +44,8 @@
 | 3 | GPS_OLD | No GPS fix |
 | 3 | WHY_NO_BOAT | Add a boat |
 | 3 | WHY_NO_WIND | No forecast here |
+| 2 | WHY_WIND_GONE | Forecast gone |
+| 1 | PICK_WIND | Choose |
 | 2 | BUSY | Already routing |
 | 2 | CANNOT_START | Cannot start |
 | 2 | PICK_POLAR | Boat polar |
@@ -156,6 +158,8 @@
 | 2 | default_stop | Stop 1 |
 | 2 | default_via | Via 2 |
 | 4 | hours_min | 7 h 28 min |
+| 3 | forecast_name | GFS 0.25° 06Z |
+| 4 | forecast_name_day | GFS 0.25° Wed 06Z |
 | 3 | wind_row | 14 kn SW |
 
 ## Outside text.rs

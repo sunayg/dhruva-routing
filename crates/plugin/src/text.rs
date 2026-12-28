@@ -55,6 +55,8 @@ pub const WHY_NO_START: &str = "No boat position";
 pub const GPS_OLD: &str = "No GPS fix";
 pub const WHY_NO_BOAT: &str = "Add a boat";
 pub const WHY_NO_WIND: &str = "No forecast here";
+pub const WHY_WIND_GONE: &str = "Forecast gone";
+pub const PICK_WIND: &str = "Choose";
 pub const BUSY: &str = "Already routing";
 pub const CANNOT_START: &str = "Cannot start";
 
@@ -278,6 +280,14 @@ pub fn age_h(h: i64) -> String {
 pub fn age_d(d: i64) -> String {
     format!("{d} d")
 }
+/// "ICON 06Z": the model and the hour of the run.
+pub fn forecast_name(model: &str, hour: i64) -> String {
+    format!("{model} {hour:02}Z")
+}
+/// "ICON Wed 06Z": when two runs would have the same name.
+pub fn forecast_name_day(model: &str, day: &str, hour: i64) -> String {
+    format!("{model} {day} {hour:02}Z")
+}
 pub fn wind_row(kn: f64, from: &str) -> String {
     format!("{kn:.0} kn {from}")
 }
@@ -336,6 +346,8 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("GPS_OLD", GPS_OLD),
         c("WHY_NO_BOAT", WHY_NO_BOAT),
         c("WHY_NO_WIND", WHY_NO_WIND),
+        c("WHY_WIND_GONE", WHY_WIND_GONE),
+        c("PICK_WIND", PICK_WIND),
         c("BUSY", BUSY),
         c("CANNOT_START", CANNOT_START),
         c("PICK_POLAR", PICK_POLAR),
@@ -457,6 +469,11 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("default_stop", default_stop(1)),
         ("default_via", default_via(2)),
         ("hours_min", hours_min(7, 28)),
+        ("forecast_name", forecast_name("GFS 0.25°", 6)),
+        (
+            "forecast_name_day",
+            forecast_name_day("GFS 0.25°", "Wed", 6),
+        ),
         ("wind_row", wind_row(14.0, "SW")),
     ]
 }
