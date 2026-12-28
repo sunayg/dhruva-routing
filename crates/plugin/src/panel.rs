@@ -322,6 +322,7 @@ fn position(id: &str, label: &str, at: Option<Pos>) -> Node {
         UiKind::Position(UiPosition {
             label: label.to_string(),
             at: at.map(wit),
+            name: None,
         }),
     )
 }
@@ -619,8 +620,8 @@ impl Model {
 
     fn act_plan(&mut self, env: &Env, id: &str, a: UiAction) -> Vec<Effect> {
         match (id, a) {
-            ("from", UiAction::SetPosition(p)) => self.plan.from = Some(pos(p)),
-            ("to", UiAction::SetPosition(p)) => self.plan.to = Some(pos(p)),
+            ("from", UiAction::SetPosition(p)) => self.plan.from = Some(pos(p.at)),
+            ("to", UiAction::SetPosition(p)) => self.plan.to = Some(pos(p.at)),
             ("leave", UiAction::SetDateTime(ms)) => self.plan.leave_ms = Some(ms),
             ("addStop", UiAction::Press) => self.plan.rows.push(Row::new()),
             ("boat", UiAction::Press) => return vec![Effect::PickBoat],
@@ -660,8 +661,8 @@ impl Model {
                     r.kind = *k;
                 }
             }
-            ("at", UiAction::SetPosition(p)) => r.at = Some(pos(p)),
-            ("b", UiAction::SetPosition(p)) => r.b = Some(pos(p)),
+            ("at", UiAction::SetPosition(p)) => r.at = Some(pos(p.at)),
+            ("b", UiAction::SetPosition(p)) => r.b = Some(pos(p.at)),
             ("stay", UiAction::SetNumber(h)) if h.is_finite() => r.stay_h = h.clamp(0.0, 240.0),
             ("side", UiAction::SetChoice(s)) => {
                 r.side = if s == 0 {

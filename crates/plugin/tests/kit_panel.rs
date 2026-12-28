@@ -9,6 +9,7 @@
 mod common;
 
 use common::*;
+use dhruva_plugin_testkit::protocol::PickedPlace;
 use dhruva_plugin_testkit::protocol::{ColourRole, Geometry, ProposedData, UiKind, UiNode, Value};
 use dhruva_plugin_testkit::{Kit, KitBuilder, LatLon, Permission, UiAction};
 use std::path::{Path, PathBuf};
@@ -124,9 +125,12 @@ fn set_to(kit: &mut Kit) {
     kit.ui(
         "routing",
         "to",
-        UiAction::SetPosition(LatLon {
-            lat_deg: 49.989615385,
-            lon_deg: -3.445548393,
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg: 49.989615385,
+                lon_deg: -3.445548393,
+            },
+            name: None,
         }),
     )
     .unwrap();
@@ -353,9 +357,12 @@ fn a_mark_to_round_draws_its_circle_as_soon_as_it_is_set() {
     kit.ui(
         "routing",
         "stop0-at",
-        UiAction::SetPosition(LatLon {
-            lat_deg: 50.0,
-            lon_deg: -4.2,
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg: 50.0,
+                lon_deg: -4.2,
+            },
+            name: None,
         }),
     )
     .unwrap();

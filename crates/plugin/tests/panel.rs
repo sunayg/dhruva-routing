@@ -117,9 +117,12 @@ fn set_to(m: &mut Model, env: &Env) {
     m.act(
         env,
         "to",
-        UiAction::SetPosition(LatLon {
-            lat_deg: there().lat_deg,
-            lon_deg: there().lon_deg,
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg: there().lat_deg,
+                lon_deg: there().lon_deg,
+            },
+            name: None,
         }),
     );
 }
@@ -171,9 +174,12 @@ fn from_is_the_boat_until_another_place_is_set() {
     m.act(
         &env,
         "from",
-        UiAction::SetPosition(LatLon {
-            lat_deg: 51.0,
-            lon_deg: -2.0,
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg: 51.0,
+                lon_deg: -2.0,
+            },
+            name: None,
         }),
     );
     match &find(&m.tree(&env), "from").unwrap().kind {
@@ -328,9 +334,12 @@ fn a_stop_with_no_place_blocks_compute_with_a_reason() {
     m.act(
         &env,
         "stop0-at",
-        UiAction::SetPosition(LatLon {
-            lat_deg: 50.0,
-            lon_deg: -4.0,
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg: 50.0,
+                lon_deg: -4.0,
+            },
+            name: None,
         }),
     );
     assert!(!has(&m.tree(&env), "why"));
@@ -349,9 +358,12 @@ fn request_compute_builds_the_job_spec_from_the_plan() {
     m.act(
         &env,
         "stop0-at",
-        UiAction::SetPosition(LatLon {
-            lat_deg: 50.0,
-            lon_deg: -4.4,
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg: 50.0,
+                lon_deg: -4.4,
+            },
+            name: None,
         }),
     );
     m.act(&env, "stop0-stay", UiAction::SetNumber(12.0));
@@ -711,9 +723,12 @@ fn marks_are_there_as_soon_as_they_are_set() {
     m.act(
         &env,
         "stop0-at",
-        UiAction::SetPosition(LatLon {
-            lat_deg: 50.0,
-            lon_deg: -4.2,
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg: 50.0,
+                lon_deg: -4.2,
+            },
+            name: None,
         }),
     );
     m.act(&env, "stop0-clear", UiAction::SetNumber(0.5));
@@ -724,18 +739,24 @@ fn marks_are_there_as_soon_as_they_are_set() {
     m.act(
         &env,
         "stop1-at",
-        UiAction::SetPosition(LatLon {
-            lat_deg: 50.0,
-            lon_deg: -3.9,
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg: 50.0,
+                lon_deg: -3.9,
+            },
+            name: None,
         }),
     );
     assert_eq!(m.marks().len(), 1, "one point is not a gate yet");
     m.act(
         &env,
         "stop1-b",
-        UiAction::SetPosition(LatLon {
-            lat_deg: 50.1,
-            lon_deg: -3.9,
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg: 50.1,
+                lon_deg: -3.9,
+            },
+            name: None,
         }),
     );
     assert_eq!(m.marks().len(), 2);

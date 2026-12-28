@@ -10,9 +10,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # The plugin component (wasm32-wasip2), built before the tests: the
-      # test kit tests run it. Needs the dhruva-nav SDK; see the TEMP
-      # [patch] in Cargo.toml (CI is red until that branch is merged and
-      # the rev is pinned).
+      # test kit tests run it. The dhruva-nav SDK is pinned by git rev.
       - run: cargo install wasm-tools --locked --version 1.264.0
       - run: scripts/build-plugin.sh
       - name: The component is valid
