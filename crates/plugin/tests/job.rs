@@ -612,3 +612,22 @@ fn old_summaries_without_the_new_fields_still_read() {
     let back: Summary = serde_json::from_value(v).unwrap();
     assert_eq!(back.route.len(), s.route.len());
 }
+
+#[test]
+fn a_run_shows_its_isochrones_and_the_last_ones_even_when_cancelled() {
+    let h = FakeHost::uniform_w();
+    let s = run(&h, &uniform_w_spec("")).unwrap();
+    let l = h.layers.borrow();
+    assert!(!l.is_empty(), "the front was shown");
+    assert!(
+        l.last().unwrap().1 >= s.isochrones as usize / 2,
+        "{l:?} {}",
+        s.isochrones
+    );
+    // cancelled half way: what was made so far is shown
+    let h = FakeHost::uniform_w();
+    h.cancel_at_fraction.set(Some(0.5));
+    let s = run(&h, &uniform_w_spec("")).unwrap();
+    assert_eq!(s.status, "cancelled");
+    assert!(!h.layers.borrow().is_empty());
+}

@@ -19,6 +19,7 @@ use crate::digest::{self, Digest};
 use crate::fields::{Choice, FieldSource, FieldWeather, Limits, Want, WeatherProblem};
 use crate::progress::{CHECKING_CHARTS, LOADING_WEATHER, Reporter, clock_text};
 use crate::text;
+use dhruva_plugin_sdk::prelude::timed_layers::TimedFeature;
 use isochrone::config::{BoatModel, Config, Step};
 use isochrone::geo::{LatLon, gc_distance_nm};
 use isochrone::hazards::Hazards;
@@ -41,6 +42,9 @@ pub trait JobIo {
     fn elapsed_s(&self) -> f64;
     /// Waits. The real one checks for cancel in slices.
     fn sleep_ms(&self, ms: u64);
+    /// Replaces the isochrone layer (a timed layer). Called at most once a
+    /// second. The default shows nothing.
+    fn show_isochrones(&self, _features: Vec<TimedFeature>) {}
 }
 
 /// Everything the job needs from the host.
@@ -805,6 +809,8 @@ pub fn run_compute<H: Host>(host: &H, spec_json: &str) -> Result<Done, String> {
         .collect();
     settings.budget_bytes = engine_budget_bytes(weather.bytes);
     let out = trip::plan(&trip, &settings, &weather, &hazards, &mut reporter);
+    // the fronts made last, even if the run was cancelled
+    reporter.finish();
 
     if let TripStatus::Invalid(t) | TripStatus::Unsupported(t) = &out.status {
         return Err(text::cannot_run(t));

@@ -119,6 +119,8 @@ pub struct FakeHost {
     pub elapsed_s: Cell<f64>,
     pub chart_calls: Cell<u32>,
     pub reads: Cell<u32>,
+    /// `(elapsed, features)` of each isochrone layer shown.
+    pub layers: RefCell<Vec<(f64, usize)>>,
 }
 
 impl FakeHost {
@@ -138,6 +140,7 @@ impl FakeHost {
             elapsed_s: Cell::new(0.0),
             chart_calls: Cell::new(0),
             reads: Cell::new(0),
+            layers: RefCell::new(Vec::new()),
         }
     }
 
@@ -186,6 +189,14 @@ impl JobIo for FakeHost {
     }
     fn elapsed_s(&self) -> f64 {
         self.elapsed_s.get()
+    }
+    fn show_isochrones(
+        &self,
+        features: Vec<dhruva_plugin_sdk::prelude::timed_layers::TimedFeature>,
+    ) {
+        self.layers
+            .borrow_mut()
+            .push((self.elapsed_s.get(), features.len()));
     }
     fn sleep_ms(&self, ms: u64) {
         self.elapsed_s

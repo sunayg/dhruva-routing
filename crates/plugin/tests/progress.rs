@@ -3,7 +3,9 @@
 //! "<time> · <n> nm to go", and a time-left estimate once the run passes
 //! 10 s. Cancel is asked at every step.
 
-use isochrone::result::{Control, Progress};
+use dhruva_plugin_sdk::prelude::timed_layers::TimedFeature;
+use isochrone::geo::LatLon;
+use isochrone::result::{Control, Isochrone, Progress, Ring};
 use routing_plugin::job::JobIo;
 use routing_plugin::progress::{
     CHECKING_CHARTS, LOADING_WEATHER, Reporter, clock_text, left_text, progress_line, time_left_s,
@@ -16,6 +18,8 @@ struct FakeIo {
     elapsed_s: Cell<f64>,
     cancel: Cell<bool>,
     cancel_asked: Cell<u32>,
+    /// `(elapsed, features)` of each isochrone layer shown.
+    layers: RefCell<Vec<(f64, usize)>>,
 }
 
 impl FakeIo {
@@ -25,6 +29,7 @@ impl FakeIo {
             elapsed_s: Cell::new(0.0),
             cancel: Cell::new(false),
             cancel_asked: Cell::new(0),
+            layers: RefCell::new(Vec::new()),
         }
     }
     fn texts(&self) -> Vec<String> {
@@ -42,6 +47,11 @@ impl JobIo for FakeIo {
     }
     fn elapsed_s(&self) -> f64 {
         self.elapsed_s.get()
+    }
+    fn show_isochrones(&self, features: Vec<TimedFeature>) {
+        self.layers
+            .borrow_mut()
+            .push((self.elapsed_s.get(), features.len()));
     }
     fn sleep_ms(&self, ms: u64) {
         self.elapsed_s
@@ -244,4 +254,75 @@ fn a_sleep_is_taken_in_small_slices_and_stops_when_cancelled() {
     let mut total = 0;
     routing_plugin::progress::sleep_in_slices(950, 100, || false, |ms| total += ms);
     assert_eq!(total, 950, "the whole time when not cancelled");
+}
+
+// ------------------------------------------------- the isochrone layer
+
+fn front(n: i64) -> Isochrone {
+    let points: Vec<LatLon> = (0..6)
+        .map(|i| LatLon {
+            lat_deg: 50.0 + 0.01 * (n + 1) as f64 * (i as f64).sin(),
+            lon_deg: -5.0 + 0.01 * (n + 1) as f64 * (i as f64).cos(),
+        })
+        .collect();
+    Isochrone {
+        time_ms: FRI_0000 + n * 3_600_000,
+        delta_s: 3600.0,
+        rings: vec![Ring {
+            inverted: false,
+            parent: None,
+            nodes: vec![0; points.len()],
+            points,
+        }],
+    }
+}
+
+#[test]
+fn the_isochrone_layer_is_replaced_at_most_once_a_second() {
+    let io = FakeIo::new();
+    let mut r = Reporter::new(&io, 100.0);
+    for (i, t) in [0.0, 0.3, 0.6, 1.0, 1.2].into_iter().enumerate() {
+        io.elapsed_s.set(t);
+        r.isochrone(&front(i as i64));
+    }
+    // at 0.0 and at 1.0; the second holds the four fronts so far
+    assert_eq!(*io.layers.borrow(), [(0.0, 1), (1.0, 4)]);
+}
+
+#[test]
+fn at_the_end_the_last_fronts_are_shown_after_the_rest_of_the_second() {
+    let io = FakeIo::new();
+    let mut r = Reporter::new(&io, 100.0);
+    for (i, t) in [0.0, 0.3, 1.0, 1.2].into_iter().enumerate() {
+        io.elapsed_s.set(t);
+        r.isochrone(&front(i as i64));
+    }
+    r.finish();
+    let l = io.layers.borrow();
+    assert_eq!(l.len(), 3);
+    assert_eq!(l[2].1, 4, "all four");
+    assert!(l[2].0 - l[1].0 >= 1.0 - 1e-9, "a second apart: {l:?}");
+}
+
+#[test]
+fn nothing_new_at_the_end_shows_nothing_more() {
+    let io = FakeIo::new();
+    let mut r = Reporter::new(&io, 100.0);
+    r.isochrone(&front(0));
+    r.finish();
+    r.finish();
+    assert_eq!(io.layers.borrow().len(), 1);
+    let io2 = FakeIo::new();
+    Reporter::new(&io2, 100.0).finish();
+    assert!(io2.layers.borrow().is_empty(), "no front, no layer");
+}
+
+#[test]
+fn a_front_shown_twice_in_a_step_is_one_front() {
+    let io = FakeIo::new();
+    let mut r = Reporter::new(&io, 100.0);
+    r.isochrone(&front(0));
+    io.elapsed_s.set(2.0);
+    r.isochrone(&front(0));
+    assert_eq!(io.layers.borrow()[1].1, 1);
 }

@@ -8,8 +8,9 @@
 //! zone (gap G18).
 
 use crate::job::JobIo;
+use crate::layers::{IsoLayer, Throttle};
 use crate::text;
-use isochrone::result::{Control, Progress};
+use isochrone::result::{Control, Isochrone, Progress};
 use trip::TripControl;
 
 pub use crate::text::{CHECKING_CHARTS, LOADING_WEATHER};
@@ -116,6 +117,11 @@ pub struct Reporter<'a> {
     last_leg_step: u32,
     last_step: Option<u32>,
     last_said_s: f64,
+    /// The fronts of the run so far, and when the layer may next change.
+    iso: IsoLayer,
+    layer_gate: Throttle,
+    /// A front came that the layer does not show yet.
+    layer_stale: bool,
 }
 
 impl<'a> Reporter<'a> {
@@ -135,6 +141,9 @@ impl<'a> Reporter<'a> {
             last_leg_step: 0,
             last_step: None,
             last_said_s: 0.0,
+            iso: IsoLayer::new(),
+            layer_gate: Throttle::new(LAYER_GAP_S),
+            layer_stale: false,
         }
     }
 
@@ -142,11 +151,41 @@ impl<'a> Reporter<'a> {
     pub fn stage(&mut self, text: &str) {
         self.io.report(None, text);
     }
+
+    fn show_layer(&mut self) {
+        self.io.show_isochrones(self.iso.features());
+        self.layer_stale = false;
+    }
+
+    /// The run is over (or stopped): shows the fronts made since the layer
+    /// was last replaced, after what is left of the second.
+    pub fn finish(&mut self) {
+        if !self.layer_stale || self.iso.is_empty() {
+            return;
+        }
+        let wait = self.layer_gate.wait_s(self.io.elapsed_s());
+        if wait > 0.0 {
+            self.io.sleep_ms((wait * 1000.0).ceil() as u64);
+        }
+        let _ = self.layer_gate.ready(self.io.elapsed_s());
+        self.show_layer();
+    }
 }
+
+/// The isochrone layer is replaced at most this often (design §7.4).
+const LAYER_GAP_S: f64 = 1.0;
 
 impl Control for Reporter<'_> {
     fn cancelled(&mut self) -> bool {
         self.io.cancelled()
+    }
+
+    fn isochrone(&mut self, iso: &Isochrone) {
+        self.iso.push(iso);
+        self.layer_stale = true;
+        if self.layer_gate.ready(self.io.elapsed_s()) {
+            self.show_layer();
+        }
     }
 
     fn progress(&mut self, p: &Progress) {
