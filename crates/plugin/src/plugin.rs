@@ -144,6 +144,22 @@ fn show_all() {
     show_limits();
 }
 
+/// Compute: starts the job. The job runs after this press returns; a
+/// refusal is a short line on the panel.
+fn start_compute(spec: &crate::job::RunSpec) {
+    let Ok(json) = serde_json::to_string(spec) else {
+        return;
+    };
+    let args = [("spec".to_string(), Value::Text(json))];
+    if let Err(e) = jobs::start(offers::JOB_COMPUTE, &args) {
+        let busy = matches!(e, HostError::Busy);
+        if !busy {
+            warn(format!("Cannot start the job: {e:?}"));
+        }
+        MODEL.with(|m| m.borrow_mut().start_refused(busy));
+    }
+}
+
 /// Takes a polar from the picker into the folder.
 fn pick_boat() {
     let picked = match files::pick_file(
@@ -369,6 +385,7 @@ impl Guest for Routing {
         let effects = MODEL.with(|m| m.borrow_mut().act(&env, &node, action));
         for e in effects {
             match e {
+                Effect::Start(spec) => start_compute(&spec),
                 Effect::PickBoat => pick_boat(),
                 Effect::ChooseBoat(i) => BOATS.with(|b| b.borrow_mut().choose(&StorageFiles, i)),
                 Effect::Save => save_route(),

@@ -46,7 +46,8 @@ pub const WHY_NO_END: &str = "Choose where to go";
 pub const WHY_NO_START: &str = "No boat position";
 pub const WHY_NO_BOAT: &str = "Add a boat";
 pub const WHY_NO_WIND: &str = "No forecast here";
-pub const NEEDS_HOST: &str = "Needs host support";
+pub const BUSY: &str = "Already routing";
+pub const CANNOT_START: &str = "Cannot start";
 
 // polar files
 pub const PICK_POLAR: &str = "Boat polar";
@@ -319,7 +320,8 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("WHY_NO_START", WHY_NO_START),
         c("WHY_NO_BOAT", WHY_NO_BOAT),
         c("WHY_NO_WIND", WHY_NO_WIND),
-        c("NEEDS_HOST", NEEDS_HOST),
+        c("BUSY", BUSY),
+        c("CANNOT_START", CANNOT_START),
         c("PICK_POLAR", PICK_POLAR),
         c("POLAR_BAD", POLAR_BAD),
         c("POLAR_NOT_KEPT", POLAR_NOT_KEPT),

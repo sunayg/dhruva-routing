@@ -111,9 +111,8 @@ pub struct Plan {
 pub enum ComputeRequest {
     /// Not yet: why, in a few words.
     Blocked(&'static str),
-    /// Ready to run with this request. The plugin cannot start a job from
-    /// a panel press yet; the host would take the spec.
-    NeedsHost(RunSpec),
+    /// Ready to run with this request.
+    Ready(RunSpec),
 }
 
 fn start_of(plan: &Plan, env: &Env) -> Option<Pos> {
@@ -137,10 +136,8 @@ fn why_off(plan: &Plan, env: &Env) -> Option<&'static str> {
     }
 }
 
-/// The one place Compute goes through. A panel press cannot start a job
-/// yet (the API has no call for it): the answer is the request the host
-/// would run, and [`Model::act`] turns it into "Needs host support". When
-/// the API exists, starting the job is a one-line change at the caller.
+/// The one place Compute goes through: why not, or the request the job
+/// runs. [`Model::act`] turns a ready request into [`Effect::Start`].
 pub fn request_compute(plan: &Plan, env: &Env) -> ComputeRequest {
     if let Some(why) = why_off(plan, env) {
         return ComputeRequest::Blocked(why);
@@ -177,7 +174,7 @@ pub fn request_compute(plan: &Plan, env: &Env) -> ComputeRequest {
             })
         })
         .collect();
-    ComputeRequest::NeedsHost(RunSpec {
+    ComputeRequest::Ready(RunSpec {
         start,
         end,
         departure_ms: plan.leave_ms.unwrap_or(env.now_ms),
@@ -233,6 +230,8 @@ pub enum Effect {
     /// Open the file picker for a polar.
     PickBoat,
     ChooseBoat(usize),
+    /// Start the compute job with this request (`jobs.start`).
+    Start(RunSpec),
     /// Propose the result as a draft route.
     Save,
     /// Take the run off the chart.
@@ -565,16 +564,21 @@ impl Model {
         self.act_plan(env, id, a)
     }
 
-    fn compute_press(&mut self, env: &Env) {
+    fn compute_press(&mut self, env: &Env) -> Vec<Effect> {
         match request_compute(&self.plan, env) {
             ComputeRequest::Blocked(why) => {
                 self.note = Some((Level::Warning, why.to_string()));
+                Vec::new()
             }
-            // The one line to change when a panel press can start a job.
-            ComputeRequest::NeedsHost(_spec) => {
-                self.note = Some((Level::Warning, text::NEEDS_HOST.to_string()));
-            }
+            ComputeRequest::Ready(spec) => vec![Effect::Start(spec)],
         }
+    }
+
+    /// The host would not start the job: busy (one is running), or
+    /// another refusal.
+    pub fn start_refused(&mut self, busy: bool) {
+        let line = if busy { text::BUSY } else { text::CANNOT_START };
+        self.note = Some((Level::Warning, line.to_string()));
     }
 
     fn act_done(&mut self, env: &Env, id: &str, _a: UiAction) -> Vec<Effect> {
@@ -599,8 +603,7 @@ impl Model {
         match id {
             "again" => {
                 self.view = View::Plan;
-                self.compute_press(env);
-                Vec::new()
+                self.compute_press(env)
             }
             "edit" => {
                 self.view = View::Plan;
@@ -623,7 +626,7 @@ impl Model {
             ("boat", UiAction::Press) => return vec![Effect::PickBoat],
             ("boats", UiAction::SetChoice(i)) => return vec![Effect::ChooseBoat(i as usize)],
             ("wind", UiAction::SetChoice(i)) => self.plan.wind = i as usize,
-            ("compute", UiAction::Press) => self.compute_press(env),
+            ("compute", UiAction::Press) => return self.compute_press(env),
             ("settings", UiAction::Press) => {
                 self.note = Some((Level::Info, text::SETTINGS_WHERE.to_string()));
             }

@@ -222,16 +222,44 @@ fn a_file_that_is_not_a_polar_is_refused_in_a_few_words() {
 }
 
 #[test]
-fn the_compute_press_says_it_needs_host_support_and_starts_nothing() {
+fn the_compute_press_starts_the_job_and_the_panel_shows_the_result() {
     let d = dir("kp-compute");
     let mut kit = ready(&d);
     press(&mut kit, "compute");
+    let started = kit.started_jobs();
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0].name, "compute");
+    assert!(started[0].args.iter().any(|(k, _)| k == "spec"));
+    let s: routing_plugin::job::Summary = serde_json::from_str(&text(
+        started[0].result.clone().expect("the job ran to its end"),
+    ))
+    .unwrap();
+    assert_eq!(s.status, "reached", "{}", s.message);
+    // the run state was shown on the way (progress went to this job)
     assert!(
-        texts(&kit).contains(&"Needs host support".to_string()),
+        kit.progress().iter().any(|(j, _, _)| *j == started[0].job),
+        "{:?}",
+        kit.progress()
+    );
+    // and the panel now shows the result
+    let t = texts(&kit);
+    assert!(t[0].starts_with("Arrive "), "{t:?}");
+    assert!(!t.contains(&"Needs host support".to_string()));
+    assert!(kit.layer("route").is_some());
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn a_blocked_compute_press_starts_nothing() {
+    let d = dir("kp-blocked");
+    let mut kit = builder(&d.0).start().unwrap();
+    press(&mut kit, "compute");
+    assert!(kit.started_jobs().is_empty());
+    assert!(
+        texts(&kit).contains(&"Choose where to go".to_string()),
         "{:?}",
         texts(&kit)
     );
-    assert!(kit.progress().is_empty(), "no job was started");
 }
 
 #[test]

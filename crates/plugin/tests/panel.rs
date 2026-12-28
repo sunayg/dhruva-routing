@@ -356,7 +356,7 @@ fn request_compute_builds_the_job_spec_from_the_plan() {
     );
     m.act(&env, "stop0-stay", UiAction::SetNumber(12.0));
     match request_compute(m.plan(), &env) {
-        ComputeRequest::NeedsHost(spec) => {
+        ComputeRequest::Ready(spec) => {
             assert_eq!(spec.start, here());
             assert_eq!(spec.end, there());
             assert_eq!(spec.departure_ms, T0 + 2 * H);
@@ -381,7 +381,7 @@ fn leaving_now_uses_the_time_the_panel_was_given() {
     let env = ready_env();
     set_to(&mut m, &env);
     match request_compute(m.plan(), &env) {
-        ComputeRequest::NeedsHost(spec) => assert_eq!(spec.departure_ms, env.now_ms),
+        ComputeRequest::Ready(spec) => assert_eq!(spec.departure_ms, env.now_ms),
         other => panic!("{other:?}"),
     }
 }
@@ -403,19 +403,32 @@ fn request_compute_names_what_is_missing() {
 }
 
 #[test]
-fn a_press_on_compute_says_it_needs_host_support_for_now() {
-    // A panel press cannot start a job yet (an API gap): the press goes
-    // through request_compute, so the day the API exists it is one line.
+fn a_press_on_compute_asks_the_host_to_start_the_job() {
     let mut m = Model::new();
     let env = ready_env();
     set_to(&mut m, &env);
-    assert!(m.act(&env, "compute", UiAction::Press).is_empty());
-    assert_eq!(status_text(&m.tree(&env), "note"), "Needs host support");
+    let fx = m.act(&env, "compute", UiAction::Press);
+    match &fx[..] {
+        [Effect::Start(spec)] => assert_eq!(spec.end, there()),
+        other => panic!("{other:?}"),
+    }
+    assert!(!has(&m.tree(&env), "note"));
     // a press that is blocked says why instead
     let mut m2 = Model::new();
-    m2.act(&env, "compute", UiAction::Press);
+    assert!(m2.act(&env, "compute", UiAction::Press).is_empty());
     assert_eq!(status_text(&m2.tree(&env), "note"), "Choose where to go");
-    // and the note goes when the plan changes
+}
+
+#[test]
+fn a_busy_or_refused_start_is_a_short_status() {
+    let env = ready_env();
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    m.start_refused(true);
+    assert_eq!(status_text(&m.tree(&env), "note"), "Already routing");
+    m.start_refused(false);
+    assert_eq!(status_text(&m.tree(&env), "note"), "Cannot start");
+    // the note goes when the plan changes
     m.act(&env, "leave", UiAction::SetDateTime(T0));
     assert!(!has(&m.tree(&env), "note"));
 }

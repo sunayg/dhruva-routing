@@ -37,7 +37,8 @@
 | 3 | WHY_NO_START | No boat position |
 | 3 | WHY_NO_BOAT | Add a boat |
 | 3 | WHY_NO_WIND | No forecast here |
-| 3 | NEEDS_HOST | Needs host support |
+| 2 | BUSY | Already routing |
+| 2 | CANNOT_START | Cannot start |
 | 2 | PICK_POLAR | Boat polar |
 | 4 | POLAR_BAD | Not a polar file |
 | 3 | POLAR_NOT_KEPT | Boat not kept |
