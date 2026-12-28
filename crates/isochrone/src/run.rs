@@ -2013,7 +2013,7 @@ fn leg_data(
                     w.dir_from_deg,
                 )
             }),
-            burn_ok(p).then(|| p.burn_l_h * dt_s / 3600.0),
+            burn_ok(p).then_some(p.burn_l_h * dt_s / 3600.0),
         ),
         BoatModel::Sail(_) => (None, None),
     };
