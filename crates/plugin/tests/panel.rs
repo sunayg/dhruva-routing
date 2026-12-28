@@ -936,3 +936,52 @@ fn the_result_names_the_model_and_the_run() {
         other => panic!("{other:?}"),
     }
 }
+
+// -------------------------------------------------------------- legs table
+
+fn depth_column(m: &Model, env: &Env) -> Vec<String> {
+    match &find(&m.tree(env), "legsT").unwrap().kind {
+        UiKind::Table(t) => t.rows.iter().map(|r| r[4].clone()).collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The points that start a row: one about every two hours.
+fn row_starts(s: &Summary) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut last = i64::MIN;
+    for (i, p) in s.route.iter().enumerate() {
+        if p.sog_kn.is_none() || (last != i64::MIN && p.time_ms - last < 2 * H) {
+            continue;
+        }
+        last = p.time_ms;
+        out.push(i);
+    }
+    out
+}
+
+#[test]
+fn a_legs_row_says_unknown_when_any_leg_it_covers_is_unchecked() {
+    let env = ready_env();
+    let mut s = result_summary();
+    for p in &mut s.route {
+        p.depth_unchecked = false;
+    }
+    let starts = row_starts(&s);
+    assert!(starts.len() >= 3 && starts[1] > starts[0] + 2, "{starts:?}");
+    let all_ok = depth_column(&done(s.clone()), &env);
+    assert!(all_ok.iter().all(|d| d == "ok"), "{all_ok:?}");
+    // one unchecked leg, into point starts[0] + 2: inside row 0's stretch,
+    // not the leg right after row 0's own point
+    s.route[starts[0] + 2].depth_unchecked = true;
+    let col = depth_column(&done(s.clone()), &env);
+    assert_eq!(col[0], "unknown", "row 0 covers that leg: {col:?}");
+    assert_eq!(col[1], "ok", "{col:?}");
+    // the last row covers the legs to the end of the route
+    s.route[starts[0] + 2].depth_unchecked = false;
+    let end = s.route.len() - 1;
+    s.route[end].depth_unchecked = true;
+    let col = depth_column(&done(s.clone()), &env);
+    assert_eq!(col.last().unwrap(), "unknown", "{col:?}");
+    assert_eq!(col[0], "ok", "{col:?}");
+}

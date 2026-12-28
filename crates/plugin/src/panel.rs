@@ -1062,21 +1062,35 @@ fn facts(s: &Summary) -> Vec<(String, String)> {
 }
 
 /// A row about every two hours, at most 24: time, wind, angle, speed, and
-/// whether the depth of that leg was checked.
+/// whether the depth was checked. A row stands for every leg up to the
+/// next row (the last row, up to the end), so it says "unknown" if any of
+/// them was not checked, not just the first.
 fn leg_rows(s: &Summary) -> Vec<Vec<String>> {
-    let mut out = Vec::new();
+    // the points that start a row
+    let mut starts = Vec::new();
     let mut last = i64::MIN;
     for (i, p) in s.route.iter().enumerate() {
+        if p.tws_kn.is_none() || p.twd_deg.is_none() || p.twa_deg.is_none() || p.sog_kn.is_none() {
+            continue;
+        }
+        if last != i64::MIN && p.time_ms - last < LEG_ROW_EVERY_MS {
+            continue;
+        }
+        last = p.time_ms;
+        starts.push(i);
+    }
+    let mut out = Vec::new();
+    for (k, &i) in starts.iter().enumerate() {
+        let p = &s.route[i];
         let (Some(tws), Some(twd), Some(twa), Some(sog)) =
             (p.tws_kn, p.twd_deg, p.twa_deg, p.sog_kn)
         else {
             continue;
         };
-        if last != i64::MIN && p.time_ms - last < LEG_ROW_EVERY_MS {
-            continue;
-        }
-        last = p.time_ms;
-        let unchecked = s.route.get(i + 1).is_some_and(|n| n.depth_unchecked);
+        // the legs into the points after this one, up to the next row's
+        // point (the leg into a point is flagged on that point)
+        let to = starts.get(k + 1).copied().unwrap_or(s.route.len() - 1);
+        let unchecked = s.route[i + 1..=to].iter().any(|q| q.depth_unchecked);
         out.push(vec![
             hhmm(p.time_ms),
             text::wind_row(tws, compass(twd)),
