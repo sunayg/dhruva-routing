@@ -223,7 +223,7 @@ struct Done {
 enum View {
     Plan,
     Run(RunView),
-    Done(Done),
+    Done(Box<Done>),
     Problem { text: String, kind: ProblemKind },
 }
 
@@ -473,7 +473,7 @@ impl Model {
         if shown {
             self.last = Some(s.clone());
             self.drafted = false;
-            self.view = View::Done(Done { summary: s, age_ms });
+            self.view = View::Done(Box::new(Done { summary: s, age_ms }));
         } else {
             let kind = if s.status == "cancelled" {
                 ProblemKind::Cancelled

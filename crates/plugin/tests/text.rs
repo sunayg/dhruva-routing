@@ -13,7 +13,7 @@ fn every_text_is_short() {
     assert!(all.len() > 100);
     for (name, t) in &all {
         let n = word_count(t);
-        assert!(n >= 1 && n <= MAX_WORDS, "{name}: {n} words: {t}");
+        assert!((1..=MAX_WORDS).contains(&n), "{name}: {n} words: {t}");
         assert!(!t.ends_with('.'), "{name}: no full stop: {t}");
     }
 }

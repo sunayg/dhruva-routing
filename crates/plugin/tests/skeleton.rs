@@ -113,3 +113,15 @@ fn the_shipped_component_has_no_test_commands() {
         kit.offers().commands
     );
 }
+
+#[test]
+fn the_manifest_texts_the_person_reads_are_short() {
+    let m = manifest();
+    let words = |s: &str| s.split_whitespace().count();
+    let d = m["description"].as_str().unwrap();
+    assert!(words(d) <= 10, "{d}");
+    for (name, why) in m["permissions"].as_table().unwrap() {
+        let why = why.as_str().unwrap();
+        assert!(words(why) <= 8 && !why.ends_with('.'), "{name}: {why}");
+    }
+}

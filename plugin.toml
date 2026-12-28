@@ -10,14 +10,14 @@ api = "0.1.0"
 author = "Dhruva contributors"
 licence = "GPL-3.0-or-later"
 source = "https://github.com/sunayg/dhruva-routing"
-description = "Weather routing for sail and power boats: the fastest route from the wind, current and waves forecast, checked against the charts on this device. The result is a draft route you approve."
+description = "Fastest route from the forecast, checked against your charts"
 memory_mib = 256
 storage_mib = 64
 
 [permissions]
-fields_read = "read the wind, current and wave forecasts the weather plugin published"
-chart_query = "check each leg of a route against land and depths on your charts"
-routes_read = "take the start and end from your marks and routes"
-position = "start the route at the boat"
-propose = "offer the finished route as a draft that you approve"
-files = "open a polar or boat file you pick"
+fields_read = "Read forecasts from Weather"
+chart_query = "Check routes against land and depths"
+routes_read = "Take start and end from your marks"
+position = "Start the route at the boat"
+propose = "Offer the route as a draft"
+files = "Open a polar file you pick"

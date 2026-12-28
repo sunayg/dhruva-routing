@@ -12,7 +12,6 @@ use routing_plugin::job::{ForecastInfo, Pos, RunSpec, Summary, WaypointSpec, run
 use routing_plugin::keep::{Boats, MemFiles};
 use routing_plugin::layers::Mark;
 use routing_plugin::panel::{ComputeRequest, Effect, Env, Model, request_compute};
-use routing_plugin::text;
 
 const H: i64 = 3_600_000;
 
