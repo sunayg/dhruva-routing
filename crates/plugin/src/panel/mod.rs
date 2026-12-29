@@ -490,7 +490,6 @@ pub struct Model {
     drafted: bool,
     note: Option<(Level, String)>,
     last: Option<Done>,
-    #[allow(dead_code)] // until its page
     motor_kn: f64,
 }
 
@@ -540,7 +539,6 @@ fn txt(id: &str, s: &str, style: TextStyle) -> Node {
     )
 }
 
-#[allow(dead_code)] // until its page
 fn caption(id: &str, s: &str) -> Node {
     txt(id, s, TextStyle::Caption)
 }
@@ -596,7 +594,6 @@ fn position(id: &str, label: &str, at: Option<Pos>, name: Option<&str>) -> Node 
     .hint("look", "row")
 }
 
-#[allow(dead_code)] // until its page
 fn number(id: &str, label: &str, v: f64, (min, max, step): (f64, f64, f64), q: Quantity) -> Node {
     node(
         id,

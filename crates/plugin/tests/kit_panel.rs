@@ -744,6 +744,22 @@ fn when_to_leave_is_a_page_the_app_takes() {
     assert_eq!(kit.warnings(), Vec::<String>::new());
 }
 
+#[test]
+fn a_boat_picked_from_the_list_is_kept() {
+    let d = dir("kp-typical");
+    {
+        let mut kit = builder(&d.0).start().unwrap();
+        pick(&mut kit, "settings", "boat");
+        pick(&mut kit, "boats", "motor");
+        kit.ui("routing", "speed", UiAction::SetNumber(6.5))
+            .unwrap();
+        assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+        assert_eq!(kit.warnings(), Vec::<String>::new());
+    }
+    let kit = builder(&d.0).start().unwrap();
+    assert_eq!(line(&kit, "boat").as_deref(), Some("Motor boat 6.5 kn"));
+}
+
 // ------------------------------------------------------- a tapped place
 
 /// Land at 49.5–49.6 N, 3.1–2.9 W, on a detailed chart.

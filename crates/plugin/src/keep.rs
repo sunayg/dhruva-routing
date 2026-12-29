@@ -147,6 +147,13 @@ impl Boats {
         self.boats.iter().map(|e| e.name.as_str()).collect()
     }
 
+    /// The kept files: the copy's name and the name the person knows.
+    pub fn kept(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.boats
+            .iter()
+            .map(|e| (e.file.as_str(), e.name.as_str()))
+    }
+
     /// The boat to route with. None until the person picks one.
     pub fn chosen(&self) -> Option<BoatSpec> {
         match self.pick.as_ref()? {

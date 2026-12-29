@@ -21,6 +21,12 @@ pub const BOAT_SAIL_30: &str = "Sailing boat 30 ft";
 pub const BOAT_SAIL_35: &str = "Sailing boat 35 ft";
 pub const BOAT_SAIL_40: &str = "Sailing boat 40 ft";
 pub const BOAT_CAT_40: &str = "Catamaran 40 ft";
+pub const BOAT_MOTOR: &str = "Motor boat";
+pub const SAME_SPEED: &str = "Same speed all the way";
+pub const FROM_FILE: &str = "From your file";
+pub const SPEED: &str = "Speed";
+pub const TYPICAL_SPEEDS: &str =
+    "The sailing boats use typical speeds. For your own boat, open its polar file.";
 pub fn motor_boat(kn: f64) -> String {
     format!("Motor boat {kn} kn")
 }
@@ -406,6 +412,11 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("BOAT_SAIL_35", BOAT_SAIL_35),
         c("BOAT_SAIL_40", BOAT_SAIL_40),
         c("BOAT_CAT_40", BOAT_CAT_40),
+        c("BOAT_MOTOR", BOAT_MOTOR),
+        c("SAME_SPEED", SAME_SPEED),
+        c("FROM_FILE", FROM_FILE),
+        c("SPEED", SPEED),
+        c("TYPICAL_SPEEDS", TYPICAL_SPEEDS),
         ("motor_boat", motor_boat(6.5)),
         c("LIMITS_UNREADABLE", LIMITS_UNREADABLE),
         c("COL_TIME", COL_TIME),

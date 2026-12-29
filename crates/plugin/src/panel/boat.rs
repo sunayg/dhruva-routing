@@ -1,20 +1,92 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Your boat.
+//! Your boat: a typical one, a motor boat or a polar file.
 
 use super::*;
+use crate::typical::TYPICAL;
+
+const MOTOR: &str = "motor";
+/// Before a kept file's name in a row id.
+const FILE: &str = "file:";
+/// The slowest and fastest motor boat the page sets, knots.
+const SPEEDS_KN: (f64, f64, f64) = (1.0, 40.0, 0.5);
 
 impl Model {
-    pub(super) fn boat_tree(&self, _env: &Env) -> Node {
-        let open = btn("open", text::OPEN_POLAR, ButtonStyle::Normal);
-        let mut c = vec![back(text::YOUR_BOAT), open];
+    /// The motor boat's speed: the chosen one's, else the last set.
+    fn speed_kn(&self, env: &Env) -> f64 {
+        match env.boats.chosen() {
+            Some(BoatSpec::Motor { cruise_kn }) => cruise_kn,
+            _ => self.motor_kn,
+        }
+    }
+
+    pub(super) fn boat_tree(&self, env: &Env) -> Node {
+        let mut list: Vec<UiRow> = TYPICAL
+            .iter()
+            .map(|t| pick_row(t.id, t.name, Vec::new(), false))
+            .collect();
+        list.push(pick_row(
+            MOTOR,
+            text::BOAT_MOTOR,
+            vec![words(text::SAME_SPEED)],
+            false,
+        ));
+        for (file, name) in env.boats.kept() {
+            let id = format!("{FILE}{file}");
+            list.push(pick_row(&id, name, vec![words(text::FROM_FILE)], false));
+        }
+        let chosen = env.boats.chosen().map(|b| match b {
+            BoatSpec::Typical(id) => id,
+            BoatSpec::Motor { .. } => MOTOR.to_string(),
+            BoatSpec::File(f) => format!("{FILE}{f}"),
+        });
+        let mut c = vec![
+            back(text::YOUR_BOAT),
+            rows("boats", text::YOUR_BOAT, list, chosen),
+        ];
+        if env.motor() {
+            let v = self.speed_kn(env);
+            c.push(number(
+                "speed",
+                text::SPEED,
+                v,
+                SPEEDS_KN,
+                Quantity::SpeedKn,
+            ));
+        }
+        c.push(caption("note_typical", text::TYPICAL_SPEEDS));
+        c.push(quiet("open", text::OPEN_POLAR));
         if let Some((level, t)) = &self.note {
             c.push(status("note", *level, t));
         }
         column("root", c)
     }
 
-    pub(super) fn act_boat(&mut self, _env: &Env, id: &str, a: UiAction) -> Vec<Effect> {
+    pub(super) fn act_boat(&mut self, env: &Env, id: &str, a: UiAction) -> Vec<Effect> {
         match (id, a) {
+            ("boats", UiAction::PickRow(r)) => {
+                let boat = if r == MOTOR {
+                    BoatSpec::Motor {
+                        cruise_kn: self.speed_kn(env),
+                    }
+                } else if let Some((file, _)) = env
+                    .boats
+                    .kept()
+                    .find(|(f, _)| r.strip_prefix(FILE) == Some(*f))
+                {
+                    BoatSpec::File(file.to_string())
+                } else if TYPICAL.iter().any(|t| t.id == r) {
+                    BoatSpec::Typical(r)
+                } else {
+                    return Vec::new();
+                };
+                vec![Effect::ChooseBoat(boat)]
+            }
+            ("speed", UiAction::SetNumber(kn)) if kn.is_finite() => {
+                self.motor_kn = kn.clamp(SPEEDS_KN.0, SPEEDS_KN.1);
+                vec![Effect::ChooseBoat(BoatSpec::Motor {
+                    cruise_kn: self.motor_kn,
+                })]
+            }
             ("open", UiAction::Press) => vec![Effect::PickBoat],
             _ => Vec::new(),
         }

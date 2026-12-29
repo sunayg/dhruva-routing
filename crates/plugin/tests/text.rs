@@ -14,6 +14,7 @@ fn from_the_design(name: &str) -> bool {
     name.to_ascii_lowercase().starts_with("way_")
         || [
             "new_trip",
+            "TYPICAL_SPEEDS",
             "NO_WIND_HERE",
             "ROUTES_FULL",
             "ON_LAND_PICK",

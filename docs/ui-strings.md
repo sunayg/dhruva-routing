@@ -14,6 +14,11 @@
 | 4 | BOAT_SAIL_35 | Sailing boat 35 ft |
 | 4 | BOAT_SAIL_40 | Sailing boat 40 ft |
 | 3 | BOAT_CAT_40 | Catamaran 40 ft |
+| 2 | BOAT_MOTOR | Motor boat |
+| 5 | SAME_SPEED | Same speed all the way |
+| 3 | FROM_FILE | From your file |
+| 1 | SPEED | Speed |
+| 14 | TYPICAL_SPEEDS | The sailing boats use typical speeds. For your own boat, open its polar file. |
 | 4 | motor_boat | Motor boat 6.5 kn |
 | 9 | LIMITS_UNREADABLE | Limits could not be read, using the usual ones |
 | 1 | COL_TIME | Time |
