@@ -11,7 +11,7 @@ use crate::fields::{FieldSource, wind_choices, winds_at};
 use crate::gps;
 use crate::job::{BatchSpec, Done, ForecastInfo, Host, JobIo, Pos, RunSpec, run_batch};
 use crate::keep::{self, Boats, Files};
-use crate::layers::{self as lay, limit_features, route_features};
+use crate::layers::{self as lay, limit_features, routes_buttons, routes_features};
 use crate::limits::Limits;
 use crate::offers;
 use crate::panel::{Effect, Env, Miss, Model};
@@ -43,6 +43,9 @@ thread_local! {
     static BOATS: RefCell<Boats> = RefCell::new(Boats::default());
     /// The routes of the trip.
     static ROUTES: RefCell<Routes> = RefCell::new(Routes::default());
+    /// The routes as the chart has them now, so they are sent only when
+    /// they change.
+    static DRAWN: RefCell<Option<Routes>> = const { RefCell::new(None) };
     /// Which places the charts said are on land, so each is asked once.
     static LAND: RefCell<Vec<(Pos, bool)>> = const { RefCell::new(Vec::new()) };
 }
@@ -261,15 +264,37 @@ fn show_limits() {
     set_layer(lay::LIMITS, limit_features(&marks));
 }
 
-/// The route picked, on the chart.
-fn show_route() {
-    let features = ROUTES.with(|r| {
-        r.borrow()
-            .picked()
-            .map(|f| route_features(&f.summary.route))
-            .unwrap_or_default()
-    });
-    set_layer(lay::ROUTE, features);
+/// The routes of the trip on the chart, and the button that names when
+/// the picked one arrives.
+fn show_routes() {
+    let routes = ROUTES.with(|r| r.borrow().clone());
+    if DRAWN.with(|d| d.borrow().as_ref() == Some(&routes)) {
+        return;
+    }
+    let features = routes_features(&routes);
+    let sent = if features.is_empty() {
+        patiently(|| layers::remove_layer(lay::ROUTE))
+    } else {
+        let data = timed_layers::TimedLayerData {
+            layer: lay::ROUTE.to_string(),
+            features,
+        };
+        patiently(|| timed_layers::set_timed_layer(&data))
+    };
+    let buttons = routes_buttons(&routes);
+    let set = patiently(|| ui::set_chart_buttons(&buttons));
+    if let Err(e) = sent.as_ref().and(set.as_ref()) {
+        warn(format!("Cannot show the routes: {e:?}"));
+        return;
+    }
+    DRAWN.with(|d| *d.borrow_mut() = Some(routes));
+}
+
+/// The routes and their button go from the chart.
+fn hide_routes() {
+    let _ = patiently(|| layers::remove_layer(lay::ROUTE));
+    let _ = patiently(|| ui::set_chart_buttons(&[]));
+    DRAWN.with(|d| *d.borrow_mut() = None);
 }
 
 /// The panel says what the state is, the layers follow.
@@ -389,9 +414,8 @@ fn keep_routes() {
 }
 
 fn clear_all() {
-    for id in [lay::ISOCHRONES, lay::ROUTE] {
-        let _ = layers::remove_layer(id);
-    }
+    let _ = patiently(|| layers::remove_layer(lay::ISOCHRONES));
+    hide_routes();
     ROUTES.with(|r| r.borrow_mut().clear());
     keep_routes();
     MODEL.with(|m| m.borrow_mut().forget_result());
@@ -527,7 +551,6 @@ fn route_ended(spec: Option<&RunSpec>, done: &Done, replaces: Option<char>, seve
         });
         keep_routes();
     }
-    show_route();
 }
 
 /// "Route here" on a tapped place: it is where to go, and the panel opens.
@@ -561,7 +584,7 @@ impl Guest for Routing {
         let _ = files.remove("last.json");
         if ROUTES.with(|r| r.borrow().picked().is_some()) {
             MODEL.with(|m| m.borrow_mut().show_routes());
-            show_route();
+            show_routes();
         }
         // A run mark left behind: the run was cut short, the app was in the
         // background (the plugin cannot tell it from other stops).
@@ -592,12 +615,12 @@ impl Guest for Routing {
                 Effect::Pick(l) => {
                     ROUTES.with(|r| r.borrow_mut().pick(l));
                     keep_routes();
-                    show_route();
+                    show_routes();
                 }
                 Effect::Remove(l) => {
                     ROUTES.with(|r| r.borrow_mut().remove(l));
                     keep_routes();
-                    show_route();
+                    show_routes();
                     if ROUTES.with(|r| r.borrow().all().is_empty()) {
                         MODEL.with(|m| m.borrow_mut().forget_result());
                     }
@@ -653,7 +676,7 @@ impl Guest for Routing {
                 MODEL.with(|m| m.borrow_mut().start_run(job));
                 // the last run's lines go; the new isochrones come
                 let _ = patiently(|| layers::remove_layer(lay::ISOCHRONES));
-                let _ = patiently(|| layers::remove_layer(lay::ROUTE));
+                hide_routes();
                 set_panel(&Env::bare(now_ms()));
                 let runs =
                     serde_json::from_str::<BatchSpec>(spec).map_or_else(|_| Vec::new(), |b| b.runs);
@@ -670,6 +693,8 @@ impl Guest for Routing {
                     route_ended(runs.get(i), done, again.get(i).copied(), runs.len() > 1);
                 });
                 keep::clear_running(&StorageFiles);
+                // the search lines were for the run, however it ended
+                let _ = patiently(|| layers::remove_layer(lay::ISOCHRONES));
                 let (mut misses, mut cancelled) = (Vec::new(), false);
                 let answer = match result {
                     Ok(batch) => {
@@ -710,7 +735,7 @@ impl Guest for Routing {
                 }
                 let have = ROUTES.with(|r| !r.borrow().all().is_empty());
                 MODEL.with(|m| m.borrow_mut().finish(have, &misses, cancelled));
-                show_route();
+                show_routes();
                 show_all();
                 answer.map(Value::Text)
             }

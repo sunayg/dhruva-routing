@@ -456,6 +456,14 @@ pub struct Miss {
     pub message: String,
 }
 
+/// A miss's words for a page. Some hold a time, which a page never writes.
+fn on_page(m: &Miss) -> &str {
+    match m.status.as_str() {
+        "before-forecast" | "forecast-ended" => text::NO_WIND_THEN,
+        _ => &m.message,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProblemKind {
     Cancelled,
@@ -744,7 +752,7 @@ impl Model {
         if have_routes {
             self.view = View::Results;
             if let Some(m) = misses.first() {
-                let line = text::not_found(misses.len(), &m.message);
+                let line = text::not_found(misses.len(), on_page(m));
                 self.note = Some((Level::Warning, line));
             }
             return;
@@ -753,11 +761,7 @@ impl Model {
             _ if cancelled => (text::CANCELLED.to_string(), ProblemKind::Cancelled),
             Some(m) => match m.status.as_str() {
                 "blocked" => (String::new(), ProblemKind::NoWay),
-                // their words hold a time, which a page never writes
-                "before-forecast" | "forecast-ended" => {
-                    (text::NO_WIND_THEN.to_string(), ProblemKind::Other)
-                }
-                _ => (m.message.clone(), ProblemKind::Other),
+                _ => (on_page(m).to_string(), ProblemKind::Other),
             },
             None => (text::NO_ROUTE.to_string(), ProblemKind::Other),
         };

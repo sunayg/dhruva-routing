@@ -111,6 +111,9 @@
 | 1 | DISTANCE | Distance |
 | 2 | HEADS | Leave|Arrive|Time|Top wind |
 | 1 | NONE_HERE | – |
+| 4 | routes_arrive | 4 routes, A arrives |
+| 3 | ROUTE_PART_WAY | Route, part way |
+| 5 | routes_part_way | 4 routes, B part way |
 | 4 | NOT_PRIMARY | Not for primary navigation |
 | 1 | QUICKEST | Quickest |
 | 2 | ARRIVES_FIRST | Arrives first |

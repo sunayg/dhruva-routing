@@ -4,7 +4,9 @@
 //!
 //! A text is a `const` or a small function. [`catalogue`] lists one sample
 //! of each, so a test can count the words and a file of them can be made.
-//! Times are UTC and say so (gap G18).
+//! Pages give times as typed cells, which the app writes in the person's
+//! zone. A job's answer and a draft's note are words only, so their times
+//! are UTC and say so (gap G18).
 
 use crate::way::Way;
 
@@ -192,6 +194,14 @@ pub fn duration(min: i64) -> String {
         (h, m) if m == 0 || h >= 48 => format!("{h} h"),
         (h, m) => hours_min(h, m),
     }
+}
+/// The chart button.
+pub fn routes_arrive(n: usize, picked: char) -> String {
+    format!("{n} routes, {picked} arrives")
+}
+pub const ROUTE_PART_WAY: &str = "Route, part way";
+pub fn routes_part_way(n: usize, picked: char) -> String {
+    format!("{n} routes, {picked} part way")
 }
 pub const NOT_PRIMARY: &str = "Not for primary navigation";
 pub const QUICKEST: &str = "Quickest";
@@ -611,6 +621,9 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("DISTANCE", DISTANCE),
         c("HEADS", HEADS),
         c("NONE_HERE", NONE_HERE),
+        ("routes_arrive", routes_arrive(4, 'A')),
+        c("ROUTE_PART_WAY", ROUTE_PART_WAY),
+        ("routes_part_way", routes_part_way(4, 'B')),
         c("NOT_PRIMARY", NOT_PRIMARY),
         c("QUICKEST", QUICKEST),
         c("ARRIVES_FIRST", ARRIVES_FIRST),

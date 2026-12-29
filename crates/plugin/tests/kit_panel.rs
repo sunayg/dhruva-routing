@@ -370,11 +370,9 @@ fn a_run_sets_the_run_panel_the_isochrones_then_the_result_and_the_route() {
     let mut kit = ready(&d);
     let s = run_job(&mut kit, 3);
     assert_eq!(s.status, "reached", "{}", s.message);
-    // the isochrones are a timed layer
-    let iso = kit.layer("isochrones").expect("isochrones");
-    assert!(iso.features.len() > 10);
-    assert_eq!(iso.times.len(), iso.features.len());
+    // the search lines were drawn, and are gone
     assert!(kit.layer_replacements("isochrones") >= 1);
+    assert!(kit.layer("isochrones").is_none());
     // the route: primary, one line when depths are known
     let route = kit.layer("route").expect("the route");
     assert!(
@@ -1044,6 +1042,12 @@ fn routes_are_compared_picked_saved_and_removed_in_the_app() {
     assert_eq!(folder().picked().map(|f| f.letter), Some('A'));
     assert!(find(&panel(&kit), "routes").is_some(), "{:?}", ids(&kit));
     let drawn = kit.layer_replacements("route");
+    pick(&mut kit, "routes", "A");
+    assert_eq!(
+        kit.layer_replacements("route"),
+        drawn,
+        "nothing changed, nothing sent"
+    );
     pick(&mut kit, "routes", "B");
     assert_eq!(folder().picked().map(|f| f.letter), Some('B'));
     assert!(
@@ -1060,4 +1064,48 @@ fn routes_are_compared_picked_saved_and_removed_in_the_app() {
     press(&mut kit, "remove");
     assert!(!letters().contains('B'), "{}", letters());
     fine(&kit);
+}
+
+#[test]
+fn the_layer_is_not_sent_faster_than_once_a_second() {
+    let d = dir("kp-rate");
+    let mut kit = ready(&d);
+    leave_at(&mut kit, T0);
+    press(&mut kit, "find");
+    pick(&mut kit, "more", "compare");
+    kit.ui("routing", "every", UiAction::SetChoice(0)).unwrap();
+    let before = kit.layer_replacements("route");
+    press(&mut kit, "findmore");
+    let said = text(
+        kit.started_jobs()
+            .last()
+            .unwrap()
+            .result
+            .clone()
+            .expect("the job ran"),
+    );
+    assert_ne!(said, "1 routes found", "{said}");
+    // one job, however many routes it makes: the chart's lines once
+    assert_eq!(kit.layer_replacements("route"), before + 1);
+}
+
+#[test]
+fn the_chart_button_opens_the_panel_and_goes_with_clear() {
+    let d = dir("kp-button");
+    let mut kit = ready(&d);
+    assert!(kit.chart_buttons().is_empty());
+    leave_at(&mut kit, T0);
+    press(&mut kit, "find");
+    let b = kit.chart_buttons();
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert_eq!(b[0].id, "routes");
+    assert_eq!(b[0].opens.as_deref(), Some("routing"));
+    // still there after a restart
+    drop(kit);
+    let mut kit = builder(&d.0).start().unwrap();
+    assert_eq!(kit.chart_buttons().len(), 1);
+    press(&mut kit, "clear");
+    assert!(kit.chart_buttons().is_empty());
+    assert!(kit.layer("route").is_none());
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }

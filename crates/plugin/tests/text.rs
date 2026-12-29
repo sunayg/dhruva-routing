@@ -59,3 +59,30 @@ fn the_list_of_texts_can_be_written() {
     }
     std::fs::write(path, out).unwrap();
 }
+
+/// A job's answer and a draft's note carry their times as words.
+const JOB_AND_DRAFT: [&str; 9] = [
+    "arrive",
+    "forecast_ends",
+    "forecast_ends_short",
+    "forecast_starts",
+    "night_arrival",
+    "night_departure",
+    "legs_past",
+    "draft_note",
+    "draft_note_short",
+];
+
+#[test]
+fn text_names_no_plugin_and_no_utc() {
+    for (name, t) in catalogue() {
+        // "a weather plugin", as a kind, is fine; a name is not
+        for other in ["Weather", "GRIB plugin", "OpenCPN"] {
+            assert!(!t.contains(other), "{name}: {t}");
+        }
+        assert!(
+            JOB_AND_DRAFT.contains(&name) || !t.contains("UTC"),
+            "{name}: {t}"
+        );
+    }
+}

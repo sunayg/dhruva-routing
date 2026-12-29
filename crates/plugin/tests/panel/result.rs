@@ -593,6 +593,31 @@ fn some_not_found_is_said_over_the_routes() {
 }
 
 #[test]
+fn a_miss_over_the_routes_writes_no_time() {
+    let env = env_of(2);
+    for status in ["before-forecast", "forecast-ended"] {
+        let mut m = Model::new();
+        m.finish(
+            true,
+            &[miss(status, "Forecast starts Wed 06:00 UTC")],
+            false,
+        );
+        let t = m.tree(&env);
+        assert_eq!(status_text(&t, "note"), "1 not found: no wind at that time");
+    }
+}
+
+#[test]
+fn a_tap_on_a_line_of_the_chart_picks_its_row() {
+    let t = page(&env_of(2));
+    let hints = &find(&t, "routes").unwrap().hints;
+    assert!(
+        hints.iter().any(|(k, v)| k == "chart" && v == "route"),
+        "{hints:?}"
+    );
+}
+
+#[test]
 fn cancel_keeps_the_finished_ones() {
     let env = env_of(2);
     let mut m = Model::new();

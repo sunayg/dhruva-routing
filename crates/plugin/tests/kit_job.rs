@@ -339,3 +339,24 @@ fn a_cancelled_run_is_not_a_result_and_leaves_the_state_as_it_was() {
     compute(&mut r.kit, 5, &uniform_w_spec("")).unwrap();
     assert_eq!(status(&mut r.kit), "stale");
 }
+
+#[test]
+fn search_lines_go_when_the_run_ends() {
+    let mut r = rig("lines", None);
+    // an error: there is no wind yet
+    compute(&mut r.kit, 1, &uniform_w_spec("")).unwrap_err();
+    assert!(r.kit.layer("isochrones").is_none());
+    seed(&mut r.kit, "gfs-00", RUN_MS);
+    let s = compute(&mut r.kit, 2, &uniform_w_spec("")).unwrap();
+    assert_eq!(s.status, "reached", "{}", s.message);
+    assert!(
+        r.kit.layer_replacements("isochrones") >= 1,
+        "they were drawn"
+    );
+    assert!(r.kit.layer("isochrones").is_none(), "and are gone");
+    assert!(r.kit.layer("route").is_some(), "the route stays");
+    r.kit.cancel_job(3);
+    let s = compute(&mut r.kit, 3, &uniform_w_spec("")).unwrap();
+    assert_eq!(s.status, "cancelled");
+    assert!(r.kit.layer("isochrones").is_none());
+}

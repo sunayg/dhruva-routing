@@ -93,7 +93,9 @@ impl Model {
         c.push(
             rows("routes", "", list, selected)
                 .hint("columns", "3")
-                .hint("heads", text::HEADS),
+                .hint("heads", text::HEADS)
+                // a tap on a route on the chart picks its row
+                .hint("chart", crate::layers::ROUTE),
         );
         c.push(caption("primary", text::NOT_PRIMARY));
         c.push(quiet("compare", text::COMPARE_TIMES));
