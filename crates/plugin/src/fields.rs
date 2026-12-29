@@ -2,8 +2,8 @@
 //! Weather from the field store (design §4.1).
 //!
 //! The weather plugin publishes fields; routing lists them, picks one wind
-//! forecast (the newest run that covers the start, with every other
-//! candidate shown: no silent winner), and copies what it needs **once per
+//! forecast (the first listed that covers the start, so the one on the chart,
+//! with every other candidate shown: no silent winner), and copies what it needs **once per
 //! run** with `fields.read-grid`. The engine then samples its own copy, with
 //! the classic interpolation (`isochrone::weather::GridWeather`), so the
 //! same numbers give the same route as from a file.
@@ -298,21 +298,11 @@ fn choice_of(f: &FieldInfo) -> Option<Choice> {
     })
 }
 
-/// Newest run first, then the one that reaches furthest, then by id (so
-/// the order is always the same).
-fn newest_first(v: &mut [Choice]) {
-    v.sort_by(|a, b| {
-        b.run_time_ms
-            .cmp(&a.run_time_ms)
-            .then(b.last_valid_ms.cmp(&a.last_valid_ms))
-            .then(a.field_id.cmp(&b.field_id))
-    });
-}
-
-/// Every wind forecast (10 m) that covers `start`, newest first. Only the
+/// Every wind forecast (10 m) that covers `start`, in the host's order: what
+/// is on the chart first, then the newest run. Only the
 /// western part (`part` 0) of a field that crosses 180° is read, for now.
 pub fn wind_choices(fields: &[FieldInfo], start: LatLon) -> Vec<Choice> {
-    let mut v: Vec<Choice> = fields
+    fields
         .iter()
         .filter(|f| {
             f.meta.quantity == FieldQuantity::WindMps
@@ -321,12 +311,10 @@ pub fn wind_choices(fields: &[FieldInfo], start: LatLon) -> Vec<Choice> {
                 && covers(&f.area, start)
         })
         .filter_map(choice_of)
-        .collect();
-    newest_first(&mut v);
-    v
+        .collect()
 }
 
-/// The person's choice if there is one, else the newest run. A choice that
+/// The person's choice if there is one, else the first listed. A choice that
 /// is no longer there is a problem, never a quiet switch to another.
 pub fn pick_wind<'a>(
     choices: &'a [Choice],

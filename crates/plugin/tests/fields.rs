@@ -169,16 +169,16 @@ fn a_grid_set_with_the_wrong_number_of_values_is_an_error_not_a_panic() {
 // ---------------------------------------------------------------- which forecast
 
 #[test]
-fn the_newest_run_that_covers_the_start_wins() {
+fn the_first_listed_wind_that_covers_the_start_is_used() {
+    // the host lists what is on the chart first: here the older run
     let f = [
-        wind10("a", "gfs-06", T0, brittany()),
-        wind10("b", "gfs-12", T0 + 6 * H, brittany()),
-        wind10("c", "gfs-00", T0 - 6 * H, brittany()),
+        wind10("shown", "gfs-00", T0 - 6 * H, brittany()),
+        wind10("newer", "gfs-12", T0 + 6 * H, brittany()),
     ];
     let c = wind_choices(&f, ll(50.0, -5.0));
     let ids: Vec<_> = c.iter().map(|c| c.field_id.as_str()).collect();
-    assert_eq!(ids, ["b", "a", "c"], "newest first, all listed");
-    assert_eq!(pick_wind(&c, None).unwrap().field_id, "b");
+    assert_eq!(ids, ["shown", "newer"], "the host's order, all listed");
+    assert_eq!(pick_wind(&c, None).unwrap().field_id, "shown");
 }
 
 #[test]
@@ -233,13 +233,13 @@ fn two_publishers_are_both_listed_with_model_and_run() {
 }
 
 #[test]
-fn an_explicit_choice_beats_the_newest() {
+fn a_pinned_choice_still_wins() {
     let f = [
-        wind10("new", "gfs-12", T0 + 6 * H, brittany()),
-        wind10("old", "gfs-00", T0 - 6 * H, brittany()),
+        wind10("first", "gfs-12", T0 + 6 * H, brittany()),
+        wind10("second", "gfs-00", T0 - 6 * H, brittany()),
     ];
     let c = wind_choices(&f, ll(50.0, -5.0));
-    assert_eq!(pick_wind(&c, Some("old")).unwrap().field_id, "old");
+    assert_eq!(pick_wind(&c, Some("second")).unwrap().field_id, "second");
 }
 
 #[test]

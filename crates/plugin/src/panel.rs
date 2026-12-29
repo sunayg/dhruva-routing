@@ -33,7 +33,7 @@ pub struct Env {
     pub boat_fix: Option<Pos>,
     pub now_ms: i64,
     pub boats: Boats,
-    /// The wind forecasts that cover the start, newest first.
+    /// The wind forecasts that cover the start, the chart's first.
     pub forecasts: Vec<ForecastInfo>,
     /// A fix came, but it is too old to be the boat's position.
     pub gps_old: bool,
@@ -118,7 +118,7 @@ pub struct Plan {
     pub rows: Vec<Row>,
     pub leave_ms: Option<i64>,
     /// The forecast the person chose, by field id (not by place in the
-    /// list, which changes when a newer run comes). None: the newest.
+    /// list, which changes when the chart does). None: the first listed.
     pub wind: Option<String>,
 }
 

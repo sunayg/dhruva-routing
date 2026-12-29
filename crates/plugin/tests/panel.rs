@@ -879,7 +879,7 @@ fn a_chosen_forecast_stays_chosen_when_a_newer_run_changes_the_list_order() {
 }
 
 #[test]
-fn nothing_chosen_is_the_newest_run() {
+fn nothing_chosen_is_the_first_listed() {
     let mut m = Model::new();
     let env = env_fc(vec![fc("gfs", "GFS", 3), fc("icon", "ICON", 6)]);
     set_to(&mut m, &env);

@@ -38,6 +38,7 @@ pub fn offers() -> Offers {
         panels: vec![PanelInfo {
             id: PANEL.to_string(),
             title: text::PANEL_TITLE.to_string(),
+            menu: true,
         }],
         commands: vec![
             CommandInfo {

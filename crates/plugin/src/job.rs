@@ -201,7 +201,7 @@ pub struct RunSpec {
     pub currents: bool,
     #[serde(default)]
     pub waves: bool,
-    /// The id of the wind field the person chose; none: the newest run.
+    /// The id of the wind field the person chose; none: the first listed.
     #[serde(default)]
     pub wind_field: Option<String>,
     #[serde(default)]
@@ -501,7 +501,7 @@ pub struct Summary {
     /// Fingerprint of everything the run made (for tests and bug reports).
     pub digest: String,
     pub wind: ForecastInfo,
-    /// Every wind forecast that covered the start, newest first.
+    /// Every wind forecast that covered the start, the chart's first.
     pub forecasts: Vec<ForecastInfo>,
     pub notes: Vec<String>,
     /// Everything the engine and the trip said, as data.
