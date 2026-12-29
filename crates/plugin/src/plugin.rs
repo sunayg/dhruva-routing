@@ -11,9 +11,9 @@ use crate::gps;
 use crate::job::{BatchSpec, Done, ForecastInfo, Host, JobIo, Pos, run_batch};
 use crate::keep::{self, Boats, Files, Last};
 use crate::layers::{self as lay, limit_features, route_features};
+use crate::limits::Limits;
 use crate::offers;
 use crate::panel::{Effect, Env, Model};
-use crate::settings::Settings;
 use crate::state::ResultState;
 use crate::text;
 use crate::wind_store::{WindStore, Winds};
@@ -155,7 +155,7 @@ fn env() -> Env {
         boats: BOATS.with(|b| b.borrow().clone()),
         forecasts,
         gps_old: boat.old,
-        settings: Settings::parse(&settings::get()),
+        limits: Limits::load(&StorageFiles, Some(&settings::get())),
     }
 }
 

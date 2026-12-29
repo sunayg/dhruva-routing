@@ -1063,6 +1063,13 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
         }
         Err(e) => return Err(e.0),
     };
+    // never under the chart's safety depth, for the whole trip: the search
+    // raises its own copy of the settings, but the draft's chords are
+    // checked with these
+    if let Some(chart) = hazards.safety_depth_m() {
+        let set = &mut settings.config.hazard.min_depth_m;
+        *set = set.max(chart);
+    }
 
     // 3. the run, with the weather counted against the budget
     let waypoints = via

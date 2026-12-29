@@ -13,13 +13,13 @@ pub mod gps;
 pub mod job;
 pub mod keep;
 pub mod layers;
+pub mod limits;
 pub mod offers;
 pub mod panel;
 #[cfg(any(test, feature = "test-probe"))]
 pub mod probe;
 pub mod progress;
 pub mod rate;
-pub mod settings;
 pub mod state;
 pub mod text;
 pub mod typical;

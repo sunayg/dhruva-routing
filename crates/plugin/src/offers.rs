@@ -58,7 +58,7 @@ pub fn offers() -> Offers {
                 takes_position: false,
             },
         ],
-        settings_schema: Some(crate::settings::schema()),
+        settings_schema: None,
         // Told when a field the run read is replaced or dropped.
         wants: vec![EventKind::FieldsChanged],
     };

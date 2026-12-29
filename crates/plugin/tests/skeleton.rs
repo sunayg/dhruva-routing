@@ -136,29 +136,7 @@ fn the_manifest_texts_the_person_reads_are_short() {
 }
 
 #[test]
-fn the_settings_page_is_offered_with_the_five_settings() {
+fn there_is_no_settings_page() {
     let kit = plugin("routing").start().unwrap();
-    let schema = kit
-        .offers()
-        .settings_schema
-        .clone()
-        .expect("a settings schema");
-    let v: serde_json::Value = serde_json::from_str(&schema).unwrap();
-    let mut names: Vec<_> = v["properties"]
-        .as_object()
-        .expect("properties")
-        .keys()
-        .cloned()
-        .collect();
-    names.sort();
-    assert_eq!(
-        names,
-        [
-            "avoid_unknown",
-            "clearance_nm",
-            "currents",
-            "min_depth_m",
-            "waves"
-        ]
-    );
+    assert!(kit.offers().settings_schema.is_none());
 }

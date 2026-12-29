@@ -10,19 +10,17 @@
 | 1 | LEAVE | Leave |
 | 1 | BOAT | Boat |
 | 1 | BOATS | Boats |
+| 4 | BOAT_SAIL_30 | Sailing boat 30 ft |
+| 4 | BOAT_SAIL_35 | Sailing boat 35 ft |
+| 4 | BOAT_SAIL_40 | Sailing boat 40 ft |
+| 3 | BOAT_CAT_40 | Catamaran 40 ft |
+| 9 | LIMITS_UNREADABLE | Limits could not be read, using the usual ones |
+| 1 | COL_TIME | Time |
 | 2 | ADD_BOAT | Add boat |
 | 1 | WIND | Wind |
 | 1 | RUN | Run |
 | 1 | UNTIL | Until |
 | 1 | COMPUTE | Compute |
-| 2 | ROUTE_SETTINGS | Route settings |
-| 3 | SETTINGS_WHERE | Settings › Plugins › Routing |
-| 2 | SET_CURRENTS | Use currents |
-| 2 | SET_WAVES | Use waves |
-| 2 | SET_MIN_DEPTH | Min depth |
-| 4 | SET_MIN_DEPTH_NOTE | 0: chart's safety depth |
-| 3 | SET_CLEARANCE | Clearance from land |
-| 3 | SET_AVOID_UNKNOWN | Avoid unknown depth |
 | 1 | KIND_VIA | Via |
 | 1 | KIND_STOP | Stop |
 | 1 | KIND_ROUND | Round |
@@ -47,6 +45,11 @@
 | 3 | WHY_NO_WIND | No forecast here |
 | 2 | WHY_WIND_GONE | Forecast gone |
 | 1 | PICK_WIND | Choose |
+| 3 | WIND_BY_HAND | Set by hand |
+| 2 | NO_WIND_USED | No wind |
+| 2 | NEEDS_WIND | Needs wind |
+| 3 | UNKNOWN_BOAT | Pick your boat |
+| 5 | NO_WIND_THEN | No wind at that time |
 | 2 | BUSY | Already routing |
 | 2 | CANNOT_START | Cannot start |
 | 2 | PICK_POLAR | Boat polar |
@@ -87,7 +90,7 @@
 | 3 | NO_WAVES | No wave data |
 | 5 | NO_WAVES_DIR | No wave data: direction missing |
 | 5 | NO_WAVES_TIME | No wave data at departure |
-| 4 | WARN_NO_WIND | No wind forecast here |
+| 8 | WARN_NO_WIND | No wind forecast here: download or open one |
 | 4 | WARN_CHOICE_GONE | Forecast gone: choose again |
 | 4 | WARN_180 | Crossing 180° not supported |
 | 4 | WARN_BAD_POS | Start or end invalid |
@@ -98,6 +101,10 @@
 | 2 | REASON_RATE | rate limited |
 | 2 | REASON_TOO_LARGE | too large |
 | 1 | REASON_BUSY | busy |
+| 2 | REASON_OFFLINE | no internet |
+| 3 | REASON_TIMED_OUT | took too long |
+| 2 | REASON_NO_ROOM | no room |
+| 3 | REASON_NOT_FOUND | no such file |
 | 2 | GRIDS_DIFFER | grids differ |
 | 2 | GRIDS_NONE | no grids |
 | 4 | GRIDS_TIMES | times and grids differ |
@@ -162,25 +169,7 @@
 | 2 | default_via | Via 2 |
 | 4 | hours_min | 7 h 28 min |
 | 3 | forecast_name | GFS 0.25° 06Z |
+| 5 | finding_route | Finding route 2 of 4 |
+| 3 | routes_found | 4 routes found |
 | 4 | forecast_name_day | GFS 0.25° Wed 06Z |
 | 3 | wind_row | 14 kn SW |
-
-## Outside text.rs
-
-The manifest (permission prompt), and names made by the `trip` crate. Not in `text.rs` yet (built where they are used): the forecast row "06Z, 3 h old" (`panel.rs`), the isochrone labels "+6h" (`layers.rs`), "failed: save" and the error detail a failed run puts in the status (`job.rs` errors such as a bad request or an unreadable polar, which can be long). Moving them is a follow-up.
-
-| Words | Name | Text |
-|---|---|---|
-| 9 | manifest description | Fastest route from the forecast, checked against your charts |
-| 4 | manifest fields_read | Read forecasts from Weather |
-| 6 | manifest chart_query | Check routes against land and depths |
-| 7 | manifest routes_read | Take start and end from your marks |
-| 6 | manifest position | Start the route at the boat |
-| 6 | manifest propose | Offer the route as a draft |
-| 6 | manifest files | Open a polar file you pick |
-| 2 | trip: default stop name | Stop 2 |
-| 2 | trip: default via name | Via 3 |
-| 6 | trip: draft route name | Weather route to End 28 Dec |
-| 3 | progress: clock | Wed 14:00 UTC |
-
-Not listed: the test-only commands of the `test-probe` component (never shipped). Table cells and the progress line are built from numbers; one sample of each is above (`wind_row`, `to_go`, `left_in_s`).

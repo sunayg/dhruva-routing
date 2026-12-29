@@ -13,8 +13,8 @@
 use crate::job::{ForecastInfo, Pos, RunSpec, SideSpec, Summary, WaypointSpec, WindSpec};
 use crate::keep::Boats;
 use crate::layers::Mark;
+use crate::limits::Limits;
 use crate::progress::{clock_text, day_name};
-use crate::settings::Settings;
 use crate::text;
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::LatLon as GeoLatLon;
@@ -38,8 +38,7 @@ pub struct Env {
     pub forecasts: Vec<ForecastInfo>,
     /// A fix came, but it is too old to be the boat's position.
     pub gps_old: bool,
-    /// The settings page's values.
-    pub settings: Settings,
+    pub limits: Limits,
 }
 
 impl Env {
@@ -51,7 +50,7 @@ impl Env {
             boats: Boats::default(),
             forecasts: Vec::new(),
             gps_old: false,
-            settings: Settings::default(),
+            limits: Limits::default(),
         }
     }
 }
@@ -258,7 +257,7 @@ pub fn request_compute(plan: &Plan, env: &Env) -> ComputeRequest {
         avoid_unknown: false,
         end_name: plan.to_name.clone(),
     };
-    env.settings.apply(&mut spec);
+    env.limits.apply(&mut spec);
     ComputeRequest::Ready(spec)
 }
 
@@ -714,9 +713,6 @@ impl Model {
                 }
             }
             ("compute", UiAction::Press) => return self.compute_press(env),
-            ("settings", UiAction::Press) => {
-                self.note = Some((Level::Info, text::SETTINGS_WHERE.to_string()));
-            }
             (id, a) => self.act_row(id, a),
         }
         Vec::new()
@@ -849,7 +845,9 @@ impl Model {
         if let Some((level, t)) = &self.note {
             c.push(status("note", *level, t));
         }
-        c.push(btn("settings", text::ROUTE_SETTINGS, ButtonStyle::Normal));
+        if env.limits.unreadable {
+            c.push(status("limits", Level::Warning, text::LIMITS_UNREADABLE));
+        }
         column("root", c)
     }
 

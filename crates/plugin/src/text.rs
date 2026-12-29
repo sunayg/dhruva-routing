@@ -24,16 +24,7 @@ pub const WIND: &str = "Wind";
 pub const RUN: &str = "Run";
 pub const UNTIL: &str = "Until";
 pub const COMPUTE: &str = "Compute";
-pub const ROUTE_SETTINGS: &str = "Route settings";
-pub const SETTINGS_WHERE: &str = "Settings › Plugins › Routing";
-
-// the settings page (titles and one note)
-pub const SET_CURRENTS: &str = "Use currents";
-pub const SET_WAVES: &str = "Use waves";
-pub const SET_MIN_DEPTH: &str = "Min depth";
-pub const SET_MIN_DEPTH_NOTE: &str = "0: chart's safety depth";
-pub const SET_CLEARANCE: &str = "Clearance from land";
-pub const SET_AVOID_UNKNOWN: &str = "Avoid unknown depth";
+pub const LIMITS_UNREADABLE: &str = "Limits could not be read, using the usual ones";
 
 // stops and via points
 pub const KIND_VIA: &str = "Via";
@@ -347,19 +338,17 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("LEAVE", LEAVE),
         c("BOAT", BOAT),
         c("BOATS", BOATS),
+        c("BOAT_SAIL_30", BOAT_SAIL_30),
+        c("BOAT_SAIL_35", BOAT_SAIL_35),
+        c("BOAT_SAIL_40", BOAT_SAIL_40),
+        c("BOAT_CAT_40", BOAT_CAT_40),
+        c("LIMITS_UNREADABLE", LIMITS_UNREADABLE),
+        c("COL_TIME", COL_TIME),
         c("ADD_BOAT", ADD_BOAT),
         c("WIND", WIND),
         c("RUN", RUN),
         c("UNTIL", UNTIL),
         c("COMPUTE", COMPUTE),
-        c("ROUTE_SETTINGS", ROUTE_SETTINGS),
-        c("SETTINGS_WHERE", SETTINGS_WHERE),
-        c("SET_CURRENTS", SET_CURRENTS),
-        c("SET_WAVES", SET_WAVES),
-        c("SET_MIN_DEPTH", SET_MIN_DEPTH),
-        c("SET_MIN_DEPTH_NOTE", SET_MIN_DEPTH_NOTE),
-        c("SET_CLEARANCE", SET_CLEARANCE),
-        c("SET_AVOID_UNKNOWN", SET_AVOID_UNKNOWN),
         c("KIND_VIA", KIND_VIA),
         c("KIND_STOP", KIND_STOP),
         c("KIND_ROUND", KIND_ROUND),

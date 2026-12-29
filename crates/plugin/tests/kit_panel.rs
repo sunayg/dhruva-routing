@@ -234,9 +234,7 @@ fn at_the_start_the_plan_is_set_and_the_layers_are_offered() {
     let kit = builder(&d.0).start().unwrap();
     assert_eq!(
         ids(&kit),
-        [
-            "from", "to", "addStop", "leave", "boat", "wx", "compute", "settings"
-        ]
+        ["from", "to", "addStop", "leave", "boat", "wx", "compute"]
     );
     let layers: Vec<_> = kit.offers().layers.iter().map(|l| l.id.as_str()).collect();
     assert_eq!(layers, ["isochrones", "route", "limits"]);
@@ -580,7 +578,7 @@ fn started_spec(kit: &Kit) -> serde_json::Value {
 }
 
 #[test]
-fn the_settings_page_values_go_into_the_job_request() {
+fn the_old_settings_pages_values_go_into_the_job_request() {
     let d = dir("kp-settings");
     let mut kit = ready_with(
         &d,
@@ -599,7 +597,7 @@ fn the_settings_page_values_go_into_the_job_request() {
 }
 
 #[test]
-fn settings_changed_later_are_used_by_the_next_press() {
+fn the_old_page_is_taken_over_once_and_the_usual_limits_are_sent() {
     let d = dir("kp-settings2");
     let mut kit = ready_with(&d, "{}");
     kit.ui("routing", "leave", UiAction::SetDateTime(T0))
@@ -608,28 +606,9 @@ fn settings_changed_later_are_used_by_the_next_press() {
     let s = started_spec(&kit);
     assert_eq!(s["currents"], false);
     assert_eq!(s["avoid_unknown"], false);
-    assert!(s["min_depth_m"].is_null(), "0: the chart's safety depth");
+    assert!(s["min_depth_m"].is_null(), "the chart's safety depth");
     let c = s["clearance_m"].as_f64().expect("a clearance");
     assert!((c - 185.2).abs() < 1e-9, "0.1 nm, got {c}");
-    press(&mut kit, "edit");
-    kit.set_settings_json(r#"{"currents":true,"min_depth_m":2.0}"#)
-        .unwrap();
-    press(&mut kit, "compute");
-    let s = started_spec(&kit);
-    assert_eq!(s["currents"], true);
-    assert_eq!(s["min_depth_m"], 2.0);
-}
-
-#[test]
-fn route_settings_says_where_the_page_is() {
-    let d = dir("kp-where");
-    let mut kit = builder(&d.0).start().unwrap();
-    press(&mut kit, "settings");
-    assert!(
-        texts(&kit).contains(&"Settings › Plugins › Routing".to_string()),
-        "{:?}",
-        texts(&kit)
-    );
 }
 
 #[test]

@@ -123,6 +123,8 @@ pub struct FakeHost {
     pub cancel: Cell<bool>,
     pub elapsed_s: Cell<f64>,
     pub chart_calls: Cell<u32>,
+    /// The depth the last leg check asked for.
+    pub asked_depth_m: Cell<f64>,
     pub reads: Cell<u32>,
     /// `(elapsed, features)` of each isochrone layer shown.
     pub layers: RefCell<Vec<(f64, usize)>>,
@@ -144,6 +146,7 @@ impl FakeHost {
             cancel: Cell::new(false),
             elapsed_s: Cell::new(0.0),
             chart_calls: Cell::new(0),
+            asked_depth_m: Cell::new(f64::NAN),
             reads: Cell::new(0),
             layers: RefCell::new(Vec::new()),
         }
@@ -219,6 +222,7 @@ impl ChartCalls for FakeHost {
             return Err(HostError::Busy);
         }
         let cs = self.charts()?;
+        self.asked_depth_m.set(options.min_depth_m);
         let segs: Vec<kq::Segment> = segments
             .iter()
             .map(|s| kq::Segment {

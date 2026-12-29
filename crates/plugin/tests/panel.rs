@@ -112,7 +112,7 @@ fn env_with(b: Boats, fc: Vec<ForecastInfo>, fix: Option<Pos>) -> Env {
         boats: b,
         forecasts: fc,
         gps_old: false,
-        settings: Default::default(),
+        limits: Default::default(),
     }
 }
 
@@ -159,16 +159,13 @@ fn with_status(status: &str, message: &str) -> Summary {
 // ------------------------------------------------------------------- plan
 
 #[test]
-fn the_plan_has_from_to_stops_leave_boat_wind_compute_and_settings() {
+fn the_plan_has_from_to_stops_leave_boat_wind_and_compute() {
     let env = ready_env();
     let m = Model::new();
     let t = m.tree(&env);
-    let want = [
-        "from", "to", "addStop", "leave", "boat", "wx", "compute", "settings",
-    ];
+    let want = ["from", "to", "addStop", "leave", "boat", "wx", "compute"];
     assert_eq!(ids(&t), want, "{:?}", all_texts(&t));
     assert_eq!(button(&t, "addStop").label, "Add stop or via");
-    assert_eq!(button(&t, "settings").label, "Route settings");
 }
 
 #[test]
@@ -502,13 +499,14 @@ fn a_busy_or_refused_start_is_a_short_status() {
 }
 
 #[test]
-fn the_settings_link_says_where_the_page_is() {
-    let mut m = Model::new();
-    let env = ready_env();
-    m.act(&env, "settings", UiAction::Press);
+fn limits_that_could_not_be_read_are_said() {
+    let m = Model::new();
+    let mut env = ready_env();
+    assert!(!has(&m.tree(&env), "limits"));
+    env.limits.unreadable = true;
     assert_eq!(
-        status_text(&m.tree(&env), "note"),
-        "Settings › Plugins › Routing"
+        status_text(&m.tree(&env), "limits"),
+        "Limits could not be read, using the usual ones"
     );
 }
 
