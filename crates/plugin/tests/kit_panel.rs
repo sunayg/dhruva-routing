@@ -760,6 +760,23 @@ fn a_boat_picked_from_the_list_is_kept() {
     assert_eq!(line(&kit, "boat").as_deref(), Some("Motor boat 6.5 kn"));
 }
 
+#[test]
+fn the_wind_page_and_wind_by_hand_are_taken_by_the_app() {
+    let d = dir("kp-hand");
+    let mut kit = ready(&d);
+    pick(&mut kit, "settings", "wind");
+    pick(&mut kit, "winds", "hand");
+    for id in ["hand_kn", "hand_from"] {
+        assert!(find(&panel(&kit), id).is_some(), "{id}: {:?}", ids(&kit));
+    }
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+    assert_eq!(kit.warnings(), Vec::<String>::new());
+    press(&mut kit, "back");
+    leave_at(&mut kit, T0);
+    press(&mut kit, "find");
+    assert_eq!(started_spec(&kit)["wind"]["hand"]["tws_kn"], 12.0);
+}
+
 // ------------------------------------------------------- a tapped place
 
 /// Land at 49.5–49.6 N, 3.1–2.9 W, on a detailed chart.

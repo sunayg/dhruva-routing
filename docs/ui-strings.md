@@ -67,6 +67,10 @@
 | 17 | NO_WIND_HERE | No wind forecast here. Get one from a weather plugin, and it shows up here by itself. |
 | 5 | SET_BY_HAND | Set the wind by hand |
 | 3 | WIND_BY_HAND | Set by hand |
+| 1 | ENDS | ends |
+| 6 | SAME_WIND | The same wind all the way |
+| 6 | MOTOR_WITHOUT | A motor boat can go without |
+| 14 | SAVED_FORECASTS | Forecasts saved on this device. They do not need to be on the chart. |
 | 2 | NO_WIND_USED | No wind |
 | 2 | NEEDS_WIND | Needs wind |
 | 3 | UNKNOWN_BOAT | Pick your boat |

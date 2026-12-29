@@ -10,6 +10,7 @@ mod boat;
 mod leave;
 mod plan;
 mod result;
+mod wind;
 
 use common::*;
 use dhruva_plugin_sdk::prelude::*;

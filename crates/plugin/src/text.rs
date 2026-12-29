@@ -111,6 +111,11 @@ pub const NO_WIND_HERE: &str =
     "No wind forecast here. Get one from a weather plugin, and it shows up here by itself.";
 pub const SET_BY_HAND: &str = "Set the wind by hand";
 pub const WIND_BY_HAND: &str = "Set by hand";
+pub const ENDS: &str = "ends";
+pub const SAME_WIND: &str = "The same wind all the way";
+pub const MOTOR_WITHOUT: &str = "A motor boat can go without";
+pub const SAVED_FORECASTS: &str =
+    "Forecasts saved on this device. They do not need to be on the chart.";
 pub const NO_WIND_USED: &str = "No wind";
 pub const NEEDS_WIND: &str = "Needs wind";
 pub const UNKNOWN_BOAT: &str = "Pick your boat";
@@ -465,6 +470,10 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("NO_WIND_HERE", NO_WIND_HERE),
         c("SET_BY_HAND", SET_BY_HAND),
         c("WIND_BY_HAND", WIND_BY_HAND),
+        c("ENDS", ENDS),
+        c("SAME_WIND", SAME_WIND),
+        c("MOTOR_WITHOUT", MOTOR_WITHOUT),
+        c("SAVED_FORECASTS", SAVED_FORECASTS),
         c("NO_WIND_USED", NO_WIND_USED),
         c("NEEDS_WIND", NEEDS_WIND),
         c("UNKNOWN_BOAT", UNKNOWN_BOAT),
