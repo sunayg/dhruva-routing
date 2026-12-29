@@ -123,7 +123,7 @@ fn no_wind_forecast_is_a_plain_sentence_and_no_chart_call_is_made() {
     let mut h = FakeHost::uniform_w();
     h.fields.clear();
     let e = run(&h, &uniform_w_spec("")).unwrap_err();
-    assert_eq!(e, "No wind forecast here");
+    assert_eq!(e, "No wind forecast here: download or open one");
     assert_eq!(h.chart_calls.get(), 0);
 }
 

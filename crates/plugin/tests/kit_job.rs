@@ -278,7 +278,11 @@ fn without_chart_query_the_job_says_so_and_there_is_no_result() {
 fn with_no_forecast_the_job_says_what_is_needed() {
     let mut r = rig("nowind", None);
     let e = compute(&mut r.kit, 1, &uniform_w_spec("")).unwrap_err();
-    assert!(e.to_string().contains("No wind forecast here"), "{e}");
+    assert!(
+        e.to_string()
+            .contains("No wind forecast here: download or open one"),
+        "{e}"
+    );
 }
 
 #[test]

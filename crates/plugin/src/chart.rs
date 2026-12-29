@@ -104,6 +104,10 @@ fn describe(e: &HostError) -> String {
         HostError::Busy => text::REASON_BUSY.to_string(),
         HostError::Unavailable(t) => text::unavailable(t),
         HostError::Failed(t) => text::failed(t),
+        HostError::Offline => text::REASON_OFFLINE.to_string(),
+        HostError::TimedOut => text::REASON_TIMED_OUT.to_string(),
+        HostError::NoRoom => text::REASON_NO_ROOM.to_string(),
+        HostError::NotFound => text::REASON_NOT_FOUND.to_string(),
     }
 }
 

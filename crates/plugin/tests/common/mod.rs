@@ -96,6 +96,10 @@ fn herr(e: KHostError) -> HostError {
         KHostError::Busy => HostError::Busy,
         KHostError::Unavailable(t) => HostError::Unavailable(t),
         KHostError::Failed(t) => HostError::Failed(t),
+        KHostError::Offline => HostError::Offline,
+        KHostError::TimedOut => HostError::TimedOut,
+        KHostError::NoRoom => HostError::NoRoom,
+        KHostError::NotFound => HostError::NotFound,
     }
 }
 

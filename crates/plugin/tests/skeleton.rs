@@ -42,7 +42,7 @@ fn manifest_names_the_six_permissions_and_no_network() {
     let m = manifest();
     assert_eq!(m["id"].as_str(), Some("org.dhruva.routing"));
     assert_eq!(m["name"].as_str(), Some("Routing"));
-    assert_eq!(m["api"].as_str(), Some("0.1.0"));
+    assert_eq!(m["api"].as_str(), Some("0.2.0"));
     assert_eq!(m["licence"].as_str(), Some("GPL-3.0-or-later"));
     assert_eq!(m["memory_mib"].as_integer(), Some(256));
     assert_eq!(m["storage_mib"].as_integer(), Some(64));
@@ -68,6 +68,15 @@ fn manifest_names_the_six_permissions_and_no_network() {
             "{name}: a plain reason of 10 to 200 characters"
         );
     }
+}
+
+#[test]
+fn the_reason_for_reading_fields_says_what_and_not_from_whom() {
+    let why = manifest()["permissions"]["fields_read"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(why, "Read wind, current and wave forecasts");
 }
 
 #[test]

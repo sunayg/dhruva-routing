@@ -327,7 +327,10 @@ fn the_wind_row_is_facts_a_choice_or_a_warning() {
         other => panic!("{other:?}"),
     }
     let none = env_with(ready_env().boats, vec![], Some(here()));
-    assert_eq!(status_text(&m.tree(&none), "wx"), "No forecast here");
+    assert_eq!(
+        status_text(&m.tree(&none), "wx"),
+        "No wind forecast here: download or open one"
+    );
     let mut two = ready_env();
     let mut second = forecast("w2");
     second.model = "ECMWF 0.25°".into();
@@ -1096,4 +1099,11 @@ fn nothing_on_the_chart_says_nothing() {
     let env = env_fc(vec![fc("gfs", "GFS", 3), fc("icon", "ICON", 6)]);
     set_to(&mut m, &env);
     assert!(find(&m.tree(&env), "onChart").is_none());
+}
+
+#[test]
+fn with_no_start_yet_nothing_is_said_about_the_wind() {
+    let m = Model::new();
+    let env = env_with(ready_env().boats, Vec::new(), None);
+    assert!(find(&m.tree(&env), "wx").is_none());
 }

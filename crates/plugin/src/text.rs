@@ -108,7 +108,7 @@ pub const NO_CURRENT: &str = "No currents";
 pub const NO_WAVES: &str = "No wave data";
 pub const NO_WAVES_DIR: &str = "No wave data: direction missing";
 pub const NO_WAVES_TIME: &str = "No wave data at departure";
-pub const WARN_NO_WIND: &str = "No wind forecast here";
+pub const WARN_NO_WIND: &str = "No wind forecast here: download or open one";
 pub const WARN_CHOICE_GONE: &str = "Forecast gone: choose again";
 pub const WARN_180: &str = "Crossing 180° not supported";
 pub const WARN_BAD_POS: &str = "Start or end invalid";
@@ -119,6 +119,10 @@ pub const REASON_NO_PERMISSION: &str = "no permission";
 pub const REASON_RATE: &str = "rate limited";
 pub const REASON_TOO_LARGE: &str = "too large";
 pub const REASON_BUSY: &str = "busy";
+pub const REASON_OFFLINE: &str = "no internet";
+pub const REASON_TIMED_OUT: &str = "took too long";
+pub const REASON_NO_ROOM: &str = "no room";
+pub const REASON_NOT_FOUND: &str = "no such file";
 pub const GRIDS_DIFFER: &str = "grids differ";
 pub const GRIDS_NONE: &str = "no grids";
 pub const GRIDS_TIMES: &str = "times and grids differ";
@@ -418,6 +422,10 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("REASON_RATE", REASON_RATE),
         c("REASON_TOO_LARGE", REASON_TOO_LARGE),
         c("REASON_BUSY", REASON_BUSY),
+        c("REASON_OFFLINE", REASON_OFFLINE),
+        c("REASON_TIMED_OUT", REASON_TIMED_OUT),
+        c("REASON_NO_ROOM", REASON_NO_ROOM),
+        c("REASON_NOT_FOUND", REASON_NOT_FOUND),
         c("GRIDS_DIFFER", GRIDS_DIFFER),
         c("GRIDS_NONE", GRIDS_NONE),
         c("GRIDS_TIMES", GRIDS_TIMES),

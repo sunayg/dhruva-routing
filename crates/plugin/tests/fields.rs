@@ -170,16 +170,16 @@ fn a_grid_set_with_the_wrong_number_of_values_is_an_error_not_a_panic() {
 // ---------------------------------------------------------------- which forecast
 
 #[test]
-fn the_first_listed_wind_that_covers_the_start_is_used() {
-    // the host lists what is on the chart first: here the older run
+fn with_nothing_on_the_chart_the_newest_run_is_used_whatever_the_order() {
     let f = [
-        wind10("shown", "gfs-00", T0 - 6 * H, brittany()),
-        wind10("newer", "gfs-12", T0 + 6 * H, brittany()),
+        wind10("a", "gfs-06", T0, brittany()),
+        wind10("b", "gfs-12", T0 + 6 * H, brittany()),
+        wind10("c", "gfs-00", T0 - 6 * H, brittany()),
     ];
     let c = wind_choices(&f, ll(50.0, -5.0));
     let ids: Vec<_> = c.iter().map(|c| c.field_id.as_str()).collect();
-    assert_eq!(ids, ["shown", "newer"], "the host's order, all listed");
-    assert_eq!(pick_wind(&c, None).unwrap().field_id, "shown");
+    assert_eq!(ids, ["b", "a", "c"], "newest first, all listed");
+    assert_eq!(pick_wind(&c, None).unwrap().field_id, "b");
 }
 
 fn on_chart(mut f: FieldInfo) -> FieldInfo {
@@ -225,15 +225,38 @@ fn a_wind_on_the_chart_is_marked_and_nothing_is_while_weather_is_hidden() {
 
 #[test]
 fn gusts_on_the_chart_still_picks_that_models_wind() {
-    // the host lists the shown model's fields before a newer run of another
     let f = [
-        on_chart(gusts("g", "gfs", T0)),
-        wind10("w", "gfs", T0, brittany()),
         wind10("newer", "icon", T0 + 6 * H, brittany()),
+        wind10("w", "gfs", T0, brittany()),
+        on_chart(gusts("g", "gfs", T0)),
     ];
     assert_eq!(
         marked(&f),
         [("w".to_string(), true), ("newer".to_string(), false)]
+    );
+}
+
+#[test]
+fn the_shown_wind_is_used_whatever_the_order() {
+    let f = [
+        wind10("newer", "icon", T0 + 6 * H, brittany()),
+        on_chart(wind10("shown", "gfs", T0, brittany())),
+    ];
+    assert_eq!(
+        marked(&f),
+        [("shown".to_string(), true), ("newer".to_string(), false)]
+    );
+}
+
+#[test]
+fn a_shown_older_run_beats_a_newer_hidden_one_of_the_same_model() {
+    let f = [
+        wind10("new", "gfs", T0 + 6 * H, brittany()),
+        on_chart(wind10("old", "gfs", T0, brittany())),
+    ];
+    assert_eq!(
+        marked(&f),
+        [("old".to_string(), true), ("new".to_string(), false)]
     );
 }
 
@@ -331,7 +354,7 @@ fn a_choice_that_is_gone_is_a_problem_and_not_a_silent_fallback() {
 fn no_wind_over_the_start_says_what_the_design_says() {
     let c = wind_choices(&[], ll(50.0, -5.0));
     let e = pick_wind(&c, None).unwrap_err();
-    assert_eq!(e.to_string(), "No wind forecast here");
+    assert_eq!(e.to_string(), "No wind forecast here: download or open one");
 }
 
 // ---------------------------------------------------------------- area
@@ -1028,4 +1051,31 @@ fn a_grid_set_is_turned_into_the_engine_grid_by_value_with_the_same_numbers() {
     let a = wgrid_from_grid_set(&set, Quantity::Wind).unwrap();
     let b = grid_from_set(set, Quantity::Wind).unwrap();
     assert_eq!(a, b);
+}
+
+#[test]
+fn the_new_host_errors_are_said_in_plain_words() {
+    for (e, want) in [
+        (HostError::Offline, "no internet"),
+        (HostError::TimedOut, "took too long"),
+        (HostError::NoRoom, "no room"),
+        (HostError::NotFound, "no such file"),
+    ] {
+        let f = wind10("w", "gfs", T0, brittany());
+        let mut src = FakeSource::new(vec![f], Vec::new());
+        src.fail = Some(e);
+        let got = FieldWeather::load(
+            &src,
+            ll(50.0, -5.0),
+            ll(50.0, -4.0),
+            T0,
+            Want {
+                currents: false,
+                waves: false,
+            },
+            None,
+        );
+        let text = got.err().expect("a problem").to_string();
+        assert!(text.contains(want), "{text}");
+    }
 }

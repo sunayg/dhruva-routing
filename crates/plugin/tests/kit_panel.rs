@@ -668,7 +668,7 @@ fn a_new_forecast_shows_at_once_when_the_list_of_fields_changes() {
     let mut kit = builder(&d.0).start().unwrap();
     let wx = |kit: &Kit| find(&panel(kit), "wx").map(|n| n.kind.clone());
     assert!(
-        matches!(wx(&kit), Some(UiKind::Status { text, .. }) if text == "No forecast here"),
+        matches!(wx(&kit), Some(UiKind::Status { text, .. }) if text == "No wind forecast here: download or open one"),
         "{:?}",
         wx(&kit)
     );

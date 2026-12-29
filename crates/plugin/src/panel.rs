@@ -118,7 +118,7 @@ pub struct Plan {
     pub rows: Vec<Row>,
     pub leave_ms: Option<i64>,
     /// The forecast the person chose, by field id (not by place in the
-    /// list, which changes when the chart does). None: the first listed.
+    /// list, which changes when the chart does). None: the first of them.
     pub wind: Option<String>,
 }
 
@@ -973,7 +973,9 @@ fn wind_nodes(plan: &Plan, env: &Env) -> Vec<Node> {
     let names = forecast_names(&env.forecasts);
     let f = match wind_of(plan, env) {
         Wind::Pick(f) => f,
-        Wind::NoneHere => return vec![status("wx", Level::Warning, text::WHY_NO_WIND)],
+        // with no start there is nothing to cover yet: the button says why
+        Wind::NoneHere if start_of(plan, env).is_none() => return Vec::new(),
+        Wind::NoneHere => return vec![status("wx", Level::Warning, text::WARN_NO_WIND)],
         Wind::Gone => {
             // say so, and offer the choice with nothing chosen
             let mut options = vec![text::PICK_WIND.to_string()];

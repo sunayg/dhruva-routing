@@ -201,7 +201,7 @@ pub struct RunSpec {
     pub currents: bool,
     #[serde(default)]
     pub waves: bool,
-    /// The id of the wind field the person chose; none: the first listed.
+    /// The id of the wind field the person chose; none: the first of the choices.
     #[serde(default)]
     pub wind_field: Option<String>,
     #[serde(default)]

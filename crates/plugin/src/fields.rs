@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Weather from the field store (design §4.1).
 //!
-//! The weather plugin publishes fields; routing lists them, picks one wind
-//! forecast (the first listed that covers the start, so the one on the chart,
-//! with every other candidate shown: no silent winner), and copies what it needs **once per
+//! Other plugins publish fields; routing lists them, picks one wind forecast
+//! (the one on the chart if it covers the start, else the newest, with every
+//! other candidate shown: no silent winner), and copies what it needs **once per
 //! run** with `fields.read-grid`. The engine then samples its own copy, with
 //! the classic interpolation (`isochrone::weather::GridWeather`), so the
 //! same numbers give the same route as from a file.
 //!
-//! The weather plugin need not be running: the store answers from what was
+//! The publisher need not be running: the store answers from what was
 //! published.
 
 use crate::text;
@@ -109,6 +109,10 @@ fn read_problem(e: &HostError) -> WeatherProblem {
         HostError::Busy => text::REASON_BUSY.to_string(),
         HostError::Unavailable(t) => text::unavailable(t),
         HostError::Failed(t) => text::failed(t),
+        HostError::Offline => text::REASON_OFFLINE.to_string(),
+        HostError::TimedOut => text::REASON_TIMED_OUT.to_string(),
+        HostError::NoRoom => text::REASON_NO_ROOM.to_string(),
+        HostError::NotFound => text::REASON_NOT_FOUND.to_string(),
     })
 }
 
@@ -301,18 +305,19 @@ fn choice_of(f: &FieldInfo) -> Option<Choice> {
     })
 }
 
-/// Every wind forecast (10 m) that covers `start`, in the host's order: what
-/// is on the chart first, then the newest run. Only the
-/// western part (`part` 0) of a field that crosses 180° is read, for now.
+/// Every wind forecast (10 m) that covers `start`, the one to use first:
+/// wind that is shown on the chart, else wind of a model that has another
+/// field shown (its gusts, its waves), else any; in each the newest run, then
+/// the one that reaches furthest, then by id. The host's order of the list is
+/// not promised, so only `shown` says what is on the chart. Only the western
+/// part (`part` 0) of a field that crosses 180° is read, for now.
 pub fn wind_choices(fields: &[FieldInfo], start: LatLon) -> Vec<Choice> {
-    // a model is on the chart when any of its fields is shown: with gusts or
-    // waves drawn, that model's wind is still the chart's
     let drawn = |publisher: &str, source: &str| {
         fields
             .iter()
             .any(|f| f.shown && f.publisher == publisher && f.meta.source == source)
     };
-    let mut v: Vec<Choice> = fields
+    let mut v: Vec<(u8, Choice)> = fields
         .iter()
         .filter(|f| {
             f.meta.quantity == FieldQuantity::WindMps
@@ -320,20 +325,35 @@ pub fn wind_choices(fields: &[FieldInfo], start: LatLon) -> Vec<Choice> {
                 && matches!(f.meta.level, FieldLevel::HeightM(h) if h == WIND_HEIGHT_M)
                 && covers(&f.area, start)
         })
-        .filter_map(choice_of)
+        .filter_map(|f| {
+            let c = choice_of(f)?;
+            let rank = match (f.shown, drawn(&c.publisher, &c.source)) {
+                (true, _) => 0,
+                (false, true) => 1,
+                (false, false) => 2,
+            };
+            Some((rank, c))
+        })
         .collect();
-    // of one model's runs over the start, the chart draws the newest
-    let all = v.clone();
-    for c in &mut v {
+    v.sort_by(|(ra, a), (rb, b)| {
+        ra.cmp(rb)
+            .then(b.run_time_ms.cmp(&a.run_time_ms))
+            .then(b.last_valid_ms.cmp(&a.last_valid_ms))
+            .then(a.field_id.cmp(&b.field_id))
+    });
+    let mut out: Vec<Choice> = Vec::with_capacity(v.len());
+    for (_, mut c) in v {
+        // one run of a model is what the chart shows: the first of its runs
         c.on_chart = drawn(&c.publisher, &c.source)
-            && !all.iter().any(|o| {
-                o.publisher == c.publisher && o.source == c.source && o.run_time_ms > c.run_time_ms
-            });
+            && !out
+                .iter()
+                .any(|o| o.publisher == c.publisher && o.source == c.source);
+        out.push(c);
     }
-    v
+    out
 }
 
-/// The person's choice if there is one, else the first listed. A choice that
+/// The person's choice if there is one, else the first of the choices. A choice that
 /// is no longer there is a problem, never a quiet switch to another.
 pub fn pick_wind<'a>(
     choices: &'a [Choice],
