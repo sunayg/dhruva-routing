@@ -228,6 +228,28 @@ impl<'a> ChartHazards<'a> {
                 .any(|w| set.contains(&leg_key(w[0], w[1])))
     }
 
+    /// Asks about a finished route's own legs again, so that what is said
+    /// about them does not depend on how much the search asked (the memory
+    /// of the flags is bounded). One answer a leg: true if its depth is not
+    /// known or only the world map is under it. An unanswered question
+    /// counts as that, and is kept as a failure.
+    pub fn look_again(&self, legs: &[Segment], options: &CheckOptions) -> Vec<(bool, bool)> {
+        self.base_map.borrow_mut().clear();
+        self.base_map_full.set(false);
+        let answers = Hazards::check_segments(self, legs, options);
+        if answers.len() != legs.len() {
+            return vec![(true, true); legs.len()];
+        }
+        legs.iter()
+            .zip(answers)
+            .map(|(l, a)| {
+                let ends = [l.from, l.to].map(|p| (p.lat_deg, p.lon_deg));
+                let base = self.base_map_only_on(&ends);
+                (base || a.class != SegmentClass::Clear, base)
+            })
+            .collect()
+    }
+
     fn note_base_map(&self, from: LatLon, to: LatLon) {
         let mut set = self.base_map.borrow_mut();
         if set.len() >= BASE_MAP_CAP {

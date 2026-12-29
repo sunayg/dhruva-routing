@@ -7,11 +7,17 @@ use routing_plugin::text::{catalogue, word_count};
 /// The longest text, in words (the progress line is the longest).
 const MAX_WORDS: usize = 10;
 
+/// The check line is whole sentences (design §5): it is read before a route
+/// is trusted.
+fn checked_way(name: &str) -> bool {
+    name.to_ascii_lowercase().starts_with("way_")
+}
+
 #[test]
 fn every_text_is_short() {
     let all = catalogue();
     assert!(all.len() > 100);
-    for (name, t) in &all {
+    for (name, t) in all.iter().filter(|(name, _)| !checked_way(name)) {
         let n = word_count(t);
         assert!((1..=MAX_WORDS).contains(&n), "{name}: {n} words: {t}");
         assert!(!t.ends_with('.'), "{name}: no full stop: {t}");
@@ -21,7 +27,7 @@ fn every_text_is_short() {
 #[test]
 fn no_text_is_a_sentence_with_a_comma_and_a_clause() {
     for (name, t) in catalogue() {
-        assert!(!t.contains(". "), "{name}: {t}");
+        assert!(checked_way(name) || !t.contains(". "), "{name}: {t}");
     }
 }
 

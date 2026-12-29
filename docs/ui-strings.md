@@ -156,7 +156,9 @@
 | 5 | last_run | Last run, 3 h ago |
 | 8 | draft_note | Leave Wed 06:00 UTC · arrive Wed 13:28 UTC |
 | 7 | draft_note_short | Leave Wed 06:00 UTC · 42 nm short |
-| 4 | depth_unknown_legs | 31 legs depth unknown |
+| 16 | WAY_CLEAR | Clear of land and shallow water. On the charts on this device. Not for primary navigation. |
+| 20 | WAY_NOT_CHECKED | Not checked for land or depth. No detailed chart covers this route. Check every leg yourself. Not for primary navigation. |
+| 21 | way_depth_unknown | Depth not known for 5 nm. The dashed part. No detailed chart there, so check it yourself. Not for primary navigation. |
 | 2 | age_min | 5 min |
 | 2 | age_h | 3 h |
 | 2 | age_d | 2 d |

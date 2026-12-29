@@ -7,6 +7,7 @@ mod common;
 use common::*;
 use routing_plugin::drafts::{MAX_NOTE_CHARS, route_draft};
 use routing_plugin::job::run_compute;
+use routing_plugin::way::Way;
 
 fn stop_summary() -> routing_plugin::job::Summary {
     let h = FakeHost::uniform_w();
@@ -106,33 +107,6 @@ fn a_route_cut_by_the_forecast_says_it_stops_short_and_not_that_it_arrives() {
 }
 
 #[test]
-fn a_route_with_unchecked_legs_says_depth_unknown_in_the_note() {
-    let mut s = stop_summary();
-    s.unchecked_legs = 31;
-    let d = route_draft(&s).unwrap();
-    assert!(d.note.ends_with("31 legs depth unknown"), "{}", d.note);
-    assert!(d.note.contains(" · arrive "), "{}", d.note);
-    s.unchecked_legs = 1;
-    assert!(
-        route_draft(&s)
-            .unwrap()
-            .note
-            .ends_with("1 leg depth unknown")
-    );
-    s.unchecked_legs = 0;
-    let note = route_draft(&s).unwrap().note;
-    assert!(!note.contains("depth"), "{note}");
-    // a short route with unchecked legs says both
-    let mut short = short_summary();
-    short.unchecked_legs = 4;
-    let note = route_draft(&short).unwrap().note;
-    assert!(
-        note.contains("nm short") && note.ends_with("4 legs depth unknown"),
-        "{note}"
-    );
-}
-
-#[test]
 fn the_ends_name_is_in_the_drafts_name_instead_of_end() {
     let h = FakeHost::uniform_w();
     let s = run_compute(&h, &uniform_w_spec(r#","end_name":"Cowes""#))
@@ -145,4 +119,21 @@ fn the_ends_name_is_in_the_drafts_name_instead_of_end() {
     let s = run_compute(&h, &uniform_w_spec("")).unwrap().summary;
     let d = route_draft(&s).unwrap();
     assert!(d.name.starts_with("Weather route to End "), "{}", d.name);
+}
+
+#[test]
+fn the_draft_note_says_the_same_about_the_way() {
+    let mut s = stop_summary();
+    for way in [Way::Clear, Way::DepthUnknown { nm: 4.2 }, Way::NotChecked] {
+        s.way = way;
+        let d = route_draft(&s).expect("a draft");
+        let line = routing_plugin::text::way_line(&way);
+        assert!(d.note.ends_with(&line), "{}", d.note);
+        assert!(
+            d.note.ends_with("Not for primary navigation."),
+            "{}",
+            d.note
+        );
+        assert!(d.note.chars().count() <= MAX_NOTE_CHARS);
+    }
 }

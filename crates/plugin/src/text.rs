@@ -6,6 +6,8 @@
 //! of each, so a test can count the words and a file of them can be made.
 //! Times are UTC and say so (gap G18).
 
+use crate::way::Way;
+
 // ---- the plan
 pub const FROM: &str = "From";
 pub const FROM_BOAT: &str = "From · boat";
@@ -262,12 +264,24 @@ pub fn draft_note_short(leave: &str, short_nm: Option<i64>) -> String {
         None => format!("Leave {leave} · stops short"),
     }
 }
-/// "31 legs depth unknown" (design §6.2).
-pub fn depth_unknown_legs(n: u32) -> String {
-    if n == 1 {
-        "1 leg depth unknown".to_string()
-    } else {
-        format!("{n} legs depth unknown")
+/// Was the way checked (design §5). Sentences, not phrases: these are
+/// read before trusting a route.
+pub const WAY_CLEAR: &str = "Clear of land and shallow water. On the charts on this device. \
+     Not for primary navigation.";
+pub const WAY_NOT_CHECKED: &str = "Not checked for land or depth. No detailed chart covers this \
+     route. Check every leg yourself. Not for primary navigation.";
+pub fn way_line(way: &Way) -> String {
+    match way {
+        Way::Clear => WAY_CLEAR.to_string(),
+        Way::NotChecked => WAY_NOT_CHECKED.to_string(),
+        Way::DepthUnknown { nm } => {
+            // rounded up, and never 0; a hair over a whole mile is that mile
+            let nm = (nm - 1e-6).ceil().max(1.0);
+            format!(
+                "Depth not known for {nm:.0} nm. The dashed part. No detailed chart there, so \
+                 check it yourself. Not for primary navigation."
+            )
+        }
     }
 }
 pub fn last_run(age: &str) -> String {
@@ -496,7 +510,12 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
             "draft_note_short",
             draft_note_short("Wed 06:00 UTC", Some(42)),
         ),
-        ("depth_unknown_legs", depth_unknown_legs(31)),
+        c("WAY_CLEAR", WAY_CLEAR),
+        c("WAY_NOT_CHECKED", WAY_NOT_CHECKED),
+        (
+            "way_depth_unknown",
+            way_line(&Way::DepthUnknown { nm: 4.2 }),
+        ),
         ("age_min", age_min(5)),
         ("age_h", age_h(3)),
         ("age_d", age_d(2)),

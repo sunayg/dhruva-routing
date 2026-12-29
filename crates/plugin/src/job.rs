@@ -20,6 +20,7 @@ use crate::fields::{Choice, FieldSource, FieldWeather, Limits, Want, WeatherProb
 use crate::progress::{CHECKING_CHARTS, LOADING_WEATHER, Reporter, clock_text};
 use crate::text;
 use crate::typical;
+use crate::way::{Way, way_of};
 use dhruva_plugin_sdk::dhruva::plugin::chart_query::{
     CheckOptions, MaskArea, SafetyGrid, Segment, SegmentResult,
 };
@@ -531,6 +532,9 @@ pub struct Summary {
     pub points_merged: u64,
     /// Legs kept although their depth could not be checked.
     pub unchecked_legs: u32,
+    /// What the last look at the charts can say about the route.
+    #[serde(default)]
+    pub way: Way,
     /// The chart's safety depth the run used, metres.
     pub safety_depth_m: f64,
     /// Fingerprint of everything the run made (for tests and bug reports).
@@ -801,6 +805,7 @@ fn no_route(
         candidates: 0,
         points_merged: 0,
         unchecked_legs: 0,
+        way: Way::NotChecked,
         safety_depth_m,
         digest: Digest::new().hex(),
         wind: wind.into(),
@@ -1128,6 +1133,30 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
         status = "route-unsafe";
         message = text::land_or_shallows_near(&pos_text(at));
     }
+    // what can be said about each leg is asked again of the route itself
+    let legs: Vec<isochrone::hazards::Segment> = route
+        .windows(2)
+        .map(|w| {
+            let at = |p: &RoutePt| LatLon {
+                lat_deg: p.lat_deg,
+                lon_deg: p.lon_deg,
+            };
+            isochrone::hazards::Segment {
+                from: at(&w[0]),
+                to: at(&w[1]),
+            }
+        })
+        .collect();
+    let options = isochrone::hazards::CheckOptions {
+        min_depth_m: settings.config.hazard.min_depth_m,
+        clearance_m: settings.config.hazard.clearance_m,
+    };
+    let mut on_base_map = 0;
+    for (i, (unknown, base)) in hazards.look_again(&legs, &options).into_iter().enumerate() {
+        // a leg with no known depth is dashed
+        route[i + 1].depth_unchecked |= unknown;
+        on_base_map += usize::from(base);
+    }
     // Fail safe: if the charts could not be asked, whatever route there is
     // was not checked, and it is not shown as a route.
     if let Some(why) = hazards.failure() {
@@ -1144,15 +1173,13 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
     ) {
         route.clear();
     }
-    if !route.is_empty() {
-        let pts: Vec<(f64, f64)> = route.iter().map(|p| (p.lat_deg, p.lon_deg)).collect();
-        if hazards.base_map_only_on(&pts) {
-            push_unique(
-                &mut warnings,
-                out_warning("base-map-only", text::WORLD_MAP_COAST.to_string()),
-            );
-        }
+    if on_base_map > 0 && !route.is_empty() {
+        push_unique(
+            &mut warnings,
+            out_warning("base-map-only", text::WORLD_MAP_COAST.to_string()),
+        );
     }
+    let way = way_of(&route, on_base_map > 0 && on_base_map + 1 == route.len());
 
     let mut d = Digest::new();
     digest::trip_outcome(&mut d, &out);
@@ -1215,6 +1242,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
         candidates: work.1,
         points_merged: work.2,
         unchecked_legs: unchecked,
+        way,
         safety_depth_m: hazards.safety_depth_m().unwrap_or(0.0),
         digest: d.hex(),
         wind: (&weather.wind).into(),
