@@ -545,9 +545,12 @@ fn from_at(kit: &Kit) -> Option<(f64, f64)> {
     }
 }
 
-fn leave_ms(kit: &mut Kit) -> i64 {
+/// What "Pick a time" starts at: tomorrow 06:00 by the plugin's clock (the
+/// boat is at 5° W, zone 0).
+fn tomorrow_six(kit: &mut Kit) -> i64 {
     pick(kit, "settings", "leave");
-    let ms = match &find(&panel(kit), "date").unwrap().kind {
+    kit.ui("routing", "mode", UiAction::SetChoice(1)).unwrap();
+    let ms = match &find(&panel(kit), "time").unwrap().kind {
         UiKind::DateTime { utc_ms, .. } => *utc_ms,
         other => panic!("{other:?}"),
     };
@@ -555,13 +558,19 @@ fn leave_ms(kit: &mut Kit) -> i64 {
     ms
 }
 
+const DAY_MS: i64 = 86_400_000;
+
+fn six_after(now_ms: i64) -> i64 {
+    (now_ms.div_euclid(DAY_MS) + 1) * DAY_MS + 6 * 3_600_000
+}
+
 #[test]
 fn a_fresh_real_fix_is_the_start_and_leave_defaults_to_the_wall_clock() {
     let d = dir("kp-fresh");
     let mut kit = builder(&d.0).fix_data(real_fix(10_000)).start().unwrap();
     assert_eq!(from_at(&kit), Some((50.0, -5.0)));
-    let leave = leave_ms(&mut kit);
-    assert!((leave - wall_ms()).abs() < 60_000, "{leave}");
+    assert_eq!(line(&kit, "leave").as_deref(), Some("Now"));
+    assert_eq!(tomorrow_six(&mut kit), six_after(wall_ms()));
     assert!(!texts(&kit).contains(&"No GPS fix".to_string()));
 }
 
@@ -576,8 +585,8 @@ fn a_lost_gps_is_not_the_start_and_the_panel_says_so() {
         texts(&kit)
     );
     // and the leave time is now, not the old fix's time
-    let leave = leave_ms(&mut kit);
-    assert!((leave - wall_ms()).abs() < 60_000, "{leave}");
+    assert_eq!(line(&kit, "leave").as_deref(), Some("Now"));
+    assert_eq!(tomorrow_six(&mut kit), six_after(wall_ms()));
 }
 
 #[test]
@@ -588,7 +597,7 @@ fn a_simulated_fix_brings_its_own_clock() {
     f.utc_ms = T0 + 5 * 3_600_000;
     let mut kit = builder(&d.0).fix_data(f).start().unwrap();
     assert_eq!(from_at(&kit), Some((50.0, -5.0)));
-    assert_eq!(leave_ms(&mut kit), T0 + 5 * 3_600_000);
+    assert_eq!(tomorrow_six(&mut kit), six_after(T0 + 5 * 3_600_000));
     assert!(!texts(&kit).contains(&"No GPS fix".to_string()));
 }
 
@@ -720,6 +729,19 @@ fn setting_the_start_lists_the_forecasts_for_it_at_once() {
     .unwrap();
     let wind = line(&kit, "wind").unwrap();
     assert!(wind.starts_with("GFS test "), "{wind}");
+}
+
+#[test]
+fn when_to_leave_is_a_page_the_app_takes() {
+    let d = dir("kp-leave");
+    let mut kit = ready(&d);
+    pick(&mut kit, "settings", "leave");
+    kit.ui("routing", "mode", UiAction::SetChoice(1)).unwrap();
+    for id in ["days", "time", "date", "caption", "done"] {
+        assert!(find(&panel(&kit), id).is_some(), "{id}: {:?}", ids(&kit));
+    }
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+    assert_eq!(kit.warnings(), Vec::<String>::new());
 }
 
 // ------------------------------------------------------- a tapped place

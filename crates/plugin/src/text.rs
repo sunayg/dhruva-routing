@@ -31,6 +31,21 @@ pub const FIND_ROUTE: &str = "Find route";
 pub const FIND_AND_COMPARE: &str = "Find and compare";
 pub const WHEN_TO_LEAVE: &str = "When to leave";
 pub const NOW: &str = "Now";
+pub const PICK_A_TIME: &str = "Pick a time";
+pub const DAY: &str = "Day";
+pub const ANY_DATE: &str = "Any date";
+pub const DONE: &str = "Done";
+pub const WIND_UNTIL: &str = "Wind forecast until";
+pub const LEAVE_BEFORE_WIND_ENDS: &str = "Leave before the wind ends, or pick other wind";
+/// "In 3 h 20 min"; past two days the minutes say nothing.
+pub fn in_time(min: i64) -> String {
+    match (min / 60, min % 60) {
+        (0, 0) => NOW.to_string(),
+        (0, m) => format!("In {m} min"),
+        (h, m) if m == 0 || h >= 48 => format!("In {h} h"),
+        (h, m) => format!("In {h} h {m} min"),
+    }
+}
 pub const AFTER_WIND: &str = "After the wind forecast ends";
 pub const LIMITS: &str = "Limits";
 pub const CHART_DEPTH: &str = "Your chart's safety depth";
@@ -401,6 +416,13 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("FIND_AND_COMPARE", FIND_AND_COMPARE),
         c("WHEN_TO_LEAVE", WHEN_TO_LEAVE),
         c("NOW", NOW),
+        c("PICK_A_TIME", PICK_A_TIME),
+        c("DAY", DAY),
+        c("ANY_DATE", ANY_DATE),
+        c("DONE", DONE),
+        c("WIND_UNTIL", WIND_UNTIL),
+        c("LEAVE_BEFORE_WIND_ENDS", LEAVE_BEFORE_WIND_ENDS),
+        ("in_time", in_time(200)),
         c("AFTER_WIND", AFTER_WIND),
         c("LIMITS", LIMITS),
         c("CHART_DEPTH", CHART_DEPTH),

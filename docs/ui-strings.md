@@ -24,6 +24,13 @@
 | 3 | FIND_AND_COMPARE | Find and compare |
 | 3 | WHEN_TO_LEAVE | When to leave |
 | 1 | NOW | Now |
+| 3 | PICK_A_TIME | Pick a time |
+| 1 | DAY | Day |
+| 2 | ANY_DATE | Any date |
+| 1 | DONE | Done |
+| 3 | WIND_UNTIL | Wind forecast until |
+| 9 | LEAVE_BEFORE_WIND_ENDS | Leave before the wind ends, or pick other wind |
+| 5 | in_time | In 3 h 20 min |
 | 5 | AFTER_WIND | After the wind forecast ends |
 | 1 | LIMITS | Limits |
 | 4 | CHART_DEPTH | Your chart's safety depth |
