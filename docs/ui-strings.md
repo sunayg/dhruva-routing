@@ -83,6 +83,7 @@
 | 14 | SAVED_FORECASTS | Forecasts saved on this device. They do not need to be on the chart. |
 | 2 | NO_WIND_USED | No wind |
 | 2 | NEEDS_WIND | Needs wind |
+| 2 | OTHER_LIMITS | Other limits |
 | 3 | UNKNOWN_BOAT | Pick your boat |
 | 5 | NO_WIND_THEN | No wind at that time |
 | 2 | BUSY | Already routing |
@@ -165,6 +166,7 @@
 | 5 | hours_old_when_found | 3 h old when found |
 | 1 | percent | 50% |
 | 18 | no_way_to | No way through to Roscoff. Every way in is closer than 0.1 nm to land, or too shallow. |
+| 5 | no_way | No way through to Roscoff |
 | 6 | not_found | 1 not found: no way through |
 | 1 | CANCELLED | Cancelled |
 | 4 | BACKGROUND_STOP | Stopped: app in background |

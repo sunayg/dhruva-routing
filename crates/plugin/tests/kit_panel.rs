@@ -1061,7 +1061,7 @@ fn routes_are_compared_picked_saved_and_removed_in_the_app() {
     press(&mut kit, "details");
     assert!(find(&panel(&kit), "figures").is_some());
     fine(&kit);
-    press(&mut kit, "remove");
+    press(&mut kit, "removeB");
     assert!(!letters().contains('B'), "{}", letters());
     fine(&kit);
 }
@@ -1108,4 +1108,30 @@ fn the_chart_button_opens_the_panel_and_goes_with_clear() {
     assert!(kit.chart_buttons().is_empty());
     assert!(kit.layer("route").is_none());
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+/// Design §7: a run cut short leaves the plan.
+#[test]
+fn a_cut_run_keeps_the_plan_for_run_again() {
+    use routing_plugin::keep::{Files, MemFiles, mark_running, save_plan};
+    use routing_plugin::panel::{Env, Model};
+    let d = dir("kp-cut");
+    drop(ready(&d));
+    // what the plugin had written when it was stopped
+    let mut env = Env::bare(T0);
+    env.boat_fix = Some(routing_plugin::job::Pos {
+        lat_deg: 50.0,
+        lon_deg: -5.0,
+    });
+    let mut m = Model::new();
+    let run: routing_plugin::job::RunSpec = serde_json::from_str(&uniform_w_spec("")).unwrap();
+    let mem = MemFiles::new();
+    mark_running(&mem);
+    save_plan(&mem, &m.plan_to_keep(&env, &run));
+    for name in mem.names() {
+        std::fs::write(d.0.join(&name), mem.read(&name).unwrap()).unwrap();
+    }
+    let mut kit = builder(&d.0).start().unwrap();
+    press(&mut kit, "again");
+    assert_eq!(kit.started_jobs().len(), 1, "{:?}", texts(&kit));
 }

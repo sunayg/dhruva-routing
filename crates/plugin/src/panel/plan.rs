@@ -76,6 +76,7 @@ impl Model {
         }
         c.push(self.settings_rows(env, no_wind));
         if new_trip(plan, env) {
+            self.warned.set(true);
             let n = env.routes.all().len();
             c.push(status("newtrip", Level::Info, &text::new_trip(n)));
         }

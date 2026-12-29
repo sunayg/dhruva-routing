@@ -305,16 +305,27 @@ fn choice_of(f: &FieldInfo) -> Option<Choice> {
     })
 }
 
-/// Every wind forecast (10 m) over `start`, whenever it is for.
+fn is_wind(f: &&FieldInfo) -> bool {
+    f.meta.quantity == FieldQuantity::WindMps
+        && f.meta.part == 0
+        && matches!(f.meta.level, FieldLevel::HeightM(h) if h == WIND_HEIGHT_M)
+}
+
+/// Every wind forecast (10 m), wherever and whenever it is for.
+pub fn all_winds(fields: &[FieldInfo]) -> Vec<Choice> {
+    fields
+        .iter()
+        .filter(is_wind)
+        .filter_map(choice_of)
+        .collect()
+}
+
+/// Every wind forecast over `start`, whenever it is for.
 pub fn winds_at(fields: &[FieldInfo], start: LatLon) -> Vec<Choice> {
     let mut v: Vec<Choice> = fields
         .iter()
-        .filter(|f| {
-            f.meta.quantity == FieldQuantity::WindMps
-                && f.meta.part == 0
-                && matches!(f.meta.level, FieldLevel::HeightM(h) if h == WIND_HEIGHT_M)
-                && covers(&f.area, start)
-        })
+        .filter(is_wind)
+        .filter(|f| covers(&f.area, start))
         .filter_map(choice_of)
         .collect();
     v.sort_by(|a, b| {

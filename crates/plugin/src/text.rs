@@ -204,6 +204,7 @@ pub fn routes_part_way(n: usize, picked: char) -> String {
     format!("{n} routes, {picked} part way")
 }
 pub const NOT_PRIMARY: &str = "Not for primary navigation";
+pub const OTHER_LIMITS: &str = "Other limits";
 pub const QUICKEST: &str = "Quickest";
 pub const ARRIVES_FIRST: &str = "Arrives first";
 pub const LEAST_WIND: &str = "Least wind";
@@ -272,6 +273,10 @@ pub fn no_way_to(to: &str, off_nm: f64) -> String {
         "No way through to {to}. Every way in is closer than {off_nm:.1} nm to land, or too \
          shallow."
     )
+}
+/// No way through, and not for land or depth.
+pub fn no_way(to: &str) -> String {
+    format!("No way through to {to}")
 }
 pub fn not_found(n: usize, why: &str) -> String {
     let mut c = why.chars();
@@ -593,6 +598,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("SAVED_FORECASTS", SAVED_FORECASTS),
         c("NO_WIND_USED", NO_WIND_USED),
         c("NEEDS_WIND", NEEDS_WIND),
+        c("OTHER_LIMITS", OTHER_LIMITS),
         c("UNKNOWN_BOAT", UNKNOWN_BOAT),
         c("NO_WIND_THEN", NO_WIND_THEN),
         c("BUSY", BUSY),
@@ -675,6 +681,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("hours_old_when_found", hours_old_when_found(3)),
         ("percent", percent(0.5)),
         ("no_way_to", no_way_to("Roscoff", 0.1)),
+        ("no_way", no_way("Roscoff")),
         ("not_found", not_found(1, NO_WAY)),
         c("CANCELLED", CANCELLED),
         c("BACKGROUND_STOP", BACKGROUND_STOP),

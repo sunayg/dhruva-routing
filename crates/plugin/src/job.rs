@@ -32,7 +32,9 @@ use isochrone::config::{BoatModel, Config, Step};
 use isochrone::geo::{LatLon, gc_distance_nm};
 use isochrone::hazards::Hazards;
 use isochrone::hazards::SegmentClass;
+use isochrone::propagate::Counts;
 use isochrone::result::{BlockReason, Finish, FuelField, RoutePoint, Warning};
+use isochrone::weather::Weather;
 use polar::{Boat, Polar, PowerProfile};
 use serde::{Deserialize, Serialize};
 use trip::{Leave, PointKind, Settings, Side, Trip, TripStatus, TripWarning, Waypoint};
@@ -510,11 +512,15 @@ pub fn longest_passage_ms(step: &Step, max_steps: u32, legs: usize) -> i64 {
     }
 }
 
+/// Less wind than this at the start is none, m/s.
+const CALM_MPS: f64 = 0.05;
+
 /// What a run came to: the panel's data, kept as JSON. The job itself
 /// answers with [`Summary::answer`].
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Summary {
-    /// `reached`, `forecast-ended`, `blocked`, `step-limit`, `gate-failed`,
+    /// `reached`, `forecast-ended`, `blocked` (by land or depth), `no-way`,
+    /// `needs-wind`, `step-limit`, `gate-failed`,
     /// `cancelled`, `too-big`, `charts-failed`, `before-forecast` or
     /// `route-unsafe` (the last check found land or shallow water).
     pub status: String,
@@ -740,6 +746,21 @@ fn draft_of(out: &trip::TripOutcome) -> DraftOut {
     }
 }
 
+/// Were the legs refused by the charts, and nothing about wind, waves or
+/// the boat's limits?
+fn blocked_by_charts(c: &Counts) -> bool {
+    let charts = [c.land, c.shallow, c.unknown_depth];
+    let other = [
+        c.max_swell,
+        c.wind_data_missing,
+        c.max_true_wind,
+        c.wind_vs_current,
+        c.max_apparent_wind,
+        c.power_limit,
+    ];
+    charts.iter().any(|n| *n > 0) && other.iter().all(|n| *n == 0)
+}
+
 fn status_of(
     status: &TripStatus,
     legs: &[trip::LegResult],
@@ -774,6 +795,14 @@ fn status_of(
         TripStatus::Cancelled { .. } => ("cancelled", text::CANCELLED.to_string()),
         TripStatus::TooBig { .. } => ("too-big", TOO_BIG_TEXT.to_string()),
         TripStatus::Blocked { finish, .. } => match finish {
+            // only then is land or depth to blame: by what was refused in
+            // the whole leg, as the last step may have had no point left
+            Finish::Blocked {
+                reason: BlockReason::NoPointCouldMove,
+                ..
+            } if !last.is_some_and(|l| blocked_by_charts(&l.counts)) => {
+                ("no-way", text::NO_WAY.to_string())
+            }
             Finish::StepLimit { max_steps } => ("step-limit", text::step_limit(*max_steps)),
             Finish::Blocked {
                 reason: BlockReason::DepartureBeforeForecast,
@@ -1109,6 +1138,16 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
         return Err(text::cannot_run(t));
     }
     let (mut status, mut message) = status_of(&out.status, &out.legs, weather.starts_ms);
+    // a sailing boat goes nowhere with no wind: that is what to say
+    let calm = |(u, v): (f64, f64)| libm::hypot(u, v) < CALM_MPS;
+    if matches!(status, "blocked" | "no-way")
+        && wind_looked_at
+        && !matches!(spec.boat, BoatSpec::Motor { .. })
+        && weather.wind(start, spec.departure_ms).is_some_and(calm)
+    {
+        status = "needs-wind";
+        message = text::NEEDS_WIND.to_string();
+    }
 
     // everything the engine and the trip said, as data
     let mut warnings: Vec<WarningOut> = Vec::new();

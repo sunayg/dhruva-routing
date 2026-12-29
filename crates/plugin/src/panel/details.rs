@@ -13,12 +13,18 @@ const ROW_EVERY_MS: i64 = 2 * HOUR_MS;
 /// Stops shown.
 const MAX_STOP_ROWS: usize = MAX_STOPS;
 
+/// A forecast of the publisher and model the route used. The dataset is
+/// no help: it carries the run's date.
+pub(super) fn same_model(f: &Found, w: &ForecastInfo) -> bool {
+    let used = &f.summary.wind;
+    w.publisher == used.publisher && w.model == used.model
+}
+
 /// A forecast newer than the one the route used.
 pub(super) fn newer_wind<'a>(f: &Found, env: &'a Env) -> Option<&'a ForecastInfo> {
     let had = f.wind_run_ms?;
-    let used = &f.summary.wind;
     env.all_winds()
-        .filter(|w| w.publisher == used.publisher && w.dataset == used.dataset)
+        .filter(|w| same_model(f, w))
         .filter(|w| w.run_time_ms > had)
         .max_by_key(|w| w.run_time_ms)
 }
@@ -72,7 +78,8 @@ fn figure(id: &str, title: &str, value: Cell) -> UiRow {
     }
 }
 
-fn figures(s: &Summary) -> Node {
+/// `leave`: say when it leaves too.
+fn figures(s: &Summary, leave: bool) -> Node {
     let end_ms = s
         .arrival_ms
         .map(round_5_min)
@@ -84,7 +91,7 @@ fn figures(s: &Summary) -> Node {
     } else {
         text::FORECAST_ENDS
     };
-    let list = vec![
+    let mut list = vec![
         figure("arrive", end, Cell::Time(end_ms)),
         figure("time", text::TIME, words(&text::duration(min))),
         figure(
@@ -93,6 +100,9 @@ fn figures(s: &Summary) -> Node {
             Cell::Number((s.distance_nm, Quantity::DistanceNm)),
         ),
     ];
+    if leave {
+        list.insert(0, figure("leave", text::LEAVE, Cell::Time(s.departure_ms)));
+    }
     rows("figures", "", list, None).hint("look", "big")
 }
 
@@ -233,7 +243,7 @@ impl Model {
             c.push(status("newer", Level::Warning, text::NEWER_WIND));
             c.push(caption("older", text::USED_OLDER));
         }
-        c.push(figures(s));
+        c.push(figures(s, of_many));
         // a way checked and clear is not a warning
         let level = if s.way == Way::Clear {
             Level::Info
@@ -241,6 +251,9 @@ impl Model {
             Level::Warning
         };
         c.push(status("way", level, &text::way_line(&s.way)));
+        for (i, line) in s.notes.iter().enumerate() {
+            c.push(status(&format!("note{i}"), Level::Warning, line));
+        }
         if let Some(nm) = short {
             let to = f.spec.end_name.as_deref().unwrap_or(text::THAT_PLACE);
             c.push(status("short", Level::Warning, &text::stops_short(nm, to)));
@@ -254,7 +267,10 @@ impl Model {
         if short.is_none() && arrives_dark(s) {
             c.push(status("dark", Level::Warning, text::ARRIVES_DARK));
         }
-        for (i, line) in warning_lines(s).iter().enumerate() {
+        let warnings = warning_lines(s);
+        // a note said above is not said twice
+        let more = warnings.iter().filter(|w| !s.notes.contains(w));
+        for (i, line) in more.enumerate() {
             c.push(status(&format!("warn{i}"), Level::Warning, line));
         }
         if !of_many {
@@ -274,7 +290,7 @@ impl Model {
             vec![rows("hourrows", "", hour_rows(f), None)],
         ));
         c.push(if of_many {
-            quiet("remove", text::REMOVE_THIS)
+            quiet(&format!("remove{}", f.letter), text::REMOVE_THIS)
         } else {
             quiet("clear", text::CLEAR)
         });
@@ -320,10 +336,6 @@ impl Model {
                 return self.again(env, vec![f]);
             }
             ("more", UiAction::PickRow(_)) => self.view = View::Compare,
-            ("remove", UiAction::Press) => {
-                self.view = View::Results;
-                return vec![Effect::Remove(letter)];
-            }
             ("clear", UiAction::Press) => {
                 self.view = View::Plan;
                 return vec![Effect::Clear];

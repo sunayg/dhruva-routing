@@ -197,7 +197,7 @@ fn a_cut_file_gives_no_routes_not_half() {
 #[test]
 fn a_newer_wind_marks_only_the_routes_that_used_the_older() {
     let s = summary();
-    let (publisher, dataset) = (s.wind.publisher.clone(), s.wind.dataset.clone());
+    let (publisher, model) = (s.wind.publisher.clone(), s.wind.model.clone());
     let mut r = Routes::default();
     r.add(found(&s, 0, 8, 12.0)).unwrap(); // A: run T0
     let mut newer = found(&s, 1, 8, 12.0);
@@ -206,7 +206,7 @@ fn a_newer_wind_marks_only_the_routes_that_used_the_older() {
     let mut hand = found(&s, 2, 8, 12.0);
     hand.wind_run_ms = None;
     r.add(hand).unwrap();
-    assert_eq!(r.used_older_wind(&publisher, &dataset, T0 + 6 * H), ['A']);
+    assert_eq!(r.used_older_wind(&publisher, &model, T0 + 6 * H), ['A']);
     assert!(
         r.used_older_wind(&publisher, "other", T0 + 6 * H)
             .is_empty()
@@ -253,4 +253,19 @@ fn a_new_result_is_kept_picked_and_named() {
     other.end.lat_deg += 1.0;
     r.keep(Found::of(other, s, &boats, T0));
     assert_eq!(letters(&r), ['A']);
+}
+
+/// Two routes found again as one run become one route.
+#[test]
+fn one_run_for_two_routes_leaves_one() {
+    let s = summary();
+    let mut r = Routes::default();
+    for i in 0..3 {
+        r.add(found(&s, i, 8, 12.0)).unwrap();
+    }
+    r.pick('B');
+    r.replace_group("AB", found(&s, 9, 8, 12.0));
+    assert_eq!(letters(&r), ['A', 'C']);
+    assert_eq!(r.all()[0].summary.departure_ms, T0 + 9 * H);
+    assert_eq!(r.picked().unwrap().letter, 'A');
 }

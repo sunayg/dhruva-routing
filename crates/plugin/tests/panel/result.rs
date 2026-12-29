@@ -3,7 +3,8 @@
 
 use super::*;
 use routing_plugin::job::{BatchSpec, WindSpec};
-use routing_plugin::panel::{Miss, round_5_min};
+use routing_plugin::keep::{load_plan, save_plan};
+use routing_plugin::panel::{Miss, WindPick, round_5_min};
 use routing_plugin::way::Way;
 
 const MIN: i64 = 60_000;
@@ -22,6 +23,7 @@ fn found(mut s: Summary, departure_ms: i64, hours: i64) -> Found {
     spec.departure_ms = departure_ms;
     spec.wind = WindSpec::Field("w1".into());
     s.wind = forecast("w1");
+    routing_plugin::limits::Limits::default().apply(&mut spec);
     Found::of(spec, s, &Boats::default(), T0)
 }
 
@@ -341,7 +343,7 @@ fn newer_wind_offers_find_again() {
     assert_eq!(button(&t, "save").label, "Save");
     match m.act(&env, "again", UiAction::Press).as_slice() {
         [Effect::Again(b, letters)] => {
-            assert_eq!(letters, &['A']);
+            assert_eq!(letters, &["A"]);
             assert_eq!(b.runs[0].wind, WindSpec::Field("w2".into()));
             // the old leaving time went by
             assert_eq!(b.runs[0].departure_ms, T0 + H);
@@ -433,12 +435,12 @@ fn a_row_picks_details_open_and_one_can_be_removed() {
     let t = m.tree(&env);
     assert_eq!(button(&t, "back").label, "‹ Route C");
     assert!(has(&t, "figures"));
-    assert_eq!(button(&t, "remove").label, "Remove this route");
+    assert_eq!(button(&t, "removeC").label, "Remove this route");
     m.act(&env, "back", UiAction::Press);
     let t = m.tree(&env);
-    assert_eq!(button(&t, "remove").label, "Remove C");
+    assert_eq!(button(&t, "removeC").label, "Remove C");
     assert_eq!(
-        m.act(&env, "remove", UiAction::Press),
+        m.act(&env, "removeC", UiAction::Press),
         [Effect::Remove('C')]
     );
     env.routes.remove('C');
@@ -661,4 +663,236 @@ fn a_run_cut_short_by_the_background_says_so_and_offers_run_again() {
     assert_eq!(status_text(&t, "problem"), "Stopped: app in background");
     assert_eq!(button(&t, "again").label, "Run again");
     assert!(has(&t, "clear"));
+}
+
+// ------------------------------------------------------------- review fixes
+
+/// The forecast the routes of `env_of` used, under another id.
+fn same_run_as_kept(id: &str) -> ForecastInfo {
+    forecast(id)
+}
+
+fn icon(id: &str) -> ForecastInfo {
+    let mut f = forecast(id);
+    f.model = "ICON".into();
+    f.dataset = "icon".into();
+    f
+}
+
+fn compare_page(env: &Env) -> Model {
+    let mut m = shown();
+    let id = if env.routes.all().len() == 1 {
+        "more"
+    } else {
+        "compare"
+    };
+    let press = if id == "more" {
+        UiAction::PickRow("compare".into())
+    } else {
+        UiAction::Press
+    };
+    m.act(env, id, press);
+    m
+}
+
+/// A real weather plugin's dataset carries the run's date.
+#[test]
+fn newer_wind_is_told_by_publisher_and_model_not_dataset() {
+    let mut env = env_one(|f| f.summary.wind.dataset = "gfs-2026122900".into());
+    let mut newer = forecast("w2");
+    newer.dataset = "gfs-2026122906".into();
+    newer.run_time_ms += 6 * H;
+    env.forecasts = vec![newer];
+    assert!(has(&page(&env), "newer"));
+    let m = compare_page(&env);
+    assert!(!has(&m.tree(&env), "other"), "not another forecast");
+}
+
+/// The store's ids start again with the app.
+#[test]
+fn comparing_uses_the_id_the_routes_wind_has_now() {
+    let mut env = env_one(|f| f.spec.wind = WindSpec::Field("fld-1".into()));
+    env.forecasts = vec![same_run_as_kept("kept-0"), icon("fld-1")];
+    let mut m = compare_page(&env);
+    let b = specs(&m.act(&env, "findmore", UiAction::Press));
+    assert!(!b.runs.is_empty());
+    for r in &b.runs {
+        assert_eq!(r.wind, WindSpec::Field("kept-0".into()));
+    }
+}
+
+#[test]
+fn a_gone_forecast_is_said_and_no_other_model_is_run() {
+    let mut env = env_one(|f| f.spec.wind = WindSpec::Field("w1".into()));
+    env.forecasts = vec![icon("w1")];
+    let mut m = compare_page(&env);
+    let t = m.tree(&env);
+    assert_eq!(status_text(&t, "gone"), "Forecast gone");
+    assert_eq!(off_of(&t, "findmore").as_deref(), Some("Forecast gone"));
+    assert!(m.act(&env, "findmore", UiAction::Press).is_empty());
+}
+
+#[test]
+fn new_runs_use_the_limits_of_now() {
+    let mut env = env_one(|_| {});
+    env.forecasts.push(icon("i1"));
+    env.limits.min_depth_m = Some(5.0);
+    env.limits.off_land_nm = 1.0;
+    let mut m = compare_page(&env);
+    m.tree(&env);
+    let mut runs = specs(&m.act(&env, "findmore", UiAction::Press)).runs;
+    runs.extend(specs(&m.act(&env, "other", UiAction::PickRow("other".into()))).runs);
+    let mut newer = forecast("w2");
+    newer.run_time_ms += 6 * H;
+    env.forecasts = vec![newer];
+    let mut m = shown();
+    match m.act(&env, "again", UiAction::Press).as_slice() {
+        [Effect::Again(b, _)] => runs.extend(b.runs.clone()),
+        other => panic!("{other:?}"),
+    }
+    for r in runs {
+        assert_eq!(r.min_depth_m, Some(5.0));
+        assert_eq!(r.clearance_m, Some(1852.0));
+    }
+}
+
+#[test]
+fn a_route_with_other_limits_says_so_in_the_list() {
+    let mut env = env_of(2);
+    assert!(!detail(&page(&env), "routes", "A").contains("Other limits"));
+    let mut b = env.routes.all()[1].clone();
+    b.spec.min_depth_m = Some(5.0);
+    env.routes.replace('B', b);
+    let t = page(&env);
+    assert!(detail(&t, "routes", "B").contains("Other limits"));
+    assert!(!detail(&t, "routes", "A").contains("Other limits"));
+}
+
+#[test]
+fn details_of_a_listed_route_say_when_it_leaves() {
+    let env = env_of(2);
+    let mut m = shown();
+    m.act(&env, "details", UiAction::Press);
+    let t = m.tree(&env);
+    let titles: Vec<_> = list(&t, "figures")
+        .rows
+        .iter()
+        .map(|r| r.title.as_str())
+        .collect();
+    assert_eq!(titles, ["Leave", "Arrive", "Time", "Distance"]);
+    assert!(matches!(value(&t, "figures", "leave"), Some(Cell::Time(a)) if a == T0));
+}
+
+#[test]
+fn runs_that_have_become_the_same_are_made_once() {
+    let mut env = env_of(2);
+    env.now_ms = T0 + 10 * H;
+    let mut newer = forecast("w2");
+    newer.run_time_ms += 6 * H;
+    env.forecasts = vec![newer];
+    let mut m = shown();
+    match m.act(&env, "again", UiAction::Press).as_slice() {
+        [Effect::Again(b, letters)] => {
+            assert_eq!(b.runs.len(), 1);
+            assert_eq!(letters, &["AB"]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_new_trip_the_person_was_not_told_of_does_not_start() {
+    let mut env = env_of(3);
+    let mut m = Model::new();
+    let end = env.routes.all()[0].spec.end;
+    m.act(&env, "to", place(end, None));
+    assert!(!has(&m.tree(&env), "newtrip"));
+    // the boat moves before the press
+    env.boat_fix = Some(Pos {
+        lat_deg: 50.0,
+        lon_deg: -4.9,
+    });
+    assert!(m.act(&env, "find", UiAction::Press).is_empty());
+    assert!(has(&m.tree(&env), "newtrip"));
+    specs(&m.act(&env, "find", UiAction::Press));
+}
+
+#[test]
+fn a_blocked_run_not_by_land_or_depth_says_only_no_way() {
+    let env = ready_env();
+    let mut m = Model::new();
+    m.act(&env, "to", named(49.9, -3.4, Some("Roscoff")));
+    m.finish(false, &[miss("no-way", "No way through")], false);
+    let t = m.tree(&env);
+    assert_eq!(status_text(&t, "problem"), "No way through to Roscoff");
+    assert!(has(&t, "to") && has(&t, "limits"));
+}
+
+#[test]
+fn what_the_run_could_not_use_is_said() {
+    let env = env_one(|f| f.summary.notes = vec!["No wave data".into()]);
+    let t = page(&env);
+    let at = ids(&t).iter().position(|i| i == "way").unwrap();
+    assert_eq!(ids(&t)[at + 1], "note0");
+    assert_eq!(status_text(&t, "note0"), "No wave data");
+    // on the details of a listed route too
+    let mut env = env_of(2);
+    let mut a = env.routes.all()[0].clone();
+    a.summary.notes = vec!["No wave data".into()];
+    env.routes.replace('A', a);
+    let mut m = shown();
+    m.act(&env, "details", UiAction::Press);
+    assert_eq!(status_text(&m.tree(&env), "note0"), "No wave data");
+}
+
+#[test]
+fn a_second_tap_on_remove_removes_nothing_more() {
+    let mut env = env_of(3);
+    let mut m = shown();
+    m.act(&env, "details", UiAction::Press);
+    assert_eq!(
+        m.act(&env, "removeA", UiAction::Press),
+        [Effect::Remove('A')]
+    );
+    env.routes.remove('A');
+    assert!(m.act(&env, "removeA", UiAction::Press).is_empty());
+    assert_eq!(env.routes.all().len(), 2);
+}
+
+#[test]
+fn the_plan_of_a_cut_run_comes_back() {
+    let mut env = ready_env();
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    open(&mut m, &env, "wind");
+    m.act(&env, "winds", UiAction::PickRow("field:w1".into()));
+    m.act(&env, "back", UiAction::Press);
+    let spec = specs(&m.act(&env, "find", UiAction::Press)).runs[0].clone();
+    let files = MemFiles::new();
+    save_plan(&files, &m.plan_to_keep(&env, &spec));
+
+    // the app starts again: the same forecast has another id
+    let mut after = Model::new();
+    after.restore_plan(load_plan(&files).unwrap(), &[icon("w1"), forecast("w9")]);
+    assert_eq!(after.plan().to, m.plan().to);
+    assert_eq!(after.plan().wind, WindPick::Field("w9".into()));
+
+    // it is gone: said, never another
+    let mut after = Model::new();
+    after.restore_plan(load_plan(&files).unwrap(), &[icon("w1")]);
+    env.forecasts = vec![icon("w1")];
+    assert_eq!(after.why_off(&env).as_deref(), Some("Forecast gone"));
+}
+
+/// After a restart the plan is empty, and Compare can still start a run.
+#[test]
+fn a_run_from_an_empty_plan_keeps_the_runs_places() {
+    let env = env_of(1);
+    let mut m = shown();
+    let spec = env.routes.all()[0].spec.clone();
+    let files = MemFiles::new();
+    save_plan(&files, &m.plan_to_keep(&env, &spec));
+    let mut after = Model::new();
+    after.restore_plan(load_plan(&files).unwrap(), &[]);
+    assert_eq!(after.plan().to, Some(spec.end));
 }

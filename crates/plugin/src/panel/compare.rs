@@ -2,17 +2,33 @@
 //! Other leaving times or another forecast for the same trip, and finding
 //! old routes again.
 
-use super::details::newer_wind;
+use super::details::{newer_wind, same_model};
 use super::*;
 use crate::routes::{Found, more_times};
 
-/// A route's request with the newest run of the forecast it used.
-fn refreshed(f: &Found, env: &Env) -> RunSpec {
+/// The forecast a route used, as it is listed now: its field id starts
+/// again with the app, so it is found by what it is. None: it is gone.
+fn its_wind<'a>(f: &Found, env: &'a Env) -> Option<&'a ForecastInfo> {
+    env.all_winds()
+        .find(|w| same_model(f, w) && Some(w.run_time_ms) == f.wind_run_ms)
+}
+
+/// A route's request to run again: with the limits of now and, if it used a
+/// forecast, with `wind`.
+fn request(f: &Found, env: &Env, wind: Option<&ForecastInfo>) -> RunSpec {
     let mut spec = f.spec.clone();
-    if let (WindSpec::Field(_), Some(w)) = (&spec.wind, newer_wind(f, env)) {
+    if let (WindSpec::Field(_) | WindSpec::Best, Some(w)) = (&spec.wind, wind) {
         spec.wind = WindSpec::Field(w.field_id.clone());
     }
+    env.limits.apply(&mut spec);
     spec
+}
+
+/// The request to compare a route with: the same forecast, never another.
+fn to_compare(f: &Found, env: &Env) -> Option<RunSpec> {
+    let wind = its_wind(f, env);
+    let needs = matches!(f.spec.wind, WindSpec::Field(_) | WindSpec::Best);
+    (wind.is_some() || !needs).then(|| request(f, env, wind))
 }
 
 /// The leaving times still to be tried around route `f`.
@@ -26,7 +42,7 @@ fn times(f: &Found, env: &Env, gap_h: u32) -> Vec<i64> {
         .collect();
     let ends = match f.spec.wind {
         WindSpec::Hand { .. } | WindSpec::None => None,
-        _ => Some(newer_wind(f, env).map_or(f.summary.wind.last_valid_ms, |w| w.last_valid_ms)),
+        _ => Some(its_wind(f, env).map_or(f.summary.wind.last_valid_ms, |w| w.last_valid_ms)),
     };
     let room = MAX_ROUTES.saturating_sub(env.routes.all().len());
     more_times(&have, f.spec.departure_ms, gap_h, env.now_ms, ends, room)
@@ -37,28 +53,30 @@ fn other_wind<'a>(f: &Found, env: &'a Env) -> Option<&'a ForecastInfo> {
     if !matches!(f.spec.wind, WindSpec::Field(_) | WindSpec::Best) {
         return None;
     }
-    let used = &f.summary.wind;
-    env.forecasts
-        .iter()
-        .find(|w| w.publisher != used.publisher || w.dataset != used.dataset)
+    env.forecasts.iter().find(|w| !same_model(f, w))
 }
 
 impl Model {
     /// Finds these routes again, each in its own place. A leaving time that
     /// has gone by is now.
     pub(super) fn again(&mut self, env: &Env, routes: Vec<&Found>) -> Vec<Effect> {
-        let runs: Vec<RunSpec> = routes
-            .iter()
-            .map(|f| {
-                let mut spec = refreshed(f, env);
-                spec.departure_ms = spec.departure_ms.max(env.now_ms);
-                spec
-            })
-            .collect();
+        let mut runs: Vec<RunSpec> = Vec::new();
+        // the routes each run stands for
+        let mut letters: Vec<String> = Vec::new();
+        for f in routes {
+            let mut spec = request(f, env, newer_wind(f, env));
+            spec.departure_ms = spec.departure_ms.max(env.now_ms);
+            match runs.iter().position(|r| *r == spec) {
+                Some(i) => letters[i].push(f.letter),
+                None => {
+                    runs.push(spec);
+                    letters.push(f.letter.to_string());
+                }
+            }
+        }
         if runs.is_empty() {
             return Vec::new();
         }
-        let letters = routes.iter().map(|f| f.letter).collect();
         vec![Effect::Again(BatchSpec { runs }, letters)]
     }
 
@@ -76,6 +94,10 @@ impl Model {
         )
         .hint("look", "chips");
         let mut c = vec![back(text::COMPARE), every];
+        let gone = to_compare(f, env).is_none();
+        if gone {
+            c.push(status("gone", Level::Warning, text::WHY_WIND_GONE));
+        }
         let room = env.routes.all().len() < MAX_ROUTES;
         let at = times(f, env, GAPS_H[self.every]);
         if !at.is_empty() {
@@ -85,7 +107,9 @@ impl Model {
                 .collect();
             c.push(rows("times", text::LEAVE, list, None));
         }
-        let why = if !room {
+        let why = if gone {
+            Some(text::WHY_WIND_GONE)
+        } else if !room {
             Some(text::ROUTES_FULL)
         } else if at.is_empty() {
             Some(text::NO_ROOM_FOR_MORE)
@@ -131,7 +155,9 @@ impl Model {
                 self.every = (i as usize).min(GAPS_H.len() - 1);
             }
             ("findmore", UiAction::Press) => {
-                let spec = refreshed(f, env);
+                let Some(spec) = to_compare(f, env) else {
+                    return Vec::new();
+                };
                 let runs: Vec<RunSpec> = times(f, env, GAPS_H[self.every])
                     .into_iter()
                     .map(|t| RunSpec {
@@ -145,11 +171,8 @@ impl Model {
             }
             ("other", UiAction::PickRow(_)) if env.routes.all().len() < MAX_ROUTES => {
                 if let Some(w) = other_wind(f, env) {
-                    let spec = RunSpec {
-                        wind: WindSpec::Field(w.field_id.clone()),
-                        departure_ms: f.spec.departure_ms.max(env.now_ms),
-                        ..f.spec.clone()
-                    };
+                    let mut spec = request(f, env, Some(w));
+                    spec.departure_ms = spec.departure_ms.max(env.now_ms);
                     return vec![Effect::Start(BatchSpec { runs: vec![spec] })];
                 }
             }

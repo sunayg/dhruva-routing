@@ -7,6 +7,7 @@
 //! it runs natively in tests; the real one is in `plugin.rs`.
 
 use crate::job::BoatSpec;
+use crate::panel::SavedPlan;
 use crate::text;
 use crate::typical;
 use polar::Polar;
@@ -58,6 +59,7 @@ impl Files for MemFiles {
 
 const BOATS_FILE: &str = "boats.json";
 const RUN_FILE: &str = "running";
+const PLAN_FILE: &str = "plan.json";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 struct Entry {
@@ -260,4 +262,22 @@ pub fn clear_running(files: &dyn Files) {
 
 pub fn was_running(files: &dyn Files) -> bool {
     files.exists(RUN_FILE)
+}
+
+/// Keeps the plan of the run that is starting. A full disk only means it is
+/// not kept.
+pub fn save_plan(files: &dyn Files, plan: &SavedPlan) {
+    if let Ok(bytes) = serde_json::to_vec(plan) {
+        let _ = files.write(PLAN_FILE, &bytes);
+    }
+}
+
+/// The plan of a run that never ended.
+pub fn load_plan(files: &dyn Files) -> Option<SavedPlan> {
+    serde_json::from_slice(&files.read(PLAN_FILE).ok()?).ok()
+}
+
+/// The run ended: nothing to bring back.
+pub fn drop_plan(files: &dyn Files) {
+    let _ = files.remove(PLAN_FILE);
 }

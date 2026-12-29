@@ -126,6 +126,23 @@ impl Routes {
         }
     }
 
+    /// One run found again for all the routes in `letters`: it takes the
+    /// first's place, and the others, which would be the same, go.
+    pub fn replace_group(&mut self, letters: &str, found: Found) {
+        let mut letters = letters.chars();
+        let Some(first) = letters.next() else {
+            return;
+        };
+        self.replace(first, found);
+        for l in letters {
+            let picked = self.picked == Some(l);
+            self.remove(l);
+            if picked {
+                self.pick(first);
+            }
+        }
+    }
+
     pub fn remove(&mut self, letter: char) {
         self.routes.retain(|f| f.letter != letter);
         if self.picked == Some(letter) {
@@ -232,12 +249,12 @@ impl Routes {
     }
 
     /// The routes that used an older run of this forecast.
-    pub fn used_older_wind(&self, publisher: &str, dataset: &str, run_ms: i64) -> Vec<char> {
+    pub fn used_older_wind(&self, publisher: &str, model: &str, run_ms: i64) -> Vec<char> {
         self.routes
             .iter()
             .filter(|f| {
                 f.summary.wind.publisher == publisher
-                    && f.summary.wind.dataset == dataset
+                    && f.summary.wind.model == model
                     && f.wind_run_ms.is_some_and(|had| had < run_ms)
             })
             .map(|f| f.letter)

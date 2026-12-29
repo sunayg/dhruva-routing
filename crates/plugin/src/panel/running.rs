@@ -32,9 +32,13 @@ impl Model {
         let again = |label| btn("again", label, ButtonStyle::Primary);
         let clear = btn("clear", text::CLEAR, ButtonStyle::Normal);
         let children = match kind {
-            ProblemKind::NoWay => {
+            ProblemKind::NoWay { land } => {
                 let to = self.plan.to_name.as_deref().unwrap_or(text::THAT_PLACE);
-                let line = text::no_way_to(to, env.limits.off_land_nm);
+                let line = if land {
+                    text::no_way_to(to, env.limits.off_land_nm)
+                } else {
+                    text::no_way(to)
+                };
                 return column(
                     "root",
                     vec![

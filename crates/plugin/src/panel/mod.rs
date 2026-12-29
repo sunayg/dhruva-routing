@@ -33,6 +33,7 @@ use crate::routes::{MAX_ROUTES, Routes};
 use crate::text;
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::{LatLon as GeoLatLon, gc_distance_nm};
+use serde::{Deserialize, Serialize};
 
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 86_400_000;
@@ -99,7 +100,7 @@ impl Env {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StopKind {
     /// Pass through a point.
     Via,
@@ -120,7 +121,7 @@ const KINDS: [StopKind; 5] = [
 ];
 
 /// One stop, via mark or gate, as set.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     pub kind: StopKind,
     pub at: Pos,
@@ -157,7 +158,7 @@ impl Row {
 }
 
 /// Which wind the person asked for.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum WindPick {
     /// The newest that covers the leaving time.
     #[default]
@@ -172,7 +173,7 @@ pub enum WindPick {
 }
 
 /// What the person has set.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
     pub from: Option<Pos>,
     pub to: Option<Pos>,
@@ -216,6 +217,28 @@ impl Plan {
         }
         out
     }
+}
+
+/// A forecast told apart from every other: its id starts again with the app.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct WindId {
+    publisher: String,
+    model: String,
+    run_time_ms: i64,
+}
+
+impl WindId {
+    fn is(&self, f: &ForecastInfo) -> bool {
+        self.publisher == f.publisher && self.model == f.model && self.run_time_ms == f.run_time_ms
+    }
+}
+
+/// The plan as kept while a run goes, in case it is cut short.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedPlan {
+    plan: Plan,
+    /// The forecast the person picked.
+    wind: Option<WindId>,
 }
 
 /// What Find route asks for.
@@ -468,7 +491,10 @@ fn on_page(m: &Miss) -> &str {
 enum ProblemKind {
     Cancelled,
     Background,
-    NoWay,
+    /// `land`: land or depth is what blocks it.
+    NoWay {
+        land: bool,
+    },
     Other,
 }
 
@@ -503,8 +529,8 @@ pub enum Effect {
     SaveLimits(Limits),
     /// Start the compute job with this request (`jobs.start`).
     Start(BatchSpec),
-    /// The same, each run taking the place of the route with that letter.
-    Again(BatchSpec, Vec<char>),
+    /// The same, each run taking the place of the routes with its letters.
+    Again(BatchSpec, Vec<String>),
     /// Show this route.
     Pick(char),
     /// Take this route away.
@@ -522,6 +548,8 @@ pub struct Model {
     motor_kn: f64,
     /// Which of [`GAPS_H`] is picked for comparing.
     every: usize,
+    /// The page as last drawn said that a new trip clears the routes.
+    warned: std::cell::Cell<bool>,
 }
 
 impl Default for Model {
@@ -673,6 +701,7 @@ impl Model {
             note: None,
             motor_kn: MOTOR_KN,
             every: 1,
+            warned: Default::default(),
         }
     }
 
@@ -719,6 +748,39 @@ impl Model {
 
     // ----------------------------------------------------------- the run
 
+    /// What to keep when a run of `run` starts. After a restart the plan
+    /// may be empty (Compare): then it is filled from the run.
+    pub fn plan_to_keep(&mut self, env: &Env, run: &RunSpec) -> SavedPlan {
+        if self.plan.to.is_none() {
+            self.restore(run, env);
+        }
+        let wind = match &self.plan.wind {
+            WindPick::Field(id) => env.all_winds().find(|f| &f.field_id == id),
+            _ => None,
+        };
+        SavedPlan {
+            plan: self.plan.clone(),
+            wind: wind.map(|f| WindId {
+                publisher: f.publisher.clone(),
+                model: f.model.clone(),
+                run_time_ms: f.run_time_ms,
+            }),
+        }
+    }
+
+    /// The plan of a run that was cut short. `winds`: every forecast there
+    /// is, to find the picked one under the id it has now.
+    pub fn restore_plan(&mut self, saved: SavedPlan, winds: &[ForecastInfo]) {
+        self.plan = saved.plan;
+        if let WindPick::Field(id) = &mut self.plan.wind {
+            let now = winds
+                .iter()
+                .find(|f| saved.wind.as_ref().is_some_and(|w| w.is(f)));
+            // none has an empty id, so a gone one stays gone
+            *id = now.map_or_else(String::new, |f| f.field_id.clone());
+        }
+    }
+
     pub fn start_run(&mut self, job: u64) {
         self.note = None;
         self.view = View::Running(RunView {
@@ -760,7 +822,8 @@ impl Model {
         let (text, kind) = match misses.first() {
             _ if cancelled => (text::CANCELLED.to_string(), ProblemKind::Cancelled),
             Some(m) => match m.status.as_str() {
-                "blocked" => (String::new(), ProblemKind::NoWay),
+                "blocked" => (String::new(), ProblemKind::NoWay { land: true }),
+                "no-way" => (String::new(), ProblemKind::NoWay { land: false }),
                 _ => (on_page(m).to_string(), ProblemKind::Other),
             },
             None => (text::NO_ROUTE.to_string(), ProblemKind::Other),
@@ -833,6 +896,21 @@ impl Model {
             };
             return Vec::new();
         }
+        // the press names its route, so a second tap removes nothing more
+        if let Some(letter) = id.strip_prefix("remove") {
+            let gone = !env
+                .routes
+                .all()
+                .iter()
+                .any(|f| letter == f.letter.to_string());
+            if gone || !matches!(a, UiAction::Press) {
+                return Vec::new();
+            }
+            if matches!(self.view, View::Details(_)) {
+                self.view = View::Results;
+            }
+            return letter.chars().map(Effect::Remove).collect();
+        }
         match &self.view {
             View::Plan => return self.act_plan(env, id, a),
             View::Leave => self.act_leave(env, id, a),
@@ -862,6 +940,11 @@ impl Model {
     }
 
     fn compute_press(&mut self, env: &Env) -> Vec<Effect> {
+        // the boat has moved since the page was drawn: draw it again, with
+        // the warning, before any route is cleared
+        if new_trip(&self.plan, env) && !self.warned.get() {
+            return Vec::new();
+        }
         match request_compute(&self.plan, env) {
             // The button was off, so the person was told why; a press that
             // crosses with an update is dropped, and the panel drawn again
@@ -930,6 +1013,7 @@ impl Model {
     // -------------------------------------------------------------- trees
 
     pub fn tree(&self, env: &Env) -> Node {
+        self.warned.set(false);
         match &self.view {
             View::Plan => self.plan_tree(env),
             View::Leave => self.leave_tree(env),

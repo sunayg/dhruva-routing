@@ -23,7 +23,13 @@ fn way_short(way: &Way) -> String {
 }
 
 /// The second line's boat and wind are only for what tells routes apart.
-fn list_row(f: &Found, tag: Option<Tag>, boats_differ: bool, winds_differ: bool) -> UiRow {
+fn list_row(
+    f: &Found,
+    tag: Option<Tag>,
+    boats_differ: bool,
+    winds_differ: bool,
+    other_limits: bool,
+) -> UiRow {
     let s = &f.summary;
     // a route that stops short arrives nowhere
     let (arrive, time) = match s.arrival_ms {
@@ -57,6 +63,9 @@ fn list_row(f: &Found, tag: Option<Tag>, boats_differ: bool, winds_differ: bool)
             text::NO_WIND_USED.to_string()
         });
     }
+    if other_limits {
+        rest.push(text::OTHER_LIMITS.to_string());
+    }
     detail.push(words(&rest.join(", ")));
     let top = match top_wind(s) {
         Some((kn, _)) => Cell::Number((kn, Quantity::SpeedKn)),
@@ -86,7 +95,8 @@ impl Model {
             .iter()
             .map(|f| {
                 let tag = tags.iter().find(|(l, _)| *l == f.letter).map(|(_, t)| *t);
-                list_row(f, tag, boats_differ, winds_differ)
+                let other = env.limits.differ(&f.spec);
+                list_row(f, tag, boats_differ, winds_differ, other)
             })
             .collect();
         let selected = picked.map(|f| f.letter.to_string());
@@ -101,7 +111,8 @@ impl Model {
         c.push(quiet("compare", text::COMPARE_TIMES));
         c.push(quiet("edit", text::CHANGE));
         if let Some(f) = picked {
-            c.push(quiet("remove", &text::remove_letter(f.letter)));
+            let id = format!("remove{}", f.letter);
+            c.push(quiet(&id, &text::remove_letter(f.letter)));
         }
         c.push(quiet("clear", text::CLEAR_ALL));
         if let Some((level, t)) = &self.note {
@@ -133,7 +144,6 @@ impl Model {
             ("details", UiAction::Press) => self.view = View::Details(f.letter),
             ("compare", UiAction::Press) => self.view = View::Compare,
             ("edit", UiAction::Press) => self.change(env, f.letter),
-            ("remove", UiAction::Press) => return vec![Effect::Remove(f.letter)],
             ("clear", UiAction::Press) => {
                 self.view = View::Plan;
                 return vec![Effect::Clear];

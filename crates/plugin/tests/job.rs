@@ -89,6 +89,40 @@ fn the_run_reports_which_fields_it_read() {
     assert_eq!(d.used, ["w1"]);
 }
 
+#[test]
+fn no_wind_at_all_says_needs_wind_not_land() {
+    let h = FakeHost::uniform_w();
+    let spec = uniform_w_spec(r#","wind":{"hand":{"tws_kn":0.0,"from_deg":225.0}}"#);
+    let s = run(&h, &spec).unwrap();
+    assert_eq!(
+        (s.status.as_str(), s.message.as_str()),
+        ("needs-wind", "Needs wind")
+    );
+}
+
+#[test]
+fn a_run_shut_in_by_land_says_so() {
+    let mut h = FakeHost::uniform_w();
+    let mut walls = vec![common_cov()];
+    for r in [
+        rect(-5.05, 50.02, -4.95, 50.05),
+        rect(-5.05, 49.95, -4.95, 49.98),
+        rect(-4.98, 49.95, -4.95, 50.05),
+        rect(-5.05, 49.95, -5.02, 50.05),
+    ] {
+        walls.push(
+            json!({"type":"Feature","properties":{"kind":"land","chart":"enc"},
+                          "geometry": r}),
+        );
+    }
+    h.charts = Some(
+        ChartSet::from_geojson(&json!({"type":"FeatureCollection","features":walls}).to_string())
+            .unwrap(),
+    );
+    let s = run(&h, &uniform_w_spec("")).unwrap();
+    assert_eq!(s.status, "blocked", "{}", s.message);
+}
+
 /// The chip of a job that ended shows what `run-job` returned (#216).
 #[test]
 fn the_job_answers_with_one_short_line_for_the_person() {

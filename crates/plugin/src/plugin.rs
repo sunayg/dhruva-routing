@@ -7,7 +7,7 @@
 
 use crate::chart::ChartCalls;
 use crate::drafts::route_draft;
-use crate::fields::{FieldSource, wind_choices, winds_at};
+use crate::fields::{FieldSource, all_winds, wind_choices, winds_at};
 use crate::gps;
 use crate::job::{BatchSpec, Done, ForecastInfo, Host, JobIo, Pos, RunSpec, run_batch};
 use crate::keep::{self, Boats, Files};
@@ -306,13 +306,13 @@ fn show_all() {
 /// Compute: starts the job. The job runs after this press returns; a
 /// refusal is a short line on the panel.
 /// `again` names the routes this job's runs take the place of.
-fn start_compute(batch: &BatchSpec, again: &[char]) {
+fn start_compute(batch: &BatchSpec, again: &[String]) {
     let Ok(json) = serde_json::to_string(batch) else {
         return;
     };
     let mut args = vec![("spec".to_string(), Value::Text(json))];
     if !again.is_empty() {
-        let letters = again.iter().collect();
+        let letters = again.join(",");
         args.push(("again".to_string(), Value::Text(letters)));
     }
     if let Err(e) = jobs::start(offers::JOB_COMPUTE, &args) {
@@ -521,10 +521,10 @@ fn text_arg<'a>(args: &'a [Arg], name: &str) -> Result<&'a str, String> {
 }
 
 /// A run of the job ended: if it can be offered it is kept, in the place
-/// of route `replaces` if it was found again. `several`: it is one of a
+/// of the routes `replaces` if it was found again. `several`: it is one of a
 /// comparison, so the route shown stays. A cancelled or failed run leaves
 /// the routes as they were.
-fn route_ended(spec: Option<&RunSpec>, done: &Done, replaces: Option<char>, several: bool) {
+fn route_ended(spec: Option<&RunSpec>, done: &Done, replaces: Option<&str>, several: bool) {
     #[cfg(feature = "test-probe")]
     LAST_SUMMARY.with(|s| {
         *s.borrow_mut() = serde_json::to_string(&done.summary).unwrap_or_default();
@@ -540,7 +540,7 @@ fn route_ended(spec: Option<&RunSpec>, done: &Done, replaces: Option<char>, seve
             let mut r = r.borrow_mut();
             let picked = r.picked().map(|f| f.letter);
             match replaces {
-                Some(l) if r.same_trip(&found.spec) => r.replace(l, found),
+                Some(l) if r.same_trip(&found.spec) => r.replace_group(l, found),
                 _ => {
                     r.keep(found);
                     if let Some(l) = picked.filter(|_| several) {
@@ -585,6 +585,13 @@ impl Guest for Routing {
         if ROUTES.with(|r| r.borrow().picked().is_some()) {
             MODEL.with(|m| m.borrow_mut().show_routes());
             show_routes();
+        }
+        // The plan of a run that never ended is still wanted.
+        if let Some(saved) = keep::load_plan(&files) {
+            let winds: Vec<ForecastInfo> = list_winds()
+                .map(|l| all_winds(&l).iter().map(ForecastInfo::from).collect())
+                .unwrap_or_default();
+            MODEL.with(|m| m.borrow_mut().restore_plan(saved, &winds));
         }
         // A run mark left behind: the run was cut short, the app was in the
         // background (the plugin cannot tell it from other stops).
@@ -638,7 +645,10 @@ impl Guest for Routing {
                     }
                 }
                 Effect::Save(l) => save_route(l),
-                Effect::Clear => clear_all(),
+                Effect::Clear => {
+                    keep::drop_plan(&StorageFiles);
+                    clear_all();
+                }
             }
         }
         // as things are after the press: the boat, the places, the wind
@@ -680,10 +690,14 @@ impl Guest for Routing {
                 set_panel(&Env::bare(now_ms()));
                 let runs =
                     serde_json::from_str::<BatchSpec>(spec).map_or_else(|_| Vec::new(), |b| b.runs);
-                let again: Vec<char> = text_arg(&args, "again")
-                    .unwrap_or_default()
-                    .chars()
-                    .collect();
+                if let Some(first) = runs.first() {
+                    let env = env();
+                    let plan = MODEL.with(|m| m.borrow_mut().plan_to_keep(&env, first));
+                    keep::save_plan(&StorageFiles, &plan);
+                }
+                let again: Vec<&str> = text_arg(&args, "again")
+                    .map(|a| a.split(',').collect())
+                    .unwrap_or_default();
                 // the one line the job answers with
                 let mut said: Option<Result<String, String>> = None;
                 let mut statuses = Vec::new();
@@ -693,6 +707,7 @@ impl Guest for Routing {
                     route_ended(runs.get(i), done, again.get(i).copied(), runs.len() > 1);
                 });
                 keep::clear_running(&StorageFiles);
+                keep::drop_plan(&StorageFiles);
                 // the search lines were for the run, however it ended
                 let _ = patiently(|| layers::remove_layer(lay::ISOCHRONES));
                 let (mut misses, mut cancelled) = (Vec::new(), false);
