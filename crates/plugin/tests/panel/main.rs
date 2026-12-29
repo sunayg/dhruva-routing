@@ -9,8 +9,10 @@ mod common;
 mod boat;
 mod leave;
 mod limits;
+mod pages;
 mod plan;
 mod result;
+mod stop;
 mod wind;
 
 use common::*;

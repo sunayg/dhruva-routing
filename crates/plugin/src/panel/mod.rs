@@ -109,7 +109,6 @@ pub enum StopKind {
     Gate,
 }
 
-#[allow(dead_code)] // until its page
 const KINDS: [StopKind; 5] = [
     StopKind::Via,
     StopKind::Stop,

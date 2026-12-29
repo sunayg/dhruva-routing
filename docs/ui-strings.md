@@ -60,6 +60,10 @@
 | 1 | END | End |
 | 2 | FORECAST_END | Forecast end |
 | 4 | stop_stay | Stop here, 12 h |
+| 1 | STAY | Stay |
+| 3 | KEEP_OFF_BY | Keep off by |
+| 2 | SECOND_PLACE | Second place |
+| 2 | MOVE_IT | Move it |
 | 4 | WHY_NO_END | Pick where to go |
 | 6 | WHY_ON_LAND | Pick a place on the water |
 | 5 | stop_on_land | Stop 1 is on land |

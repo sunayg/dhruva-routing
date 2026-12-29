@@ -101,6 +101,11 @@ pub fn stop_stay(h: f64) -> String {
 }
 
 // why Find route is off
+pub const STAY: &str = "Stay";
+pub const KEEP_OFF_BY: &str = "Keep off by";
+pub const SECOND_PLACE: &str = "Second place";
+pub const MOVE_IT: &str = "Move it";
+
 pub const WHY_NO_END: &str = "Pick where to go";
 pub const WHY_ON_LAND: &str = "Pick a place on the water";
 pub fn stop_on_land(name: &str) -> String {
@@ -470,6 +475,10 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("END", END),
         c("FORECAST_END", FORECAST_END),
         ("stop_stay", stop_stay(12.0)),
+        c("STAY", STAY),
+        c("KEEP_OFF_BY", KEEP_OFF_BY),
+        c("SECOND_PLACE", SECOND_PLACE),
+        c("MOVE_IT", MOVE_IT),
         c("WHY_NO_END", WHY_NO_END),
         c("WHY_ON_LAND", WHY_ON_LAND),
         ("stop_on_land", stop_on_land("Stop 1")),

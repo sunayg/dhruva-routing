@@ -437,7 +437,6 @@ fn save_as_route_proposes_a_named_draft_with_etas_and_activates_nothing() {
 }
 
 #[test]
-#[ignore = "until the stop page"]
 fn a_mark_to_round_draws_its_circle_as_soon_as_it_is_set() {
     let d = dir("kp-limits");
     let mut kit = builder(&d.0).start().unwrap();
@@ -795,6 +794,37 @@ fn limits_changed_on_their_page_are_kept_and_sent() {
     let s = started_spec(&kit);
     assert_eq!(s["clearance_m"], 926.0);
     assert_eq!(s["avoid_unknown"], true);
+}
+
+#[test]
+fn every_page_is_taken_by_the_app_with_no_warning() {
+    let d = dir("kp-pages");
+    let mut kit = ready(&d);
+    let fine = |kit: &Kit| {
+        assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+        assert_eq!(kit.warnings(), Vec::<String>::new());
+    };
+    kit.ui(
+        "routing",
+        "addStop",
+        UiAction::SetPosition(PickedPlace {
+            at: at(50.0, -4.2),
+            name: None,
+        }),
+    )
+    .unwrap();
+    fine(&kit);
+    pick(&mut kit, "stops", "stop0");
+    for k in ["stop", "port", "starboard", "gate"] {
+        pick(&mut kit, "kind", k);
+        fine(&kit);
+    }
+    press(&mut kit, "rm");
+    for page in ["leave", "boat", "wind", "limits"] {
+        pick(&mut kit, "settings", page);
+        fine(&kit);
+        press(&mut kit, "back");
+    }
 }
 
 // ------------------------------------------------------- a tapped place

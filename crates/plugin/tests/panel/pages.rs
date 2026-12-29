@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What holds on every page of the panel.
+
+use super::*;
+use routing_plugin::job::BoatSpec;
+
+/// Every page, with as much on it as it can have.
+fn every_page() -> Vec<(&'static str, Node)> {
+    let mut env = ready_env();
+    env.boats
+        .choose_spec(&MemFiles::new(), BoatSpec::Motor { cruise_kn: 6.0 })
+        .unwrap();
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    m.act(&env, "from", named(50.1, -5.1, None));
+    m.act(&env, "addStop", named(50.0, -4.0, None));
+    env.on_land = m.plan().places();
+    let mut out = vec![("plan", m.tree(&env))];
+    let mut none = env.clone();
+    none.forecasts.clear();
+    none.boats = ready_env().boats;
+    out.push(("plan without wind", m.tree(&none)));
+    for page in ["leave", "boat", "wind", "limits"] {
+        open(&mut m, &env, page);
+        if page == "leave" {
+            m.act(&env, "mode", UiAction::SetChoice(1));
+        }
+        if page == "wind" {
+            m.act(&env, "winds", UiAction::PickRow("hand".into()));
+        }
+        out.push((page, m.tree(&env)));
+        m.act(&env, "back", UiAction::Press);
+    }
+    m.act(&env, "stops", UiAction::PickRow("stop0".into()));
+    for k in ["stop", "port", "gate"] {
+        m.act(&env, "kind", UiAction::PickRow(k.into()));
+        out.push(("stop", m.tree(&env)));
+    }
+    out
+}
+
+/// Every word a node and those under it show.
+fn words_of(n: &Node, out: &mut Vec<String>) {
+    let cells = |c: &[Cell], out: &mut Vec<String>| {
+        out.extend(c.iter().filter_map(|c| match c {
+            Cell::Text(t) => Some(t.clone()),
+            _ => None,
+        }));
+    };
+    match &n.kind {
+        UiKind::Text(t) => out.push(t.text.clone()),
+        UiKind::Status(s) => out.push(s.text.clone()),
+        UiKind::Button(b) => out.push(b.label.clone()),
+        UiKind::Toggle(t) => out.push(t.label.clone()),
+        UiKind::Number(x) => out.push(x.label.clone()),
+        UiKind::Choice(c) => {
+            out.push(c.label.clone());
+            out.extend(c.options.clone());
+        }
+        UiKind::DateTime(d) => out.push(d.label.clone()),
+        UiKind::Position(p) => out.push(p.label.clone()),
+        UiKind::Rows(r) => {
+            out.push(r.label.clone());
+            for row in &r.rows {
+                out.push(row.title.clone());
+                cells(&row.detail, out);
+            }
+        }
+        _ => {}
+    }
+    out.extend(n.off.clone());
+    n.children.iter().for_each(|c| words_of(c, out));
+}
+
+#[test]
+fn no_page_names_a_plugin() {
+    for (page, t) in every_page() {
+        let mut all = Vec::new();
+        words_of(&t, &mut all);
+        for w in all {
+            // "a weather plugin" is a kind of plugin, not one by name
+            assert!(!w.contains("Weather"), "{page}: {w}");
+            assert!(!w.contains("org."), "{page}: {w}");
+        }
+    }
+}
+
+/// With every hint ignored each control still says what it is, and each
+/// list's lines still say something.
+#[test]
+fn every_page_reads_without_hints() {
+    fn check(page: &str, n: &Node) {
+        let labelled = match &n.kind {
+            UiKind::Button(b) => !b.label.is_empty(),
+            UiKind::Toggle(t) => !t.label.is_empty(),
+            UiKind::Number(x) => !x.label.is_empty(),
+            UiKind::Choice(c) => !c.label.is_empty() && c.options.iter().all(|o| !o.is_empty()),
+            UiKind::DateTime(d) => !d.label.is_empty(),
+            UiKind::Position(p) => !p.label.is_empty(),
+            UiKind::Rows(r) => r
+                .rows
+                .iter()
+                .all(|row| !row.title.is_empty() || !row.detail.is_empty()),
+            _ => true,
+        };
+        assert!(labelled, "{page}: {}", n.id);
+        n.children.iter().for_each(|c| check(page, c));
+    }
+    for (page, t) in every_page() {
+        check(page, &t);
+    }
+}
