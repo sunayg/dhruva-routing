@@ -10,13 +10,13 @@ use crate::way::Way;
 
 // ---- the plan
 pub const FROM: &str = "From";
-pub const FROM_BOAT: &str = "From · boat";
+pub const THE_BOAT: &str = "The boat";
+pub const THEN: &str = "Then";
 pub const TO: &str = "To";
-pub const ADD_STOP: &str = "Add stop or via";
+pub const ADD_STOP: &str = "Add a stop";
 pub const REMOVE: &str = "Remove";
 pub const LEAVE: &str = "Leave";
 pub const BOAT: &str = "Boat";
-pub const BOATS: &str = "Boats";
 pub const BOAT_SAIL_30: &str = "Sailing boat 30 ft";
 pub const BOAT_SAIL_35: &str = "Sailing boat 35 ft";
 pub const BOAT_SAIL_40: &str = "Sailing boat 40 ft";
@@ -24,40 +24,71 @@ pub const BOAT_CAT_40: &str = "Catamaran 40 ft";
 pub fn motor_boat(kn: f64) -> String {
     format!("Motor boat {kn} kn")
 }
-pub const ADD_BOAT: &str = "Add boat";
+pub const OPEN_POLAR: &str = "Open a polar file";
+pub const YOUR_BOAT: &str = "Your boat";
 pub const WIND: &str = "Wind";
-pub const RUN: &str = "Run";
-pub const UNTIL: &str = "Until";
-pub const COMPUTE: &str = "Compute";
+pub const FIND_ROUTE: &str = "Find route";
+pub const FIND_AND_COMPARE: &str = "Find and compare";
+pub const WHEN_TO_LEAVE: &str = "When to leave";
+pub const NOW: &str = "Now";
+pub const AFTER_WIND: &str = "After the wind forecast ends";
+pub const LIMITS: &str = "Limits";
+pub const CHART_DEPTH: &str = "Your chart's safety depth";
+pub fn off_land(nm: f64) -> String {
+    format!("{nm:.1} nm off land")
+}
+pub fn at_least_deep(m: f64) -> String {
+    format!("At least {m} m deep")
+}
+pub fn back(title: &str) -> String {
+    format!("‹ {title}")
+}
+pub fn back_to_routes(n: usize) -> String {
+    if n > 1 {
+        format!("Back to the {n} routes")
+    } else {
+        "Back to the route".to_string()
+    }
+}
+pub fn new_trip(n: usize) -> String {
+    if n > 1 {
+        format!("New trip. This clears the {n} routes you found.")
+    } else {
+        "New trip. This clears the route you found.".to_string()
+    }
+}
 pub const LIMITS_UNREADABLE: &str = "Limits could not be read, using the usual ones";
 
 // stops and via points
-pub const KIND_VIA: &str = "Via";
-pub const KIND_STOP: &str = "Stop";
-pub const KIND_ROUND: &str = "Round";
-pub const KIND_GATE: &str = "Gate";
+pub const KIND_VIA: &str = "Pass here";
+pub const KIND_STOP: &str = "Stop here";
+pub const KIND_PORT: &str = "Leave it to port";
+pub const KIND_STARBOARD: &str = "Leave it to starboard";
+pub const KIND_GATE: &str = "Go between two places";
 pub const START: &str = "Start";
 pub const END: &str = "End";
 pub const FORECAST_END: &str = "Forecast end";
-pub const KIND: &str = "Type";
-pub const AT: &str = "At";
-pub const POINT_A: &str = "Point A";
-pub const POINT_B: &str = "Point B";
-pub const WHY_STOP_UNSET: &str = "Set every stop";
-pub const STAY_H: &str = "Stay (h)";
-pub const SIDE: &str = "Leave to";
-pub const SIDE_PORT: &str = "Port";
-pub const SIDE_STARBOARD: &str = "Starboard";
-pub const CLEARANCE_NM: &str = "Clearance (nm)";
+pub fn stop_stay(h: f64) -> String {
+    format!("Stop here, {h} h")
+}
 
-// why Compute is off
-pub const WHY_NO_END: &str = "Choose where to go";
+// why Find route is off
+pub const WHY_NO_END: &str = "Pick where to go";
+pub const WHY_ON_LAND: &str = "Pick a place on the water";
+pub fn stop_on_land(name: &str) -> String {
+    format!("{name} is on land")
+}
+pub const WHY_STOP_UNSET: &str = "Pick the second place";
 pub const WHY_NO_START: &str = "No boat position";
 pub const GPS_OLD: &str = "No GPS fix";
-pub const WHY_NO_BOAT: &str = "Add a boat";
-pub const WHY_NO_WIND: &str = "No forecast here";
 pub const WHY_WIND_GONE: &str = "Forecast gone";
-pub const PICK_WIND: &str = "Choose";
+pub const TIME_PASSED: &str = "That time has passed";
+pub const ROUTES_FULL: &str = "6 routes is the most. Remove one first";
+pub const ON_LAND_PICK: &str = "On land. Pick a place on the water";
+pub const ON_LAND_MOVE: &str = "On land. Move it";
+pub const NO_WIND_HERE: &str =
+    "No wind forecast here. Get one from a weather plugin, and it shows up here by itself.";
+pub const SET_BY_HAND: &str = "Set the wind by hand";
 pub const WIND_BY_HAND: &str = "Set by hand";
 pub const NO_WIND_USED: &str = "No wind";
 pub const NEEDS_WIND: &str = "Needs wind";
@@ -146,6 +177,7 @@ pub const STATE_STALE: &str = "Forecast updated: compute again";
 // ---- offers
 pub const PANEL_TITLE: &str = "Routing";
 pub const CMD_COMPUTE: &str = "Compute a route";
+pub const ROUTE_HERE: &str = "Route here";
 pub const CMD_STATUS: &str = "Routing status";
 pub const LAYER_ISOCHRONES: &str = "Isochrones";
 pub const LAYER_ROUTE: &str = "Route";
@@ -309,7 +341,7 @@ pub fn default_stop(n: usize) -> String {
     format!("Stop {n}")
 }
 pub fn default_via(n: usize) -> String {
-    format!("Via {n}")
+    format!("Point {n}")
 }
 pub fn hours_min(h: i64, m: i64) -> String {
     format!("{h} h {m} min")
@@ -348,13 +380,13 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
     let c = |name, s: &str| (name, s.to_string());
     vec![
         c("FROM", FROM),
-        c("FROM_BOAT", FROM_BOAT),
+        c("THE_BOAT", THE_BOAT),
+        c("THEN", THEN),
         c("TO", TO),
         c("ADD_STOP", ADD_STOP),
         c("REMOVE", REMOVE),
         c("LEAVE", LEAVE),
         c("BOAT", BOAT),
-        c("BOATS", BOATS),
         c("BOAT_SAIL_30", BOAT_SAIL_30),
         c("BOAT_SAIL_35", BOAT_SAIL_35),
         c("BOAT_SAIL_40", BOAT_SAIL_40),
@@ -362,35 +394,43 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("motor_boat", motor_boat(6.5)),
         c("LIMITS_UNREADABLE", LIMITS_UNREADABLE),
         c("COL_TIME", COL_TIME),
-        c("ADD_BOAT", ADD_BOAT),
+        c("OPEN_POLAR", OPEN_POLAR),
+        c("YOUR_BOAT", YOUR_BOAT),
         c("WIND", WIND),
-        c("RUN", RUN),
-        c("UNTIL", UNTIL),
-        c("COMPUTE", COMPUTE),
+        c("FIND_ROUTE", FIND_ROUTE),
+        c("FIND_AND_COMPARE", FIND_AND_COMPARE),
+        c("WHEN_TO_LEAVE", WHEN_TO_LEAVE),
+        c("NOW", NOW),
+        c("AFTER_WIND", AFTER_WIND),
+        c("LIMITS", LIMITS),
+        c("CHART_DEPTH", CHART_DEPTH),
+        ("off_land", off_land(0.1)),
+        ("at_least_deep", at_least_deep(8.0)),
+        ("back", back(YOUR_BOAT)),
+        ("back_to_routes", back_to_routes(3)),
+        ("new_trip", new_trip(3)),
         c("KIND_VIA", KIND_VIA),
         c("KIND_STOP", KIND_STOP),
-        c("KIND_ROUND", KIND_ROUND),
+        c("KIND_PORT", KIND_PORT),
+        c("KIND_STARBOARD", KIND_STARBOARD),
         c("KIND_GATE", KIND_GATE),
         c("START", START),
         c("END", END),
         c("FORECAST_END", FORECAST_END),
-        c("KIND", KIND),
-        c("AT", AT),
-        c("POINT_A", POINT_A),
-        c("POINT_B", POINT_B),
-        c("WHY_STOP_UNSET", WHY_STOP_UNSET),
-        c("STAY_H", STAY_H),
-        c("SIDE", SIDE),
-        c("SIDE_PORT", SIDE_PORT),
-        c("SIDE_STARBOARD", SIDE_STARBOARD),
-        c("CLEARANCE_NM", CLEARANCE_NM),
+        ("stop_stay", stop_stay(12.0)),
         c("WHY_NO_END", WHY_NO_END),
+        c("WHY_ON_LAND", WHY_ON_LAND),
+        ("stop_on_land", stop_on_land("Stop 1")),
+        c("WHY_STOP_UNSET", WHY_STOP_UNSET),
         c("WHY_NO_START", WHY_NO_START),
         c("GPS_OLD", GPS_OLD),
-        c("WHY_NO_BOAT", WHY_NO_BOAT),
-        c("WHY_NO_WIND", WHY_NO_WIND),
         c("WHY_WIND_GONE", WHY_WIND_GONE),
-        c("PICK_WIND", PICK_WIND),
+        c("TIME_PASSED", TIME_PASSED),
+        c("ROUTES_FULL", ROUTES_FULL),
+        c("ON_LAND_PICK", ON_LAND_PICK),
+        c("ON_LAND_MOVE", ON_LAND_MOVE),
+        c("NO_WIND_HERE", NO_WIND_HERE),
+        c("SET_BY_HAND", SET_BY_HAND),
         c("WIND_BY_HAND", WIND_BY_HAND),
         c("NO_WIND_USED", NO_WIND_USED),
         c("NEEDS_WIND", NEEDS_WIND),
@@ -461,6 +501,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("PANEL_TITLE", PANEL_TITLE),
         c("CMD_COMPUTE", CMD_COMPUTE),
         c("CMD_STATUS", CMD_STATUS),
+        c("ROUTE_HERE", ROUTE_HERE),
         c("LAYER_ISOCHRONES", LAYER_ISOCHRONES),
         c("LAYER_ROUTE", LAYER_ROUTE),
         c("LAYER_LIMITS", LAYER_LIMITS),

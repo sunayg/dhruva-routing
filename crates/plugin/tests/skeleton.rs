@@ -99,14 +99,14 @@ fn wants_field_events_so_a_result_can_go_stale() {
 }
 
 #[test]
-fn a_minimal_panel_has_a_compute_button() {
+fn a_minimal_panel_has_a_find_route_button() {
     let kit = plugin("routing").permissions(ALL).start().unwrap();
     let panel = kit.panel("routing").expect("the routing panel is set");
     fn has_button(n: &dhruva_plugin_testkit::protocol::UiNode, id: &str) -> bool {
         (n.id == id && matches!(n.kind, UiKind::Button { .. }))
             || n.children.iter().any(|c| has_button(c, id))
     }
-    assert!(has_button(&panel, "compute"), "{panel:?}");
+    assert!(has_button(&panel, "find"), "{panel:?}");
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }
 

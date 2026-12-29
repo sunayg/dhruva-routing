@@ -42,6 +42,8 @@ thread_local! {
     static BOATS: RefCell<Boats> = RefCell::new(Boats::default());
     /// The routes of the trip.
     static ROUTES: RefCell<Routes> = RefCell::new(Routes::default());
+    /// Which places the charts said are on land, so each is asked once.
+    static LAND: RefCell<Vec<(Pos, bool)>> = const { RefCell::new(Vec::new()) };
 }
 
 #[cfg(feature = "test-probe")]
@@ -163,9 +165,9 @@ fn env() -> Env {
             .map(ForecastInfo::from)
             .collect::<Vec<_>>();
         other_times = winds_at(&list, at)
-            .into_iter()
-            .map(|c| c.field_id)
-            .filter(|id| forecasts.iter().all(|f| &f.field_id != id))
+            .iter()
+            .map(ForecastInfo::from)
+            .filter(|f| forecasts.iter().all(|x| x.field_id != f.field_id))
             .collect();
     }
     Env {
@@ -176,7 +178,56 @@ fn env() -> Env {
         other_times,
         gps_old: boat.old,
         limits: Limits::load(&StorageFiles, Some(&settings::get())),
+        routes: ROUTES.with(|r| r.borrow().clone()),
+        on_land: MODEL
+            .with(|m| m.borrow().plan().places())
+            .into_iter()
+            .filter(|p| on_land(*p))
+            .collect(),
     }
+}
+
+/// Places remembered; past it the oldest is asked again.
+const LAND_CACHE: usize = 64;
+
+/// Do the charts say this place is on land? Only a detailed chart is
+/// believed: the world map alone is too coarse near a shore, and a run
+/// there says for itself what is wrong. No answer is not a yes.
+fn on_land(at: Pos) -> bool {
+    if let Some(known) = LAND.with(|l| {
+        l.borrow()
+            .iter()
+            .find(|(p, _)| *p == at)
+            .map(|(_, land)| *land)
+    }) {
+        return known;
+    }
+    let place = LatLon {
+        lat_deg: at.lat_deg,
+        lon_deg: at.lon_deg,
+    };
+    let here = wit::Segment {
+        from: place,
+        to: place,
+    };
+    let options = wit::CheckOptions {
+        min_depth_m: 0.0,
+        clearance_m: 0.0,
+    };
+    let Ok(answer) = chart_query::check_segments(&[here], options) else {
+        return false;
+    };
+    let land = answer
+        .first()
+        .is_some_and(|a| a.class == wit::SegmentClass::Land && !a.base_map_only);
+    LAND.with(|l| {
+        let mut l = l.borrow_mut();
+        if l.len() >= LAND_CACHE {
+            l.remove(0);
+        }
+        l.push((at, land));
+    });
+    land
 }
 
 fn set_panel(env: &Env) {
@@ -233,11 +284,8 @@ fn show_all() {
 
 /// Compute: starts the job. The job runs after this press returns; a
 /// refusal is a short line on the panel.
-fn start_compute(spec: &crate::job::RunSpec) {
-    let batch = BatchSpec {
-        runs: vec![spec.clone()],
-    };
-    let Ok(json) = serde_json::to_string(&batch) else {
+fn start_compute(batch: &BatchSpec) {
+    let Ok(json) = serde_json::to_string(batch) else {
         return;
     };
     let args = [("spec".to_string(), Value::Text(json))];
@@ -247,6 +295,15 @@ fn start_compute(spec: &crate::job::RunSpec) {
             warn(format!("Cannot start the job: {e:?}"));
         }
         MODEL.with(|m| m.borrow_mut().start_refused(busy));
+        return;
+    }
+    // The person was told a new trip clears the routes of the one before.
+    let new_trip = ROUTES.with(|r| {
+        let r = r.borrow();
+        batch.runs.first().is_some_and(|s| !r.same_trip(s))
+    });
+    if new_trip {
+        clear_all();
     }
 }
 
@@ -460,6 +517,25 @@ fn route_ended(spec: Option<&RunSpec>, done: &Done) {
     }
 }
 
+/// "Route here" on a tapped place: it is where to go, and the panel opens.
+fn route_here(command: &str, action: UiAction) {
+    let UiAction::SetPosition(place) = action else {
+        return;
+    };
+    if command != offers::COMMAND_ROUTE_HERE {
+        return;
+    }
+    MODEL.with(|m| m.borrow_mut().route_here(place.at, place.name));
+    if let Err(e) = patiently(|| ui::open_panel(offers::PANEL)) {
+        warn(format!("Cannot open the panel: {e:?}"));
+    }
+    // a run's panel is the run's to draw
+    if !MODEL.with(|m| m.borrow().is_running()) {
+        set_panel(&env());
+        show_limits();
+    }
+}
+
 struct Routing;
 
 impl Guest for Routing {
@@ -493,27 +569,36 @@ impl Guest for Routing {
 
     fn on_event(_e: Event) {}
 
-    fn on_ui(_panel: String, node: String, action: UiAction) {
+    fn on_ui(panel: String, node: String, action: UiAction) {
         // what came before the plugin started, or did not fit a call
         keep_wind();
-        let mut env = env();
-        let listed_for = MODEL.with(|m| (m.borrow().plan().from, m.borrow().plan().leave_ms));
+        if panel == offers::PLACE_PANEL {
+            route_here(&node, action);
+            return;
+        }
+        let env = env();
         let effects = MODEL.with(|m| m.borrow_mut().act(&env, &node, action));
         for e in effects {
             match e {
-                Effect::Start(spec) => start_compute(&spec),
+                Effect::Start(batch) => start_compute(&batch),
                 Effect::PickBoat => pick_boat(),
-                Effect::ChooseBoat(i) => BOATS.with(|b| b.borrow_mut().choose(&StorageFiles, i)),
+                Effect::ChooseBoat(b) => {
+                    let chosen = BOATS.with(|x| x.borrow_mut().choose_spec(&StorageFiles, b));
+                    if let Err(e) = chosen {
+                        MODEL.with(|m| m.borrow_mut().set_note(Level::Warning, &e));
+                    }
+                }
+                Effect::SaveLimits(l) => {
+                    if let Err(e) = l.save(&StorageFiles) {
+                        warn(format!("Cannot keep the limits: {e}"));
+                    }
+                }
                 Effect::Save => save_route(),
                 Effect::Clear => clear_all(),
             }
         }
-        env.boats = BOATS.with(|b| b.borrow().clone());
-        // the forecasts listed are those for the start and the leaving time
-        if MODEL.with(|m| (m.borrow().plan().from, m.borrow().plan().leave_ms)) != listed_for {
-            env = self::env();
-        }
-        set_panel(&env);
+        // as things are after the press: the boat, the places, the wind
+        set_panel(&self::env());
         show_limits();
     }
 

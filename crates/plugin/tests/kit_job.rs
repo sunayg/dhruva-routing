@@ -205,7 +205,7 @@ fn a_new_forecast_run_makes_the_result_stale_and_compute_again_clears_it() {
     let mut r = rig("stale", None);
     let id = seed(&mut r.kit, "gfs-00", RUN_MS);
     assert_eq!(status(&mut r.kit), "none");
-    assert!(has_node(&r.kit, "compute"), "the plan");
+    assert!(has_node(&r.kit, "find"), "the plan");
     compute(&mut r.kit, 1, &uniform_w_spec("")).unwrap();
     assert_eq!(status(&mut r.kit), "fresh");
     assert!(
@@ -252,7 +252,7 @@ fn the_panel_press_and_events_ask_the_charts_nothing() {
         dir,
     };
     r.kit
-        .ui("routing", "compute", dhruva_plugin_testkit::UiAction::Press)
+        .ui("routing", "find", dhruva_plugin_testkit::UiAction::Press)
         .unwrap();
     r.kit.field_replaced("x").unwrap();
     r.kit.chart_time_now().unwrap();

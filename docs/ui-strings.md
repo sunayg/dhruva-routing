@@ -3,13 +3,13 @@
 | Words | Name | Text |
 |---|---|---|
 | 1 | FROM | From |
-| 2 | FROM_BOAT | From · boat |
+| 2 | THE_BOAT | The boat |
+| 1 | THEN | Then |
 | 1 | TO | To |
-| 4 | ADD_STOP | Add stop or via |
+| 3 | ADD_STOP | Add a stop |
 | 1 | REMOVE | Remove |
 | 1 | LEAVE | Leave |
 | 1 | BOAT | Boat |
-| 1 | BOATS | Boats |
 | 4 | BOAT_SAIL_30 | Sailing boat 30 ft |
 | 4 | BOAT_SAIL_35 | Sailing boat 35 ft |
 | 4 | BOAT_SAIL_40 | Sailing boat 40 ft |
@@ -17,35 +17,43 @@
 | 4 | motor_boat | Motor boat 6.5 kn |
 | 9 | LIMITS_UNREADABLE | Limits could not be read, using the usual ones |
 | 1 | COL_TIME | Time |
-| 2 | ADD_BOAT | Add boat |
+| 4 | OPEN_POLAR | Open a polar file |
+| 2 | YOUR_BOAT | Your boat |
 | 1 | WIND | Wind |
-| 1 | RUN | Run |
-| 1 | UNTIL | Until |
-| 1 | COMPUTE | Compute |
-| 1 | KIND_VIA | Via |
-| 1 | KIND_STOP | Stop |
-| 1 | KIND_ROUND | Round |
-| 1 | KIND_GATE | Gate |
+| 2 | FIND_ROUTE | Find route |
+| 3 | FIND_AND_COMPARE | Find and compare |
+| 3 | WHEN_TO_LEAVE | When to leave |
+| 1 | NOW | Now |
+| 5 | AFTER_WIND | After the wind forecast ends |
+| 1 | LIMITS | Limits |
+| 4 | CHART_DEPTH | Your chart's safety depth |
+| 4 | off_land | 0.1 nm off land |
+| 5 | at_least_deep | At least 8 m deep |
+| 3 | back | ‹ Your boat |
+| 5 | back_to_routes | Back to the 3 routes |
+| 9 | new_trip | New trip. This clears the 3 routes you found. |
+| 2 | KIND_VIA | Pass here |
+| 2 | KIND_STOP | Stop here |
+| 4 | KIND_PORT | Leave it to port |
+| 4 | KIND_STARBOARD | Leave it to starboard |
+| 4 | KIND_GATE | Go between two places |
 | 1 | START | Start |
 | 1 | END | End |
 | 2 | FORECAST_END | Forecast end |
-| 1 | KIND | Type |
-| 1 | AT | At |
-| 2 | POINT_A | Point A |
-| 2 | POINT_B | Point B |
-| 3 | WHY_STOP_UNSET | Set every stop |
-| 2 | STAY_H | Stay (h) |
-| 2 | SIDE | Leave to |
-| 1 | SIDE_PORT | Port |
-| 1 | SIDE_STARBOARD | Starboard |
-| 2 | CLEARANCE_NM | Clearance (nm) |
-| 4 | WHY_NO_END | Choose where to go |
+| 4 | stop_stay | Stop here, 12 h |
+| 4 | WHY_NO_END | Pick where to go |
+| 6 | WHY_ON_LAND | Pick a place on the water |
+| 5 | stop_on_land | Stop 1 is on land |
+| 4 | WHY_STOP_UNSET | Pick the second place |
 | 3 | WHY_NO_START | No boat position |
 | 3 | GPS_OLD | No GPS fix |
-| 3 | WHY_NO_BOAT | Add a boat |
-| 3 | WHY_NO_WIND | No forecast here |
 | 2 | WHY_WIND_GONE | Forecast gone |
-| 1 | PICK_WIND | Choose |
+| 4 | TIME_PASSED | That time has passed |
+| 8 | ROUTES_FULL | 6 routes is the most. Remove one first |
+| 8 | ON_LAND_PICK | On land. Pick a place on the water |
+| 4 | ON_LAND_MOVE | On land. Move it |
+| 17 | NO_WIND_HERE | No wind forecast here. Get one from a weather plugin, and it shows up here by itself. |
+| 5 | SET_BY_HAND | Set the wind by hand |
 | 3 | WIND_BY_HAND | Set by hand |
 | 2 | NO_WIND_USED | No wind |
 | 2 | NEEDS_WIND | Needs wind |
@@ -116,6 +124,7 @@
 | 1 | PANEL_TITLE | Routing |
 | 3 | CMD_COMPUTE | Compute a route |
 | 2 | CMD_STATUS | Routing status |
+| 2 | ROUTE_HERE | Route here |
 | 1 | LAYER_ISOCHRONES | Isochrones |
 | 1 | LAYER_ROUTE | Route |
 | 3 | LAYER_LIMITS | Marks and gates |
@@ -169,7 +178,7 @@
 | 4 | of_nm | 31 of 38 nm |
 | 4 | stop_name | Cowes, stop 12 h |
 | 2 | default_stop | Stop 1 |
-| 2 | default_via | Via 2 |
+| 2 | default_via | Point 2 |
 | 4 | hours_min | 7 h 28 min |
 | 3 | forecast_name | GFS 0.25° 06Z |
 | 5 | finding_route | Finding route 2 of 4 |

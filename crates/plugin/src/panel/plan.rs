@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The plan: one list from where to where, and Find route.
+
+use super::*;
+
+/// What a stop's line says about it.
+fn kind_line(r: &Row) -> String {
+    match r.kind {
+        StopKind::Via => text::KIND_VIA.to_string(),
+        StopKind::Stop => text::stop_stay(r.stay_h),
+        StopKind::Port => text::KIND_PORT.to_string(),
+        StopKind::Starboard => text::KIND_STARBOARD.to_string(),
+        StopKind::Gate => text::KIND_GATE.to_string(),
+    }
+}
+
+impl Model {
+    pub(super) fn plan_tree(&self, env: &Env) -> Node {
+        let plan = &self.plan;
+        let start = start_of(plan, env);
+        let mut c = Vec::new();
+        if let (Some(last), false) = (&self.last, new_trip(plan, env))
+            && last.summary.is_offered()
+        {
+            c.push(quiet(
+                "backres",
+                &text::back_to_routes(env.routes.all().len()),
+            ));
+        }
+        // with no start yet there is no wind to miss
+        let no_wind = start.is_some()
+            && env.all_winds().next().is_none()
+            && matches!(plan.wind, WindPick::Auto)
+            && !env.motor();
+        if no_wind {
+            c.push(status("nowind", Level::Warning, text::NO_WIND_HERE));
+            c.push(quiet("byhand", text::SET_BY_HAND));
+        }
+        let from_name = match plan.from {
+            None => Some(text::THE_BOAT),
+            Some(_) => plan.from_name.as_deref(),
+        };
+        c.push(position("from", text::FROM, start, from_name));
+        if plan.from.is_none() && env.gps_old {
+            c.push(status("gps", Level::Warning, text::GPS_OLD));
+        }
+        if plan.from.is_some_and(|f| env.is_on_land(f)) {
+            c.push(status("fromLand", Level::Warning, text::ON_LAND_PICK));
+        }
+        if plan.from.is_some() {
+            c.push(quiet("useboat", text::THE_BOAT));
+        }
+        if !plan.rows.is_empty() {
+            let list = plan
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let land = env.is_on_land(r.at)
+                        || (r.kind == StopKind::Gate && r.b.is_some_and(|b| env.is_on_land(b)));
+                    let detail = if land {
+                        text::ON_LAND_MOVE.to_string()
+                    } else {
+                        kind_line(r)
+                    };
+                    pick_row(&format!("stop{i}"), &r.name(i), vec![words(&detail)], land)
+                })
+                .collect();
+            c.push(rows("stops", text::THEN, list, None).hint("opens", "more"));
+        }
+        c.push(position("to", text::TO, plan.to, plan.to_name.as_deref()));
+        if plan.to.is_some_and(|t| env.is_on_land(t)) {
+            c.push(status("toLand", Level::Warning, text::ON_LAND_PICK));
+        }
+        if plan.to.is_some() && plan.rows.len() < MAX_STOPS {
+            c.push(position("addStop", text::ADD_STOP, None, None));
+        }
+        c.push(self.settings_rows(env, no_wind));
+        if new_trip(plan, env) {
+            let n = env.routes.all().len();
+            c.push(status("newtrip", Level::Info, &text::new_trip(n)));
+        }
+        // Find route is greyed out with its reason, not warned about after
+        // a press.
+        let why = why_off(plan, env);
+        let again = self.last.is_some() && !new_trip(plan, env) && !env.routes.all().is_empty();
+        let label = if again {
+            text::FIND_AND_COMPARE
+        } else {
+            text::FIND_ROUTE
+        };
+        c.push(
+            btn(
+                "find",
+                label,
+                if why.is_none() {
+                    ButtonStyle::Primary
+                } else {
+                    ButtonStyle::Normal
+                },
+            )
+            .off_if(why)
+            .hint("pin", "bottom"),
+        );
+        if let Some((level, t)) = &self.note {
+            c.push(status("note", *level, t));
+        }
+        if env.limits.unreadable {
+            c.push(status("limitsBad", Level::Warning, text::LIMITS_UNREADABLE));
+        }
+        column("root", c)
+    }
+
+    /// Leave, Boat, Wind and Limits: each opens its page.
+    fn settings_rows(&self, env: &Env, no_wind: bool) -> Node {
+        let plan = &self.plan;
+        let mut list = vec![self.leave_row(env)];
+        let boat = env.boats.chosen().map(|b| env.boats.name_of(&b));
+        list.push(pick_row(
+            "boat",
+            text::BOAT,
+            vec![words(boat.as_deref().unwrap_or(text::UNKNOWN_BOAT))],
+            false,
+        ));
+        if !no_wind {
+            list.push(self.wind_row(env));
+        }
+        let l = &env.limits;
+        let mut limits = vec![words(&text::off_land(l.off_land_nm))];
+        limits.push(words(&match l.min_depth_m {
+            Some(m) => text::at_least_deep(m),
+            None => text::CHART_DEPTH.to_string(),
+        }));
+        list.push(pick_row("limits", text::LIMITS, limits, false));
+        let _ = plan;
+        rows("settings", "", list, None).hint("opens", "more")
+    }
+
+    pub(super) fn act_plan(&mut self, env: &Env, id: &str, a: UiAction) -> Vec<Effect> {
+        match (id, a) {
+            ("from", UiAction::SetPosition(p)) => {
+                self.plan.from = Some(pos(p.at));
+                self.plan.from_name = clean_name(p.name);
+            }
+            ("useboat", UiAction::Press) => {
+                self.plan.from = None;
+                self.plan.from_name = None;
+            }
+            ("to", UiAction::SetPosition(p)) => {
+                self.plan.to = Some(pos(p.at));
+                self.plan.to_name = clean_name(p.name);
+            }
+            ("addStop", UiAction::SetPosition(p)) if self.plan.rows.len() < MAX_STOPS => {
+                self.plan.rows.push(Row::new(pos(p.at), clean_name(p.name)));
+            }
+            ("stops", UiAction::PickRow(r)) => {
+                if let Some(i) = r.strip_prefix("stop").and_then(|i| i.parse().ok())
+                    && i < self.plan.rows.len()
+                {
+                    self.view = View::Stop(i);
+                }
+            }
+            ("settings", UiAction::PickRow(r)) => match r.as_str() {
+                "leave" => self.view = View::Leave,
+                "boat" => self.view = View::Boat,
+                "wind" => self.view = View::Wind,
+                "limits" => self.view = View::Limits,
+                _ => {}
+            },
+            ("byhand", UiAction::Press) => self.plan.wind = WindPick::Hand,
+            ("backres", UiAction::Press) => {
+                if let Some(d) = &self.last {
+                    self.view = View::Results(Box::new(d.clone()));
+                }
+            }
+            ("find", UiAction::Press) => return self.compute_press(env),
+            _ => {}
+        }
+        Vec::new()
+    }
+}

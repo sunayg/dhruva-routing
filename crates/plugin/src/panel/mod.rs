@@ -1,0 +1,919 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The panel, as a model that makes a plain tree of nodes for each page:
+//! the plan and its pages, the run, the result and each problem. It follows
+//! the prototype the user approved, with every text in `text.rs`. Native
+//! tests look at the tree; the glue in `plugin.rs` sends it to the host and
+//! does the [`Effect`]s.
+//!
+//! Night, Dusk and the sizes are the host's job, not the plugin's. Times
+//! are typed cells, so the app writes them in the person's zone: the plugin
+//! does not know it.
+//!
+//! **Cancel** while a run goes is the host's: the progress node carries the
+//! job's id, and a press cannot reach the plugin while its job holds it.
+
+mod boat;
+mod leave;
+mod limits_page;
+mod plan;
+mod result;
+mod stop;
+mod wind;
+
+use crate::job::{
+    BatchSpec, BoatSpec, ForecastInfo, Pos, RunSpec, SideSpec, Summary, WaypointSpec, WindSpec,
+};
+use crate::keep::Boats;
+use crate::layers::Mark;
+use crate::limits::Limits;
+use crate::progress::clock_text;
+use crate::routes::{MAX_ROUTES, Routes};
+use crate::text;
+use dhruva_plugin_sdk::prelude::*;
+use isochrone::geo::LatLon as GeoLatLon;
+
+const HOUR_MS: i64 = 3_600_000;
+const DAY_MS: i64 = 86_400_000;
+/// The motor boat's speed until the person sets another, knots.
+const MOTOR_KN: f64 = 8.0;
+/// The wind set by hand until the person sets another.
+const HAND_KN: f64 = 12.0;
+const HAND_FROM_DEG: f64 = 225.0;
+/// A leaving time this far back has gone by: it was picked to the minute.
+const LATE_MS: i64 = 60_000;
+/// The most stops of one trip.
+const MAX_STOPS: usize = 10;
+/// The longest a place's name is in a reason (the app cuts it at 80).
+const MAX_NAME_CHARS: usize = 60;
+
+/// What the panel needs to know from outside, each time it is drawn.
+#[derive(Clone, Debug)]
+pub struct Env {
+    /// The boat's position, if there is a fix.
+    pub boat_fix: Option<Pos>,
+    pub now_ms: i64,
+    pub boats: Boats,
+    /// The wind forecasts that cover the start at the leaving time, the
+    /// newest first.
+    pub forecasts: Vec<ForecastInfo>,
+    /// Those that cover the start, but not the leaving time.
+    pub other_times: Vec<ForecastInfo>,
+    /// A fix came, but it is too old to be the boat's position.
+    pub gps_old: bool,
+    pub limits: Limits,
+    /// The routes found, of one trip.
+    pub routes: Routes,
+    /// The places of the plan that the charts say are on land.
+    pub on_land: Vec<Pos>,
+}
+
+impl Env {
+    /// Nothing known: enough to draw the run and the result.
+    pub fn bare(now_ms: i64) -> Env {
+        Env {
+            boat_fix: None,
+            now_ms,
+            boats: Boats::default(),
+            forecasts: Vec::new(),
+            other_times: Vec::new(),
+            gps_old: false,
+            limits: Limits::default(),
+            routes: Routes::default(),
+            on_land: Vec::new(),
+        }
+    }
+
+    fn motor(&self) -> bool {
+        matches!(self.boats.chosen(), Some(BoatSpec::Motor { .. }))
+    }
+
+    /// Every forecast that covers the start, whenever it is for.
+    fn all_winds(&self) -> impl Iterator<Item = &ForecastInfo> {
+        self.forecasts.iter().chain(&self.other_times)
+    }
+
+    fn is_on_land(&self, at: Pos) -> bool {
+        self.on_land.contains(&at)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopKind {
+    /// Pass through a point.
+    Via,
+    Stop,
+    /// Leave a mark to port.
+    Port,
+    Starboard,
+    /// Pass between two points.
+    Gate,
+}
+
+#[allow(dead_code)] // until its page
+const KINDS: [StopKind; 5] = [
+    StopKind::Via,
+    StopKind::Stop,
+    StopKind::Port,
+    StopKind::Starboard,
+    StopKind::Gate,
+];
+
+/// One stop, via mark or gate, as set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub kind: StopKind,
+    pub at: Pos,
+    /// The second end of a gate.
+    pub b: Option<Pos>,
+    /// The names of the places, when a mark was picked.
+    pub at_name: Option<String>,
+    pub b_name: Option<String>,
+    pub stay_h: f64,
+    pub clearance_nm: f64,
+}
+
+impl Row {
+    fn new(at: Pos, at_name: Option<String>) -> Row {
+        Row {
+            kind: StopKind::Via,
+            at,
+            b: None,
+            at_name,
+            b_name: None,
+            stay_h: 1.0,
+            clearance_nm: 0.2,
+        }
+    }
+
+    /// What the person calls it: the mark's name, or its number.
+    pub fn name(&self, i: usize) -> String {
+        match &self.at_name {
+            Some(n) => n.clone(),
+            None if self.kind == StopKind::Stop => text::default_stop(i + 1),
+            None => text::default_via(i + 1),
+        }
+    }
+}
+
+/// Which wind the person asked for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum WindPick {
+    /// The newest that covers the leaving time.
+    #[default]
+    Auto,
+    /// The forecast the person chose, by field id (not by place in the
+    /// list, which changes when a newer run comes).
+    Field(String),
+    /// Set by hand.
+    Hand,
+    /// None: a motor boat can go without.
+    None,
+}
+
+/// What the person has set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub from: Option<Pos>,
+    pub to: Option<Pos>,
+    /// The names of From and To, when a mark was picked.
+    pub from_name: Option<String>,
+    pub to_name: Option<String>,
+    pub rows: Vec<Row>,
+    /// None: now, the moment Find route is pressed.
+    pub leave_ms: Option<i64>,
+    pub wind: WindPick,
+    pub hand_kn: f64,
+    pub hand_from_deg: f64,
+}
+
+impl Default for Plan {
+    fn default() -> Plan {
+        Plan {
+            from: None,
+            to: None,
+            from_name: None,
+            to_name: None,
+            rows: Vec::new(),
+            leave_ms: None,
+            wind: WindPick::Auto,
+            hand_kn: HAND_KN,
+            hand_from_deg: HAND_FROM_DEG,
+        }
+    }
+}
+
+impl Plan {
+    /// The places the plan names, to ask the charts about. Not the boat's
+    /// own: a coarse chart may have it on land in its berth.
+    pub fn places(&self) -> Vec<Pos> {
+        let mut out: Vec<Pos> = self.from.into_iter().chain(self.to).collect();
+        for r in &self.rows {
+            out.push(r.at);
+            if r.kind == StopKind::Gate {
+                out.extend(r.b);
+            }
+        }
+        out
+    }
+}
+
+/// What Find route asks for.
+#[allow(clippy::large_enum_variant)] // one at a time, made and used at once
+#[derive(Clone, Debug, PartialEq)]
+pub enum ComputeRequest {
+    /// Not yet: why, in a few words.
+    Blocked(String),
+    /// Ready to run with this request.
+    Ready(RunSpec),
+}
+
+/// The wind a run would have.
+enum Wind<'a> {
+    Forecast(&'a ForecastInfo),
+    Hand,
+    /// A motor boat goes without.
+    Calm,
+    /// There is wind here, or the picked one, but not when leaving.
+    NotThen,
+    /// The person chose one and it is no longer in the list.
+    Gone,
+    /// Nothing to sail by.
+    Needs,
+}
+
+fn wind_of<'a>(plan: &Plan, env: &'a Env) -> Wind<'a> {
+    let calm = || if env.motor() { Wind::Calm } else { Wind::Needs };
+    match &plan.wind {
+        WindPick::Hand => Wind::Hand,
+        WindPick::None => calm(),
+        // one that only covers another time is not gone
+        WindPick::Field(id) => match env.forecasts.iter().find(|f| &f.field_id == id) {
+            Some(f) => Wind::Forecast(f),
+            None if env.other_times.iter().any(|f| &f.field_id == id) => Wind::NotThen,
+            None => Wind::Gone,
+        },
+        WindPick::Auto => match env.forecasts.first() {
+            Some(f) => Wind::Forecast(f),
+            None if !env.other_times.is_empty() => Wind::NotThen,
+            None => calm(),
+        },
+    }
+}
+
+/// Where the wind the plan would use ends. None: it does not.
+fn wind_ends_ms(plan: &Plan, env: &Env) -> Option<i64> {
+    match &plan.wind {
+        WindPick::Hand | WindPick::None => None,
+        WindPick::Field(id) => env
+            .all_winds()
+            .find(|f| &f.field_id == id)
+            .map(|f| f.last_valid_ms),
+        WindPick::Auto => env.all_winds().map(|f| f.last_valid_ms).max(),
+    }
+}
+
+/// "ICON 06Z" for each forecast; with the day when two would be alike.
+fn forecast_names(list: &[&ForecastInfo]) -> Vec<String> {
+    let hour = |f: &ForecastInfo| f.run_time_ms.rem_euclid(DAY_MS) / HOUR_MS;
+    let plain: Vec<String> = list
+        .iter()
+        .map(|f| text::forecast_name(&f.model, hour(f)))
+        .collect();
+    list.iter()
+        .zip(&plain)
+        .map(|(f, p)| {
+            if plain.iter().filter(|q| *q == p).count() > 1 {
+                let day = crate::progress::day_name(f.run_time_ms);
+                text::forecast_name_day(&f.model, day, hour(f))
+            } else {
+                p.clone()
+            }
+        })
+        .collect()
+}
+
+fn start_of(plan: &Plan, env: &Env) -> Option<Pos> {
+    plan.from.or(env.boat_fix)
+}
+
+/// The places of the request: what makes it one trip.
+fn waypoints_of(plan: &Plan) -> Vec<WaypointSpec> {
+    plan.rows
+        .iter()
+        .filter_map(|r| {
+            let (at, name) = (r.at, r.at_name.clone());
+            let clearance_nm = r.clearance_nm;
+            let round = |side, name| WaypointSpec::Round {
+                at,
+                side,
+                clearance_nm,
+                name,
+            };
+            Some(match r.kind {
+                StopKind::Via => WaypointSpec::Via { at, name },
+                StopKind::Stop => WaypointSpec::Stop {
+                    at,
+                    name,
+                    stay_h: r.stay_h,
+                },
+                StopKind::Port => round(SideSpec::Port, name),
+                StopKind::Starboard => round(SideSpec::Starboard, name),
+                StopKind::Gate => WaypointSpec::Between {
+                    a: at,
+                    b: r.b?,
+                    clearance_nm,
+                    // both ends named: "A – B"
+                    name: match (&r.at_name, &r.b_name) {
+                        (Some(a), Some(b)) => Some(format!("{a} – {b}")),
+                        _ => None,
+                    },
+                },
+            })
+        })
+        .collect()
+}
+
+/// The request as far as the plan goes, without the checks.
+fn spec_of(plan: &Plan, env: &Env) -> Option<RunSpec> {
+    let mut spec = RunSpec {
+        start: start_of(plan, env)?,
+        end: plan.to?,
+        departure_ms: plan.leave_ms.unwrap_or(env.now_ms),
+        boat: env.boats.chosen().unwrap_or(BoatSpec::Motor {
+            cruise_kn: MOTOR_KN,
+        }),
+        via: Vec::new(),
+        waypoints: waypoints_of(plan),
+        delta_time_s: None,
+        currents: false,
+        waves: false,
+        // the one the panel names, never another
+        wind: match wind_of(plan, env) {
+            Wind::Forecast(f) => WindSpec::Field(f.field_id.clone()),
+            Wind::Hand => WindSpec::Hand {
+                tws_kn: plan.hand_kn,
+                from_deg: plan.hand_from_deg,
+            },
+            Wind::Calm => WindSpec::None,
+            Wind::Gone | Wind::NotThen | Wind::Needs => WindSpec::Best,
+        },
+        min_depth_m: None,
+        clearance_m: None,
+        avoid_unknown: false,
+        end_name: plan.to_name.clone(),
+    };
+    env.limits.apply(&mut spec);
+    Some(spec)
+}
+
+/// The routes kept are of another trip than the one planned.
+fn new_trip(plan: &Plan, env: &Env) -> bool {
+    !env.routes.all().is_empty() && spec_of(plan, env).is_some_and(|s| !env.routes.same_trip(&s))
+}
+
+fn why_off(plan: &Plan, env: &Env) -> Option<String> {
+    let say = |s: &str| Some(s.to_string());
+    let Some(to) = plan.to else {
+        return say(text::WHY_NO_END);
+    };
+    if env.is_on_land(to) || plan.from.is_some_and(|f| env.is_on_land(f)) {
+        return say(text::WHY_ON_LAND);
+    }
+    for (i, r) in plan.rows.iter().enumerate() {
+        let b_on_land = r.kind == StopKind::Gate && r.b.is_some_and(|b| env.is_on_land(b));
+        if env.is_on_land(r.at) || b_on_land {
+            let name: String = r.name(i).chars().take(MAX_NAME_CHARS).collect();
+            return Some(text::stop_on_land(&name));
+        }
+    }
+    if plan
+        .rows
+        .iter()
+        .any(|r| r.kind == StopKind::Gate && r.b.is_none())
+    {
+        return say(text::WHY_STOP_UNSET);
+    }
+    if start_of(plan, env).is_none() {
+        return say(text::WHY_NO_START);
+    }
+    if env.boats.chosen().is_none() {
+        return say(text::UNKNOWN_BOAT);
+    }
+    let wind = wind_of(plan, env);
+    match wind {
+        Wind::Needs => return say(text::NEEDS_WIND),
+        Wind::Gone => return say(text::WHY_WIND_GONE),
+        _ => {}
+    }
+    if plan.leave_ms.is_some_and(|t| t < env.now_ms - LATE_MS) {
+        return say(text::TIME_PASSED);
+    }
+    if matches!(wind, Wind::NotThen) {
+        return say(text::NO_WIND_THEN);
+    }
+    if env.routes.all().len() >= MAX_ROUTES && !new_trip(plan, env) {
+        return say(text::ROUTES_FULL);
+    }
+    None
+}
+
+/// The one place Find route goes through: why not, or the request the job
+/// runs.
+pub fn request_compute(plan: &Plan, env: &Env) -> ComputeRequest {
+    match (why_off(plan, env), spec_of(plan, env)) {
+        (Some(why), _) => ComputeRequest::Blocked(why),
+        (None, Some(spec)) => ComputeRequest::Ready(spec),
+        (None, None) => ComputeRequest::Blocked(text::WHY_NO_END.to_string()),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct RunView {
+    job: u64,
+    stage: String,
+    sub: String,
+    fraction: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProblemKind {
+    Cancelled,
+    Background,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Done {
+    summary: Summary,
+    /// How old a result kept from before is.
+    age_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum View {
+    Plan,
+    /// When to leave.
+    Leave,
+    Boat,
+    Wind,
+    Limits,
+    /// One stop of the plan.
+    Stop(usize),
+    Running(RunView),
+    Results(Box<Done>),
+    Problem {
+        text: String,
+        kind: ProblemKind,
+    },
+}
+
+/// What the glue does for a press.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    /// Open the file picker for a polar.
+    PickBoat,
+    ChooseBoat(BoatSpec),
+    /// Keep these limits.
+    SaveLimits(Limits),
+    /// Start the compute job with this request (`jobs.start`).
+    Start(BatchSpec),
+    /// Propose the result as a draft route.
+    Save,
+    /// Take the run off the chart.
+    Clear,
+}
+
+pub struct Model {
+    plan: Plan,
+    view: View,
+    stale: bool,
+    drafted: bool,
+    note: Option<(Level, String)>,
+    last: Option<Done>,
+    #[allow(dead_code)] // until its page
+    motor_kn: f64,
+}
+
+impl Default for Model {
+    fn default() -> Model {
+        Model::new()
+    }
+}
+
+fn pos(p: LatLon) -> Pos {
+    Pos {
+        lat_deg: p.lat_deg,
+        lon_deg: p.lon_deg,
+    }
+}
+
+/// A picked mark's name: none if it is empty or only blanks.
+fn clean_name(n: Option<String>) -> Option<String> {
+    n.map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
+}
+
+fn wit(p: Pos) -> LatLon {
+    LatLon {
+        lat_deg: p.lat_deg,
+        lon_deg: p.lon_deg,
+    }
+}
+
+fn geo(p: Pos) -> GeoLatLon {
+    GeoLatLon {
+        lat_deg: p.lat_deg,
+        lon_deg: p.lon_deg,
+    }
+}
+
+fn node(id: &str, kind: UiKind) -> Node {
+    Node::new(id, kind, Vec::new())
+}
+
+fn txt(id: &str, s: &str, style: TextStyle) -> Node {
+    node(
+        id,
+        UiKind::Text(UiText {
+            text: s.to_string(),
+            style,
+        }),
+    )
+}
+
+#[allow(dead_code)] // until its page
+fn caption(id: &str, s: &str) -> Node {
+    txt(id, s, TextStyle::Caption)
+}
+
+fn status(id: &str, level: Level, s: &str) -> Node {
+    node(
+        id,
+        UiKind::Status(UiStatus {
+            level,
+            text: s.to_string(),
+        }),
+    )
+}
+
+fn btn(id: &str, label: &str, style: ButtonStyle) -> Node {
+    node(
+        id,
+        UiKind::Button(UiButton {
+            label: label.to_string(),
+            style,
+        }),
+    )
+}
+
+/// A lesser action, drawn as plain text.
+fn quiet(id: &str, label: &str) -> Node {
+    btn(id, label, ButtonStyle::Normal).hint("look", "quiet")
+}
+
+/// The page's title, which goes back to the plan.
+fn back(title: &str) -> Node {
+    quiet("back", &text::back(title))
+}
+
+fn column(id: &str, children: Vec<Node>) -> Node {
+    Node::new(id, UiKind::Column, children)
+}
+
+fn row(id: &str, children: Vec<Node>) -> Node {
+    Node::new(id, UiKind::Row, children)
+}
+
+fn position(id: &str, label: &str, at: Option<Pos>, name: Option<&str>) -> Node {
+    node(
+        id,
+        UiKind::Position(UiPosition {
+            label: label.to_string(),
+            at: at.map(wit),
+            // shown instead of the coordinates
+            name: name.filter(|_| at.is_some()).map(str::to_string),
+        }),
+    )
+    .hint("look", "row")
+}
+
+#[allow(dead_code)] // until its page
+fn number(id: &str, label: &str, v: f64, (min, max, step): (f64, f64, f64), q: Quantity) -> Node {
+    node(
+        id,
+        UiKind::Number(UiNumber {
+            label: label.to_string(),
+            value: v,
+            min,
+            max,
+            step,
+            quantity: q,
+            slider: false,
+        }),
+    )
+}
+
+fn pick_row(id: &str, title: &str, detail: Vec<Cell>, warn: bool) -> UiRow {
+    UiRow {
+        id: id.to_string(),
+        title: title.to_string(),
+        detail,
+        value: None,
+        level: if warn { Level::Warning } else { Level::Info },
+    }
+}
+
+fn rows(id: &str, label: &str, list: Vec<UiRow>, selected: Option<String>) -> Node {
+    node(
+        id,
+        UiKind::Rows(UiRows {
+            label: label.to_string(),
+            rows: list,
+            selected,
+        }),
+    )
+}
+
+fn words(s: &str) -> Cell {
+    Cell::Text(s.to_string())
+}
+
+impl Model {
+    pub fn new() -> Model {
+        Model {
+            plan: Plan::default(),
+            view: View::Plan,
+            stale: false,
+            drafted: false,
+            note: None,
+            last: None,
+            motor_kn: MOTOR_KN,
+        }
+    }
+
+    /// A short line under Find route (a refused pick, for instance).
+    pub fn set_note(&mut self, level: Level, line: &str) {
+        self.note = Some((level, line.to_string()));
+    }
+
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    /// Why Find route is off, if it is.
+    pub fn why_off(&self, env: &Env) -> Option<String> {
+        why_off(&self.plan, env)
+    }
+
+    /// The last good result (kept while a later run fails).
+    pub fn last_result(&self) -> Option<&Summary> {
+        self.last.as_ref().map(|d| &d.summary)
+    }
+
+    /// Forgets the result (Clear): back to the plan.
+    pub fn forget_result(&mut self) {
+        self.last = None;
+        self.drafted = false;
+        self.view = View::Plan;
+    }
+
+    pub fn is_running(&self) -> bool {
+        matches!(self.view, View::Running(_))
+    }
+
+    pub fn is_done(&self) -> bool {
+        matches!(self.view, View::Results(_))
+    }
+
+    pub fn set_stale(&mut self, stale: bool) {
+        self.stale = stale;
+    }
+
+    pub fn mark_drafted(&mut self) {
+        self.drafted = true;
+    }
+
+    pub fn is_drafted(&self) -> bool {
+        self.drafted
+    }
+
+    /// "Route here" on a tapped place: that place is where to go, and the
+    /// stops of the plan before are gone. A run is left alone.
+    pub fn route_here(&mut self, at: LatLon, name: Option<String>) {
+        if self.is_running() {
+            return;
+        }
+        self.plan.to = Some(pos(at));
+        self.plan.to_name = clean_name(name);
+        self.plan.rows.clear();
+        self.note = None;
+        self.view = View::Plan;
+    }
+
+    // ----------------------------------------------------------- the run
+
+    pub fn start_run(&mut self, job: u64) {
+        self.note = None;
+        self.drafted = false;
+        self.view = View::Running(RunView {
+            job,
+            stage: text::LOADING_WEATHER.to_string(),
+            sub: String::new(),
+            fraction: None,
+        });
+    }
+
+    /// A line of the job's progress: a stage line, or "<time> · <n> nm to
+    /// go" with a fraction.
+    pub fn run_report(&mut self, fraction: Option<f32>, line: &str) {
+        if let View::Running(r) = &mut self.view {
+            if line == text::LOADING_WEATHER || line == text::CHECKING_CHARTS {
+                r.stage = line.to_string();
+                r.sub.clear();
+                r.fraction = None;
+            } else {
+                r.stage = text::BUILDING.to_string();
+                r.sub = line.to_string();
+                r.fraction = fraction;
+            }
+        }
+    }
+
+    /// The run ended with this summary. A result is shown (and kept as the
+    /// last good one); anything else is shown as a problem and the last
+    /// good result stays.
+    pub fn finish(&mut self, s: Summary, age_ms: Option<i64>) {
+        self.note = None;
+        if s.is_offered() {
+            let done = Done { summary: s, age_ms };
+            self.last = Some(done.clone());
+            self.drafted = false;
+            self.view = View::Results(Box::new(done));
+        } else {
+            let kind = if s.status == "cancelled" {
+                ProblemKind::Cancelled
+            } else {
+                ProblemKind::Other
+            };
+            self.view = View::Problem {
+                text: s.message,
+                kind,
+            };
+        }
+    }
+
+    /// The job ended with an error text.
+    pub fn fail(&mut self, why: &str) {
+        self.note = None;
+        self.view = View::Problem {
+            text: why.to_string(),
+            kind: ProblemKind::Other,
+        };
+    }
+
+    /// A run was cut short: the app was in the background.
+    pub fn background_stop(&mut self) {
+        self.view = View::Problem {
+            text: text::BACKGROUND_STOP.to_string(),
+            kind: ProblemKind::Background,
+        };
+    }
+
+    // ------------------------------------------------------------ marks
+
+    /// The circles and gate lines to draw. Before a run: those the person
+    /// has set. After: the circles, and the gates the run made.
+    pub fn marks(&self) -> Vec<Mark> {
+        let mut out = Vec::new();
+        let done = match &self.view {
+            View::Results(d) => Some(&d.summary),
+            _ => None,
+        };
+        for r in &self.plan.rows {
+            match (r.kind, r.b) {
+                (StopKind::Port | StopKind::Starboard, _) => out.push(Mark::Circle {
+                    at: geo(r.at),
+                    radius_nm: r.clearance_nm,
+                }),
+                (StopKind::Gate, Some(b)) if done.is_none() => out.push(Mark::Gate {
+                    a: geo(r.at),
+                    b: geo(b),
+                }),
+                _ => {}
+            }
+        }
+        if let Some(s) = done {
+            for g in &s.gates {
+                out.push(Mark::Gate {
+                    a: GeoLatLon {
+                        lat_deg: g.a_lat_deg,
+                        lon_deg: g.a_lon_deg,
+                    },
+                    b: GeoLatLon {
+                        lat_deg: g.b_lat_deg,
+                        lon_deg: g.b_lon_deg,
+                    },
+                });
+            }
+        }
+        out
+    }
+
+    // ------------------------------------------------------------ presses
+
+    /// A press, a pick or a typed value. What the glue must do, if
+    /// anything.
+    pub fn act(&mut self, env: &Env, id: &str, a: UiAction) -> Vec<Effect> {
+        if self.is_running() {
+            return Vec::new();
+        }
+        // a note goes at the next change
+        self.note = None;
+        if id == "back" || id == "done" {
+            self.view = View::Plan;
+            return Vec::new();
+        }
+        match &self.view {
+            View::Plan => return self.act_plan(env, id, a),
+            View::Leave => self.act_leave(env, id, a),
+            View::Boat => return self.act_boat(env, id, a),
+            View::Wind => self.act_wind(env, id, a),
+            View::Limits => return self.act_limits(env, id, a),
+            View::Stop(i) => {
+                let i = *i;
+                self.act_stop(i, id, a);
+            }
+            View::Results(_) => return self.act_done(id),
+            View::Problem { .. } => return self.act_problem(env, id),
+            View::Running(_) => {}
+        }
+        Vec::new()
+    }
+
+    fn compute_press(&mut self, env: &Env) -> Vec<Effect> {
+        match request_compute(&self.plan, env) {
+            // The button was off, so the person was told why; a press that
+            // crosses with an update is dropped, and the panel drawn again
+            // says why.
+            ComputeRequest::Blocked(_) => Vec::new(),
+            ComputeRequest::Ready(spec) => {
+                vec![Effect::Start(BatchSpec { runs: vec![spec] })]
+            }
+        }
+    }
+
+    /// The host would not start the job: busy (one is running), or
+    /// another refusal.
+    pub fn start_refused(&mut self, busy: bool) {
+        let line = if busy { text::BUSY } else { text::CANNOT_START };
+        self.note = Some((Level::Warning, line.to_string()));
+    }
+
+    fn act_done(&mut self, id: &str) -> Vec<Effect> {
+        match id {
+            "save" if !self.drafted => vec![Effect::Save],
+            "edit" => {
+                self.view = View::Plan;
+                Vec::new()
+            }
+            "clear" => {
+                self.view = View::Plan;
+                vec![Effect::Clear]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn act_problem(&mut self, env: &Env, id: &str) -> Vec<Effect> {
+        match id {
+            "again" => {
+                self.view = View::Plan;
+                self.compute_press(env)
+            }
+            "edit" => {
+                self.view = View::Plan;
+                Vec::new()
+            }
+            "clear" => {
+                self.view = View::Plan;
+                vec![Effect::Clear]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    // -------------------------------------------------------------- trees
+
+    pub fn tree(&self, env: &Env) -> Node {
+        match &self.view {
+            View::Plan => self.plan_tree(env),
+            View::Leave => self.leave_tree(env),
+            View::Boat => self.boat_tree(env),
+            View::Wind => self.wind_tree(env),
+            View::Limits => self.limits_tree(env),
+            View::Stop(i) => self.stop_tree(*i),
+            View::Running(r) => result::run_tree(r),
+            View::Results(d) => self.done_tree(d),
+            View::Problem { text, kind } => result::problem_tree(text, *kind),
+        }
+    }
+}
