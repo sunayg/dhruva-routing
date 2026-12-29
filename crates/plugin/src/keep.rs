@@ -6,8 +6,9 @@
 //! The folder needs no permission. Everything is read through [`Files`], so
 //! it runs natively in tests; the real one is in `plugin.rs`.
 
-use crate::job::Summary;
+use crate::job::{BoatSpec, Summary};
 use crate::text;
+use crate::typical;
 use polar::Polar;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -70,14 +71,20 @@ struct Entry {
 #[derive(Default, Serialize, Deserialize)]
 struct BoatsOnDisk {
     boats: Vec<Entry>,
+    /// Where the chosen file was; lists from before have only this.
+    #[serde(default)]
     chosen: usize,
+    #[serde(default)]
+    pick: Option<BoatSpec>,
 }
 
-/// The boats kept, with one chosen.
+/// The polar files kept, and the boat chosen.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Boats {
     boats: Vec<Entry>,
-    chosen: usize,
+    /// Never changed for the person: a chosen file that has gone stays
+    /// chosen, and there is no boat until they pick one.
+    pick: Option<BoatSpec>,
 }
 
 /// A name that is safe as a file in the folder.
@@ -107,22 +114,23 @@ impl Boats {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        let chosen_file = disk.boats.get(disk.chosen).map(|e| e.file.clone());
-        let boats: Vec<Entry> = disk
+        let pick = disk.pick.or_else(|| {
+            let e = disk.boats.get(disk.chosen)?;
+            Some(BoatSpec::File(e.file.clone()))
+        });
+        let boats = disk
             .boats
             .into_iter()
             .filter(|e| files.exists(&e.file))
             .collect();
-        let chosen = chosen_file
-            .and_then(|f| boats.iter().position(|e| e.file == f))
-            .unwrap_or(0);
-        Boats { boats, chosen }
+        Boats { boats, pick }
     }
 
     fn save(&self, files: &dyn Files) -> Result<(), String> {
         let disk = BoatsOnDisk {
             boats: self.boats.clone(),
-            chosen: self.chosen,
+            chosen: self.chosen_index().unwrap_or(0),
+            pick: self.pick.clone(),
         };
         let bytes = serde_json::to_vec(&disk).map_err(|e| e.to_string())?;
         files.write(BOATS_FILE, &bytes)
@@ -140,8 +148,30 @@ impl Boats {
         self.boats.iter().map(|e| e.name.as_str()).collect()
     }
 
+    /// The boat to route with. None until the person picks one.
+    pub fn chosen(&self) -> Option<BoatSpec> {
+        match self.pick.as_ref()? {
+            BoatSpec::File(_) => self.chosen_file().map(|f| BoatSpec::File(f.to_string())),
+            BoatSpec::Typical(id) => typical::by_id(id).map(|_| BoatSpec::Typical(id.clone())),
+            motor @ BoatSpec::Motor { .. } => Some(motor.clone()),
+        }
+    }
+
+    /// Chooses any boat: a kept file, a typical one or a motor boat.
+    pub fn choose_spec(&mut self, files: &dyn Files, b: BoatSpec) -> Result<(), String> {
+        let before = self.pick.replace(b);
+        self.save(files).map_err(|_| {
+            self.pick = before;
+            text::POLAR_NOT_KEPT.to_string()
+        })
+    }
+
+    /// The chosen file's place in the list, when a file is chosen.
     pub fn chosen_index(&self) -> Option<usize> {
-        (!self.boats.is_empty()).then(|| self.chosen.min(self.boats.len() - 1))
+        let Some(BoatSpec::File(f)) = &self.pick else {
+            return None;
+        };
+        self.boats.iter().position(|e| &e.file == f)
     }
 
     pub fn chosen_name(&self) -> Option<&str> {
@@ -178,7 +208,7 @@ impl Boats {
         let file = self.boats[at].file.clone();
         let before = self.clone();
         let result = files.write(&file, bytes).and_then(|()| {
-            self.chosen = at;
+            self.pick = Some(BoatSpec::File(file.clone()));
             self.save(files)
         });
         if result.is_err() {
@@ -188,11 +218,11 @@ impl Boats {
         Ok(at)
     }
 
-    /// Chooses a boat; a place past the end changes nothing.
+    /// Chooses a kept file; a place past the end changes nothing.
     pub fn choose(&mut self, files: &dyn Files, i: usize) {
-        if i < self.boats.len() && i != self.chosen {
-            self.chosen = i;
-            let _ = self.save(files);
+        if let Some(e) = self.boats.get(i) {
+            let file = e.file.clone();
+            let _ = self.choose_spec(files, BoatSpec::File(file));
         }
     }
 }

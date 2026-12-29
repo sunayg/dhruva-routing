@@ -19,6 +19,7 @@ use crate::digest::{self, Digest};
 use crate::fields::{Choice, FieldSource, FieldWeather, Limits, Want, WeatherProblem};
 use crate::progress::{CHECKING_CHARTS, LOADING_WEATHER, Reporter, clock_text};
 use crate::text;
+use crate::typical;
 use dhruva_plugin_sdk::dhruva::plugin::chart_query::{
     CheckOptions, MaskArea, SafetyGrid, Segment, SegmentResult,
 };
@@ -599,9 +600,21 @@ fn check_numbers(spec: &RunSpec) -> Result<(), String> {
 }
 
 fn boat_from(host: &dyn Host, boat: &BoatSpec) -> Result<BoatModel, String> {
+    let sail = |polar| {
+        Ok(BoatModel::Sail(Boat {
+            polars: vec![polar],
+        }))
+    };
     let name = match boat {
         BoatSpec::File(name) => name,
-        BoatSpec::Typical(_) => return Err(text::UNKNOWN_BOAT.to_string()),
+        BoatSpec::Typical(id) => {
+            let t = typical::by_id(id).ok_or_else(|| text::UNKNOWN_BOAT.to_string())?;
+            let name = format!("{id}.pol");
+            return sail(
+                Polar::open_bytes(&name, t.pol.as_bytes())
+                    .map_err(|_| text::polar_unusable(t.name))?,
+            );
+        }
         BoatSpec::Motor { cruise_kn } => {
             return Ok(BoatModel::Power(PowerProfile {
                 cruise_kn: *cruise_kn,
@@ -621,9 +634,7 @@ fn boat_from(host: &dyn Host, boat: &BoatSpec) -> Result<BoatModel, String> {
         .read_file(name)
         .map_err(|e| text::polar_unreadable(name, &e))?;
     let polar = Polar::open_bytes(name, &bytes).map_err(|_| text::polar_unusable(name))?;
-    Ok(BoatModel::Sail(Boat {
-        polars: vec![polar],
-    }))
+    sail(polar)
 }
 
 /// The settings of a run: Dhruva's own new-route defaults, then what the

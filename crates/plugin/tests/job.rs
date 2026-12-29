@@ -834,3 +834,15 @@ fn bad_numbers_are_refused() {
     }
     assert_eq!(h.chart_calls.get(), 0);
 }
+
+#[test]
+fn a_typical_boat_sails_without_a_file() {
+    let h = FakeHost::uniform_w();
+    let spec = uniform_w_spec("");
+    let mut v: serde_json::Value = serde_json::from_str(&spec).unwrap();
+    v["boat"] = serde_json::json!({"typical": "sail-35"});
+    let s = run(&h, &v.to_string()).unwrap();
+    assert_eq!(s.status, "reached", "{}", s.message);
+    v["boat"] = serde_json::json!({"typical": "sail-99"});
+    assert_eq!(run(&h, &v.to_string()).unwrap_err(), "Pick your boat");
+}

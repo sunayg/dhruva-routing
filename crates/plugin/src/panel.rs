@@ -10,7 +10,7 @@
 //! **Cancel** while a run goes is the host's: the progress node carries the
 //! job's id, and a press cannot reach the plugin while its job holds it.
 
-use crate::job::{BoatSpec, ForecastInfo, Pos, RunSpec, SideSpec, Summary, WaypointSpec, WindSpec};
+use crate::job::{ForecastInfo, Pos, RunSpec, SideSpec, Summary, WaypointSpec, WindSpec};
 use crate::keep::Boats;
 use crate::layers::Mark;
 use crate::progress::{clock_text, day_name};
@@ -181,7 +181,7 @@ fn why_off(plan: &Plan, env: &Env) -> Option<&'static str> {
         Some(text::WHY_NO_END)
     } else if start_of(plan, env).is_none() {
         Some(text::WHY_NO_START)
-    } else if env.boats.chosen_file().is_none() {
+    } else if env.boats.chosen().is_none() {
         Some(text::WHY_NO_BOAT)
     } else if env.forecasts.is_empty() {
         Some(text::WHY_NO_WIND)
@@ -200,8 +200,7 @@ pub fn request_compute(plan: &Plan, env: &Env) -> ComputeRequest {
     if let Some(why) = why_off(plan, env) {
         return ComputeRequest::Blocked(why);
     }
-    let (Some(start), Some(end), Some(polar)) =
-        (start_of(plan, env), plan.to, env.boats.chosen_file())
+    let (Some(start), Some(end), Some(boat)) = (start_of(plan, env), plan.to, env.boats.chosen())
     else {
         return ComputeRequest::Blocked(text::WHY_NO_END);
     };
@@ -243,7 +242,7 @@ pub fn request_compute(plan: &Plan, env: &Env) -> ComputeRequest {
         start,
         end,
         departure_ms: plan.leave_ms.unwrap_or(env.now_ms),
-        boat: BoatSpec::File(polar.to_string()),
+        boat,
         via: Vec::new(),
         waypoints,
         delta_time_s: None,
