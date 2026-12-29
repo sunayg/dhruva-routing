@@ -12,8 +12,8 @@ use isochrone::geo::LatLon;
 use isochrone::hazards::SegmentClass;
 use isochrone::result::Warning;
 use routing_plugin::job::{
-    BUDGET_BYTES, Summary, describe_trip_warning, describe_warning, engine_budget_bytes,
-    longest_passage_ms, run_compute,
+    BUDGET_BYTES, BatchDone, Summary, describe_trip_warning, describe_warning, engine_budget_bytes,
+    longest_passage_ms, run_batch, run_compute,
 };
 use serde_json::json;
 
@@ -674,4 +674,92 @@ fn the_request_settings_reach_the_engines_config() {
     let c = config_for(&plain, boat());
     assert!(!c.currents && !c.hazard.avoid_unknown);
     assert_eq!(c.hazard.min_depth_m, 0.0);
+}
+
+// ------------------------------------------------------- several in one job
+
+fn batch(specs: &[String]) -> String {
+    format!(r#"{{"runs":[{}]}}"#, specs.join(","))
+}
+
+fn hourly(n: i64) -> Vec<String> {
+    (0..n).map(|i| spec_at(T0 + i * 3_600_000, "")).collect()
+}
+
+fn run_many(host: &FakeHost, spec: &str) -> (BatchDone, Vec<usize>) {
+    let mut seen = Vec::new();
+    let d = run_batch(host, spec, &mut |i, _| seen.push(i)).unwrap();
+    (d, seen)
+}
+
+fn places(d: &BatchDone) -> Vec<usize> {
+    d.done.iter().map(|(i, _)| *i).collect()
+}
+
+#[test]
+fn one_run_is_the_same_as_before() {
+    let one = run(&FakeHost::uniform_w(), &uniform_w_spec("")).unwrap();
+    let h = FakeHost::uniform_w();
+    let (d, seen) = run_many(&h, &batch(&hourly(1)));
+    assert_eq!(seen, [0]);
+    assert_eq!(d.done[0].1.summary, one);
+    assert!(d.failed.is_empty() && !d.cancelled);
+}
+
+#[test]
+fn four_runs_give_four_routes_in_order_and_progress_never_goes_back() {
+    let h = FakeHost::uniform_w();
+    let (d, seen) = run_many(&h, &batch(&hourly(4)));
+    assert_eq!(seen, [0, 1, 2, 3]);
+    assert_eq!(places(&d), [0, 1, 2, 3]);
+    for (i, done) in &d.done {
+        assert_eq!(done.summary.departure_ms, T0 + *i as i64 * 3_600_000);
+    }
+    let said = h.said.borrow();
+    let at: Vec<f32> = said.iter().filter_map(|(f, _)| *f).collect();
+    assert!(at.windows(2).all(|w| w[0] <= w[1]), "{at:?}");
+    assert!(*at.last().unwrap() > 0.9);
+    assert!(
+        said.iter().any(|(_, t)| t == "Finding route 2 of 4"),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn cancel_in_the_third_keeps_two() {
+    let h = FakeHost::uniform_w();
+    h.cancel_at_fraction.set(Some(0.55));
+    let (d, _) = run_many(&h, &batch(&hourly(4)));
+    assert!(d.cancelled);
+    assert_eq!(places(&d), [0, 1]);
+}
+
+#[test]
+fn too_big_in_the_third_keeps_the_others() {
+    let mut h = FakeHost::uniform_w();
+    giant_forecast(&mut h);
+    // the giant one is the newer: the small routes name theirs
+    let mut specs: Vec<String> = (0..4)
+        .map(|i| spec_at(T0 + i * 3_600_000, r#","wind_field":"w1""#))
+        .collect();
+    specs[2] = r#"{"start":{"lat_deg":30.0,"lon_deg":-30.0},
+        "end":{"lat_deg":35.0,"lon_deg":-10.0},
+        "departure_ms":1798761600000,"polar":"cruiser-35ft.pol",
+        "delta_time_s":3600,"currents":true,"waves":true}"#
+        .to_string();
+    let (d, _) = run_many(&h, &batch(&specs));
+    assert_eq!(places(&d), [0, 1, 3]);
+    assert_eq!(d.failed, [(2, "Too big: larger step or area".to_string())]);
+}
+
+#[test]
+fn no_runs_or_seven_are_refused() {
+    let h = FakeHost::uniform_w();
+    for n in [0, 7] {
+        assert!(
+            run_batch(&h, &batch(&hourly(n)), &mut |_, _| {}).is_err(),
+            "{n}"
+        );
+    }
+    assert_eq!(h.chart_calls.get(), 0);
 }

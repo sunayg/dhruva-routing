@@ -197,10 +197,18 @@ fn spec(polar: &str) -> String {
     )
 }
 
+fn batch_of(spec: &str) -> String {
+    format!(r#"{{"runs":[{spec}]}}"#)
+}
+
 fn run_job(kit: &mut Kit, job: u64) -> routing_plugin::job::Summary {
     let polar = kit_polar(kit);
-    kit.job(job, "compute", &[("spec", Value::Text(spec(&polar)))])
-        .unwrap();
+    kit.job(
+        job,
+        "compute",
+        &[("spec", Value::Text(batch_of(&spec(&polar))))],
+    )
+    .unwrap();
     summary(kit)
 }
 
@@ -489,7 +497,11 @@ fn a_cancelled_run_is_a_status_with_compute_again_and_clear() {
     kit.cancel_job(8);
     let polar = kit_polar(&kit);
     let v = kit
-        .job(8, "compute", &[("spec", Value::Text(spec(&polar)))])
+        .job(
+            8,
+            "compute",
+            &[("spec", Value::Text(batch_of(&spec(&polar))))],
+        )
         .unwrap();
     assert_eq!(text(v), "Cancelled");
     assert_eq!(summary(&mut kit).status, "cancelled");
@@ -564,7 +576,7 @@ fn started_spec(kit: &Kit) -> serde_json::Value {
         .iter()
         .find(|(k, _)| k == "spec")
         .expect("a spec");
-    serde_json::from_str(&text(v.clone())).unwrap()
+    serde_json::from_str::<serde_json::Value>(&text(v.clone())).unwrap()["runs"][0].clone()
 }
 
 #[test]

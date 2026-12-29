@@ -8,7 +8,7 @@ use crate::chart::ChartCalls;
 use crate::drafts::route_draft;
 use crate::fields::{FieldSource, wind_choices};
 use crate::gps;
-use crate::job::{ForecastInfo, Host, JobIo, Pos, run_compute};
+use crate::job::{BatchSpec, Done, ForecastInfo, Host, JobIo, Pos, run_batch};
 use crate::keep::{self, Boats, Files, Last};
 use crate::layers::{self as lay, limit_features, route_features};
 use crate::offers;
@@ -173,7 +173,10 @@ fn show_all() {
 /// Compute: starts the job. The job runs after this press returns; a
 /// refusal is a short line on the panel.
 fn start_compute(spec: &crate::job::RunSpec) {
-    let Ok(json) = serde_json::to_string(spec) else {
+    let batch = BatchSpec {
+        runs: vec![spec.clone()],
+    };
+    let Ok(json) = serde_json::to_string(&batch) else {
         return;
     };
     let args = [("spec".to_string(), Value::Text(json))];
@@ -377,6 +380,21 @@ fn text_arg<'a>(args: &'a [Arg], name: &str) -> Result<&'a str, String> {
     }
 }
 
+/// A run of the job ended: it is shown, and kept if it can be offered.
+/// A cancelled or failed run leaves the last result as it was.
+fn route_ended(done: &Done) {
+    #[cfg(feature = "test-probe")]
+    LAST_SUMMARY.with(|s| {
+        *s.borrow_mut() = serde_json::to_string(&done.summary).unwrap_or_default();
+    });
+    MODEL.with(|m| m.borrow_mut().finish(done.summary.clone(), None));
+    if done.summary.is_offered() {
+        STATE.with(|s| s.borrow_mut().finished(done.used.clone()));
+        keep_last();
+        show_route();
+    }
+}
+
 struct Routing;
 
 impl Guest for Routing {
@@ -461,33 +479,32 @@ impl Guest for Routing {
                 let _ = patiently(|| layers::remove_layer(lay::ISOCHRONES));
                 let _ = patiently(|| layers::remove_layer(lay::ROUTE));
                 set_panel(&Env::bare(now_ms()));
-                let result = run_compute(&host, spec);
+                // the one line the job answers with
+                let mut said: Option<Result<String, String>> = None;
+                let result = run_batch(&host, spec, &mut |_, done| {
+                    said = Some(done.summary.answer());
+                    route_ended(done);
+                });
                 keep::clear_running(&StorageFiles);
-                match result {
-                    Ok(done) => {
-                        #[cfg(feature = "test-probe")]
-                        LAST_SUMMARY.with(|s| {
-                            *s.borrow_mut() =
-                                serde_json::to_string(&done.summary).unwrap_or_default();
-                        });
-                        let offered = done.summary.is_offered();
-                        MODEL.with(|m| m.borrow_mut().finish(done.summary.clone(), None));
-                        // Only a result is kept; a cancelled or failed run
-                        // leaves the last result as it was.
-                        if offered {
-                            STATE.with(|s| s.borrow_mut().finished(done.used.clone()));
-                            keep_last();
-                            show_route();
-                        }
-                        show_all();
-                        done.summary.answer().map(Value::Text)
-                    }
-                    Err(e) => {
-                        MODEL.with(|m| m.borrow_mut().fail(&e));
-                        show_all();
-                        Err(e)
-                    }
+                let answer = match result {
+                    Ok(batch) => match said {
+                        Some(a) if a.is_ok() || batch.done.is_empty() => a,
+                        _ if !batch.done.is_empty() => Ok(text::routes_found(batch.done.len())),
+                        _ => Err(batch
+                            .failed
+                            .first()
+                            .map_or_else(|| text::CANCELLED.to_string(), |(_, why)| why.clone())),
+                    },
+                    Err(e) => Err(e),
+                };
+                // a run with no summary at all (no wind, no charts) shows why
+                if let Err(why) = &answer
+                    && MODEL.with(|m| m.borrow().is_running())
+                {
+                    MODEL.with(|m| m.borrow_mut().fail(why));
                 }
+                show_all();
+                answer.map(Value::Text)
             }
             #[cfg(feature = "test-probe")]
             offers::JOB_TEST_GOLDEN => test_golden(&args),

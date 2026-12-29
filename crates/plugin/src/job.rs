@@ -19,6 +19,11 @@ use crate::digest::{self, Digest};
 use crate::fields::{Choice, FieldSource, FieldWeather, Limits, Want, WeatherProblem};
 use crate::progress::{CHECKING_CHARTS, LOADING_WEATHER, Reporter, clock_text};
 use crate::text;
+use dhruva_plugin_sdk::dhruva::plugin::chart_query::{
+    CheckOptions, MaskArea, SafetyGrid, Segment, SegmentResult,
+};
+use dhruva_plugin_sdk::dhruva::plugin::fields::{Bbox, FieldInfo, GridSet};
+use dhruva_plugin_sdk::dhruva::plugin::types::HostError;
 use dhruva_plugin_sdk::prelude::timed_layers::TimedFeature;
 use isochrone::config::{BoatModel, Config, Step};
 use isochrone::geo::{LatLon, gc_distance_nm};
@@ -735,11 +740,158 @@ fn push_unique(v: &mut Vec<WarningOut>, w: WarningOut) {
     }
 }
 
+/// The most routes one job makes.
+pub const MAX_RUNS: usize = 6;
+
+/// The job's `spec` argument: the routes to make, one after the other.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BatchSpec {
+    pub runs: Vec<RunSpec>,
+}
+
+/// What a job of several routes came to. A route's place in the request is
+/// with it.
+#[derive(Clone, Debug, Default)]
+pub struct BatchDone {
+    /// The routes that can be offered.
+    pub done: Vec<(usize, Done)>,
+    /// Why each of the others has none.
+    pub failed: Vec<(usize, String)>,
+    /// The person stopped the job: the routes made before stay.
+    pub cancelled: bool,
+}
+
+/// One run's share of a job: its progress is a part of the whole bar, and
+/// its clock starts with it.
+struct Part<'a, H: Host> {
+    host: &'a H,
+    index: usize,
+    of: usize,
+    started_s: f64,
+}
+
+impl<H: Host> JobIo for Part<'_, H> {
+    fn cancelled(&self) -> bool {
+        self.host.cancelled()
+    }
+    fn report(&self, fraction: Option<f32>, line: &str) {
+        if self.of == 1 {
+            return self.host.report(fraction, line);
+        }
+        let done = self.index as f32 + fraction.unwrap_or(0.0).clamp(0.0, 1.0);
+        self.host.report(
+            Some(done / self.of as f32),
+            &text::finding_route(self.index + 1, self.of),
+        );
+    }
+    fn elapsed_s(&self) -> f64 {
+        self.host.elapsed_s() - self.started_s
+    }
+    fn sleep_ms(&self, ms: u64) {
+        self.host.sleep_ms(ms);
+    }
+    fn show_isochrones(&self, features: Vec<TimedFeature>) {
+        self.host.show_isochrones(features);
+    }
+}
+
+impl<H: Host> ChartCalls for Part<'_, H> {
+    fn check_segments(
+        &self,
+        segments: &[Segment],
+        options: &CheckOptions,
+    ) -> Result<Vec<SegmentResult>, HostError> {
+        self.host.check_segments(segments, options)
+    }
+    fn safety_mask(
+        &self,
+        area: MaskArea,
+        cell_deg: f64,
+        options: &CheckOptions,
+    ) -> Result<SafetyGrid, HostError> {
+        self.host.safety_mask(area, cell_deg, options)
+    }
+    fn safety_depth_m(&self) -> Result<f64, HostError> {
+        self.host.safety_depth_m()
+    }
+}
+
+impl<H: Host> FieldSource for Part<'_, H> {
+    fn list_fields(&self) -> Result<Vec<FieldInfo>, HostError> {
+        self.host.list_fields()
+    }
+    fn read_grid(
+        &self,
+        field_id: &str,
+        area: Bbox,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<GridSet, HostError> {
+        self.host.read_grid(field_id, area, from_ms, to_ms)
+    }
+}
+
+impl<H: Host> Host for Part<'_, H> {
+    fn read_file(&self, name: &str) -> Result<Vec<u8>, String> {
+        self.host.read_file(name)
+    }
+}
+
+/// Runs the routes of a job one after the other. `each` is told of every run
+/// that ends, offered or not, as soon as it ends, so it can be kept at once.
+/// `Err` is a request that cannot be read.
+pub fn run_batch<H: Host>(
+    host: &H,
+    spec_json: &str,
+    each: &mut dyn FnMut(usize, &Done),
+) -> Result<BatchDone, String> {
+    let batch: BatchSpec =
+        serde_json::from_str(spec_json).map_err(|e| text::bad_request(&e.to_string()))?;
+    let of = batch.runs.len();
+    if !(1..=MAX_RUNS).contains(&of) {
+        return Err(text::bad_request(&format!("{of} routes")));
+    }
+    let mut out = BatchDone::default();
+    for (index, spec) in batch.runs.iter().enumerate() {
+        if index > 0 && host.cancelled() {
+            out.cancelled = true;
+            break;
+        }
+        let part = Part {
+            host,
+            index,
+            of,
+            started_s: host.elapsed_s(),
+        };
+        match run_one(&part, spec) {
+            Ok(done) => {
+                each(index, &done);
+                if done.summary.status == "cancelled" {
+                    out.cancelled = true;
+                    break;
+                }
+                if done.summary.is_offered() {
+                    out.done.push((index, done));
+                } else {
+                    out.failed.push((index, done.summary.message));
+                }
+            }
+            Err(why) => out.failed.push((index, why)),
+        }
+    }
+    Ok(out)
+}
+
 /// Runs one Compute job. `Err` is a plain sentence for the person: a bad
 /// request, no wind, no charts, a polar that cannot be read.
 pub fn run_compute<H: Host>(host: &H, spec_json: &str) -> Result<Done, String> {
     let spec: RunSpec =
         serde_json::from_str(spec_json).map_err(|e| text::bad_request(&e.to_string()))?;
+    run_one(host, &spec)
+}
+
+fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
     let (start, end) = (spec.start.ll(), spec.end.ll());
     let via: Vec<LatLon> = spec.via.iter().map(|p| p.ll()).collect();
     let aims: Vec<LatLon> = via
