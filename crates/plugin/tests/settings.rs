@@ -3,6 +3,7 @@
 //! unknown depth) is offered, read and put in the request. The kit tests
 //! in `kit_panel.rs` check the same through the component.
 
+use routing_plugin::job::{BoatSpec, WindSpec};
 use routing_plugin::settings::{Settings, schema};
 use routing_plugin::text::catalogue;
 use serde_json::{Value, json};
@@ -63,13 +64,13 @@ fn the_settings_go_into_the_request() {
             lon_deg: -4.0,
         },
         departure_ms: 0,
-        polar: "p.pol".into(),
+        boat: BoatSpec::File("p.pol".into()),
         via: vec![],
         waypoints: vec![],
         delta_time_s: None,
         currents: false,
         waves: false,
-        wind_field: None,
+        wind: WindSpec::Best,
         min_depth_m: None,
         clearance_m: None,
         avoid_unknown: false,

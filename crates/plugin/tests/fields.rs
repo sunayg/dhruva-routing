@@ -13,7 +13,7 @@ use isochrone::weather::{Coverage, GridWeather, Weather};
 use isochrone::wgrid::{Grid, Quantity};
 use routing_plugin::fields::{
     FieldSource, FieldWeather, Limits, Want, WeatherProblem, grid_set_from_wgrid, pick_wind,
-    read_area, wgrid_from_grid_set, wind_choices,
+    read_area, uniform_wind, wgrid_from_grid_set, wind_choices,
 };
 use std::cell::RefCell;
 
@@ -1078,4 +1078,37 @@ fn the_new_host_errors_are_said_in_plain_words() {
         let text = got.err().expect("a problem").to_string();
         assert!(text.contains(want), "{text}");
     }
+}
+
+// ---------------------------------------------------------------- wind by hand
+
+fn hand(tws_kn: f64, from_deg: f64) -> GridWeather {
+    let area = bbox(45.0, -10.0, 55.0, 0.0);
+    GridWeather::new(uniform_wind(area, T0, T0 + 144 * H, tws_kn, from_deg)).unwrap()
+}
+
+#[test]
+fn hand_wind_is_the_same_everywhere_and_always() {
+    let w = hand(15.0, 225.0);
+    // from the south-west: it blows to the north-east
+    let want = 15.0 * 1852.0 / 3600.0 * std::f64::consts::FRAC_1_SQRT_2;
+    for (at, t) in [
+        (ll(45.0, -10.0), T0),
+        (ll(50.0, -5.0), T0 + 71 * H + 17),
+        (ll(55.0, 0.0), T0 + 144 * H),
+    ] {
+        let (u, v) = w.wind(at, t).expect("inside");
+        assert!(
+            (u - want).abs() < 0.01 && (v - want).abs() < 0.01,
+            "{u} {v}"
+        );
+    }
+}
+
+#[test]
+fn hand_wind_from_350_and_10_does_not_turn_the_wrong_way() {
+    // both blow southwards, one a little east, one a little west
+    let (u350, v350) = hand(10.0, 350.0).wind(ll(50.0, -5.0), T0).unwrap();
+    let (u10, v10) = hand(10.0, 10.0).wind(ll(50.0, -5.0), T0).unwrap();
+    assert!(u350 > 0.0 && u10 < 0.0 && v350 < 0.0 && v10 < 0.0);
 }

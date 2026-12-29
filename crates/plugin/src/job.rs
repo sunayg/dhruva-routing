@@ -30,7 +30,7 @@ use isochrone::geo::{LatLon, gc_distance_nm};
 use isochrone::hazards::Hazards;
 use isochrone::hazards::SegmentClass;
 use isochrone::result::{BlockReason, Finish, FuelField, RoutePoint, Warning};
-use polar::{Boat, Polar};
+use polar::{Boat, Polar, PowerProfile};
 use serde::{Deserialize, Serialize};
 use trip::{Leave, PointKind, Settings, Side, Trip, TripStatus, TripWarning, Waypoint};
 
@@ -184,6 +184,37 @@ impl WaypointSpec {
     }
 }
 
+/// Where a run's wind comes from.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum WindSpec {
+    /// The first of the forecasts that cover the start.
+    #[default]
+    Best,
+    /// The forecast the person chose, by field id.
+    Field(String),
+    /// The same wind everywhere, set by hand; `from_deg` is true.
+    Hand { tws_kn: f64, from_deg: f64 },
+    /// Wind is not looked at (a motor boat).
+    None,
+}
+
+/// What the boat is.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum BoatSpec {
+    /// A polar file in the plugin's storage.
+    File(String),
+    /// One of the typical boats, by id.
+    Typical(String),
+    /// Goes at one speed.
+    Motor { cruise_kn: f64 },
+}
+
+/// Strongest wind and fastest motor boat a request may name, knots.
+const MAX_HAND_KN: f64 = 100.0;
+const MAX_CRUISE_KN: f64 = 100.0;
+
 /// The request, as the job's `spec` argument (JSON).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -191,8 +222,7 @@ pub struct RunSpec {
     pub start: Pos,
     pub end: Pos,
     pub departure_ms: i64,
-    /// A polar file in the plugin's storage.
-    pub polar: String,
+    pub boat: BoatSpec,
     /// Places to pass through, in order.
     #[serde(default)]
     pub via: Vec<Pos>,
@@ -206,9 +236,8 @@ pub struct RunSpec {
     pub currents: bool,
     #[serde(default)]
     pub waves: bool,
-    /// The id of the wind field the person chose; none: the first of the choices.
     #[serde(default)]
-    pub wind_field: Option<String>,
+    pub wind: WindSpec,
     #[serde(default)]
     pub min_depth_m: Option<f64>,
     #[serde(default)]
@@ -510,6 +539,9 @@ pub struct Summary {
     /// Fingerprint of everything the run made (for tests and bug reports).
     pub digest: String,
     pub wind: ForecastInfo,
+    /// False when the run went without looking at wind.
+    #[serde(default = "yes")]
+    pub wind_looked_at: bool,
     /// Every wind forecast that covered the start, the chart's first.
     pub forecasts: Vec<ForecastInfo>,
     pub notes: Vec<String>,
@@ -551,7 +583,44 @@ pub struct Done {
     pub used: Vec<String>,
 }
 
-fn boat_from(host: &dyn Host, name: &str) -> Result<BoatModel, String> {
+fn yes() -> bool {
+    true
+}
+
+/// Refuses numbers no boat or wind has (a NaN passes no range).
+fn check_numbers(spec: &RunSpec) -> Result<(), String> {
+    if let WindSpec::Hand { tws_kn, from_deg } = spec.wind
+        && !((0.0..=MAX_HAND_KN).contains(&tws_kn) && (0.0..=360.0).contains(&from_deg))
+    {
+        return Err(text::bad_request("wind"));
+    }
+    if let BoatSpec::Motor { cruise_kn } = spec.boat
+        && !(cruise_kn > 0.0 && cruise_kn <= MAX_CRUISE_KN)
+    {
+        return Err(text::bad_request("speed"));
+    }
+    Ok(())
+}
+
+fn boat_from(host: &dyn Host, boat: &BoatSpec) -> Result<BoatModel, String> {
+    let name = match boat {
+        BoatSpec::File(name) => name,
+        BoatSpec::Typical(_) => return Err(text::UNKNOWN_BOAT.to_string()),
+        BoatSpec::Motor { cruise_kn } => {
+            return Ok(BoatModel::Power(PowerProfile {
+                cruise_kn: *cruise_kn,
+                burn_l_h: 0.0,
+                wave_table: None,
+                wind_table: None,
+                max_hs_m: None,
+                max_hs_head_m: None,
+                max_hs_beam_m: None,
+                max_tws_kn: None,
+                tank_l: 0.0,
+                reserve_l: 0.0,
+            }));
+        }
+    };
     let bytes = host
         .read_file(name)
         .map_err(|e| text::polar_unreadable(name, &e))?;
@@ -728,6 +797,7 @@ fn no_route(
         safety_depth_m,
         digest: Digest::new().hex(),
         wind: wind.into(),
+        wind_looked_at: true,
         forecasts: choices.iter().map(ForecastInfo::from).collect(),
         notes,
         warnings,
@@ -912,25 +982,35 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
     // 1. weather: read no further than the longest passage the settings
     // allow, and never past the budget
     reporter.stage(LOADING_WEATHER);
-    let boat = boat_from(host, &spec.polar)?;
-    let cfg = config_for(&spec, boat);
+    check_numbers(spec)?;
+    let boat = boat_from(host, &spec.boat)?;
+    if spec.wind == WindSpec::None && matches!(boat, BoatModel::Sail(_)) {
+        return Err(text::NEEDS_WIND.to_string());
+    }
+    let cfg = config_for(spec, boat);
     let mut settings = Settings::new(cfg);
     let passage_ms = longest_passage_ms(&settings.config.step, settings.max_steps, leg_nm.len());
-    let weather = match FieldWeather::load_within(
-        host,
-        start,
-        end,
-        spec.departure_ms,
-        Want {
-            currents: spec.currents,
-            waves: spec.waves,
-        },
-        spec.wind_field.as_deref(),
-        Limits {
-            until_ms: spec.departure_ms.saturating_add(passage_ms),
-            budget_bytes: BUDGET_BYTES,
-        },
-    ) {
+    let want = Want {
+        currents: spec.currents,
+        waves: spec.waves,
+    };
+    let limits = Limits {
+        until_ms: spec.departure_ms.saturating_add(passage_ms),
+        budget_bytes: BUDGET_BYTES,
+    };
+    let (from, to, at) = (start, end, spec.departure_ms);
+    let loaded = match &spec.wind {
+        WindSpec::Best => FieldWeather::load_within(host, from, to, at, want, None, limits),
+        WindSpec::Field(id) => {
+            FieldWeather::load_within(host, from, to, at, want, Some(id), limits)
+        }
+        WindSpec::Hand { tws_kn, from_deg } => {
+            FieldWeather::load_uniform(host, from, to, at, want, *tws_kn, *from_deg, limits)
+        }
+        // no wind reads as none blowing, and is said
+        WindSpec::None => FieldWeather::load_uniform(host, from, to, at, want, 0.0, 0.0, limits),
+    };
+    let mut weather = match loaded {
         Ok(w) => w,
         Err(WeatherProblem::TooBig { wind, choices, .. }) => {
             let (status, message) = ("too-big", TOO_BIG_TEXT.to_string());
@@ -950,6 +1030,10 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
         }
         Err(p) => return Err(p.to_string()),
     };
+    let wind_looked_at = spec.wind != WindSpec::None;
+    if !wind_looked_at {
+        weather.wind.source = text::NO_WIND_USED.to_string();
+    }
 
     // 2. charts
     reporter.stage(CHECKING_CHARTS);
@@ -1120,6 +1204,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
         safety_depth_m: hazards.safety_depth_m().unwrap_or(0.0),
         digest: d.hex(),
         wind: (&weather.wind).into(),
+        wind_looked_at,
         forecasts: weather.choices.iter().map(ForecastInfo::from).collect(),
         notes: weather.notes.clone(),
         warnings,

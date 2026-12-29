@@ -8,7 +8,9 @@ mod common;
 
 use common::*;
 use dhruva_plugin_sdk::prelude::*;
-use routing_plugin::job::{ForecastInfo, Pos, RunSpec, Summary, WaypointSpec, run_compute};
+use routing_plugin::job::{
+    ForecastInfo, Pos, RunSpec, Summary, WaypointSpec, WindSpec, run_compute,
+};
 use routing_plugin::keep::{Boats, MemFiles};
 use routing_plugin::layers::Mark;
 use routing_plugin::panel::{ComputeRequest, Effect, Env, Model, request_compute};
@@ -420,8 +422,12 @@ fn request_compute_builds_the_job_spec_from_the_plan() {
             assert_eq!(spec.start, here());
             assert_eq!(spec.end, there());
             assert_eq!(spec.departure_ms, T0 + 2 * H);
-            assert!(spec.polar.starts_with("polars/"), "{}", spec.polar);
-            assert_eq!(spec.wind_field.as_deref(), Some("w1"));
+            assert!(
+                matches!(&spec.boat, routing_plugin::job::BoatSpec::File(f) if f.starts_with("polars/")),
+                "{:?}",
+                spec.boat
+            );
+            assert_eq!(spec.wind, WindSpec::Field("w1".into()));
             assert!(matches!(
                 &spec.waypoints[..],
                 [WaypointSpec::Stop { stay_h, name: None, .. }] if *stay_h == 12.0
@@ -854,7 +860,10 @@ fn wind_selected(t: &Node) -> (Vec<String>, u32) {
 
 fn wind_field(m: &Model, env: &Env) -> Option<String> {
     match request_compute(m.plan(), env) {
-        ComputeRequest::Ready(spec) => spec.wind_field,
+        ComputeRequest::Ready(spec) => match spec.wind {
+            WindSpec::Field(id) => Some(id),
+            _ => None,
+        },
         other => panic!("{other:?}"),
     }
 }

@@ -191,7 +191,7 @@ fn spec(polar: &str) -> String {
     format!(
         r#"{{"start":{{"lat_deg":50.0,"lon_deg":-5.0}},
             "end":{{"lat_deg":49.989615385,"lon_deg":-3.445548393}},
-            "departure_ms":{T0},"polar":"{polar}","delta_time_s":3600,
+            "departure_ms":{T0},"boat":{{"file":"{polar}"}},"delta_time_s":3600,
             "waypoints":[{{"kind":"stop","at":{{"lat_deg":50.0,"lon_deg":-4.4}},
                            "name":"Cowes","stay_h":12.0}}]}}"#
     )

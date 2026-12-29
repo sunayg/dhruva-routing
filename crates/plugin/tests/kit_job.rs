@@ -300,7 +300,7 @@ fn two_forecasts_are_both_offered_and_the_newest_run_wins() {
     assert_eq!(s.wind.dataset, "gfs-06");
     // and the person's own choice wins over the newest
     let older = s.forecasts[1].field_id.clone();
-    let spec = uniform_w_spec(&format!(r#","wind_field":"{older}""#));
+    let spec = uniform_w_spec(&format!(r#","wind":{{"field":"{older}"}}"#));
     let s2 = compute(&mut r.kit, 2, &spec).unwrap();
     assert_eq!(s2.wind.field_id, older);
 }

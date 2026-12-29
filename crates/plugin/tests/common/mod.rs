@@ -47,7 +47,7 @@ pub fn spec_at(departure_ms: i64, extra: &str) -> String {
         r#"{{"start":{{"lat_deg":50.0,"lon_deg":-5.0}},
             "end":{{"lat_deg":49.989615385,"lon_deg":-3.445548393}},
             "departure_ms":{departure_ms},
-            "polar":"cruiser-35ft.pol","delta_time_s":3600{extra}}}"#
+            "boat":{{"file":"cruiser-35ft.pol"}},"delta_time_s":3600{extra}}}"#
     )
 }
 

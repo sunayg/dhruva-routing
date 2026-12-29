@@ -10,7 +10,7 @@
 //! **Cancel** while a run goes is the host's: the progress node carries the
 //! job's id, and a press cannot reach the plugin while its job holds it.
 
-use crate::job::{ForecastInfo, Pos, RunSpec, SideSpec, Summary, WaypointSpec};
+use crate::job::{BoatSpec, ForecastInfo, Pos, RunSpec, SideSpec, Summary, WaypointSpec, WindSpec};
 use crate::keep::Boats;
 use crate::layers::Mark;
 use crate::progress::{clock_text, day_name};
@@ -123,6 +123,7 @@ pub struct Plan {
 }
 
 /// What Compute asks for.
+#[allow(clippy::large_enum_variant)] // one at a time, made and used at once
 #[derive(Clone, Debug, PartialEq)]
 pub enum ComputeRequest {
     /// Not yet: why, in a few words.
@@ -241,15 +242,16 @@ pub fn request_compute(plan: &Plan, env: &Env) -> ComputeRequest {
         start,
         end,
         departure_ms: plan.leave_ms.unwrap_or(env.now_ms),
-        polar: polar.to_string(),
+        boat: BoatSpec::File(polar.to_string()),
         via: Vec::new(),
         waypoints,
         delta_time_s: None,
         currents: false,
         waves: false,
-        wind_field: match wind_of(plan, env) {
-            Wind::Pick(f) => Some(f.field_id.clone()),
-            Wind::Gone | Wind::NoneHere => None,
+        // the one the panel names, never another
+        wind: match wind_of(plan, env) {
+            Wind::Pick(f) => WindSpec::Field(f.field_id.clone()),
+            Wind::Gone | Wind::NoneHere => WindSpec::Best,
         },
         min_depth_m: None,
         clearance_m: None,

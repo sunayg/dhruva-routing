@@ -368,6 +368,61 @@ pub fn pick_wind<'a>(
     }
 }
 
+// ------------------------------------------------------------------ by hand
+
+const MS_PER_KN: f64 = 1852.0 / 3600.0;
+
+/// The same wind everywhere in `area` from `from_ms` to `to_ms`: `tws_kn`
+/// blowing from `from_deg` (true).
+pub fn uniform_wind(area: Bbox, from_ms: i64, to_ms: i64, tws_kn: f64, from_deg: f64) -> Grid {
+    let speed = tws_kn * MS_PER_KN;
+    let from = from_deg.to_radians();
+    let u = (-speed * libm::sin(from)) as f32;
+    let v = (-speed * libm::cos(from)) as f32;
+    // two steps of four corners: all u, then all v
+    let step = [u, u, u, u, v, v, v, v];
+    let values = [step, step].concat();
+    let south = area.south_deg.min(89.0);
+    let west = area.west_deg.min(179.0);
+    Grid::new(
+        Quantity::Wind,
+        [
+            south,
+            west,
+            area.north_deg.max(south + 0.01),
+            area.east_deg.max(west + 0.01),
+        ],
+        2,
+        2,
+        vec![from_ms, to_ms.max(from_ms.saturating_add(1))],
+        values,
+    )
+    .expect("a grid of four corners")
+}
+
+/// Where a run's wind comes from.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Forecast(Option<&'a str>),
+    Uniform { tws_kn: f64, from_deg: f64 },
+}
+
+/// The longest a wind set by hand is made for, when the run has no end.
+const HAND_SPAN_MS: i64 = 400 * 86_400_000;
+
+fn hand_choice(until_ms: i64) -> Choice {
+    Choice {
+        field_id: String::new(),
+        publisher: String::new(),
+        dataset: String::new(),
+        source: text::WIND_BY_HAND.to_string(),
+        run_time_ms: 0,
+        first_valid_ms: 0,
+        last_valid_ms: until_ms,
+        on_chart: false,
+    }
+}
+
 // ------------------------------------------------------------------ the area
 
 fn is_place(p: LatLon) -> bool {
@@ -582,9 +637,52 @@ impl FieldWeather {
         pinned: Option<&str>,
         limits: Limits,
     ) -> Result<FieldWeather, WeatherProblem> {
-        let fields = src.list_fields().map_err(|e| read_problem(&e))?;
-        let choices = wind_choices(&fields, start);
-        let wind = pick_wind(&choices, pinned)?.clone();
+        let from = Source::Forecast(pinned);
+        FieldWeather::load_from(src, start, end, departure_ms, want, from, limits)
+    }
+
+    /// As [`load_within`](FieldWeather::load_within), with the same wind
+    /// everywhere and always (set by hand, or none at all). Currents and
+    /// waves are still read.
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_uniform(
+        src: &dyn FieldSource,
+        start: LatLon,
+        end: LatLon,
+        departure_ms: i64,
+        want: Want,
+        tws_kn: f64,
+        from_deg: f64,
+        limits: Limits,
+    ) -> Result<FieldWeather, WeatherProblem> {
+        let from = Source::Uniform { tws_kn, from_deg };
+        FieldWeather::load_from(src, start, end, departure_ms, want, from, limits)
+    }
+
+    fn load_from(
+        src: &dyn FieldSource,
+        start: LatLon,
+        end: LatLon,
+        departure_ms: i64,
+        want: Want,
+        source: Source<'_>,
+        limits: Limits,
+    ) -> Result<FieldWeather, WeatherProblem> {
+        let listed = src.list_fields().map_err(|e| read_problem(&e));
+        let (fields, choices, wind) = match source {
+            Source::Forecast(pinned) => {
+                let fields = listed?;
+                let choices = wind_choices(&fields, start);
+                let wind = pick_wind(&choices, pinned)?.clone();
+                (fields, choices, wind)
+            }
+            // no forecast is needed: without the list there are only no
+            // currents and no waves, and those are said
+            Source::Uniform { .. } => {
+                let wind = hand_choice(limits.until_ms);
+                (listed.unwrap_or_default(), Vec::new(), wind)
+            }
+        };
         let (area, clipped) = read_area(start, end)?;
         let mut notes = Vec::new();
         let mut no_currents = false;
@@ -594,12 +692,15 @@ impl FieldWeather {
         let to_of = |c: &Choice| c.last_valid_ms.min(limits.until_ms);
 
         // 1. what will be read
-        let mut plans = vec![Plan {
-            field_id: wind.field_id.clone(),
-            quantity: Quantity::Wind,
-            comps: 2,
-            to_ms: to_of(&wind),
-        }];
+        let mut plans = Vec::new();
+        if matches!(source, Source::Forecast(_)) {
+            plans.push(Plan {
+                field_id: wind.field_id.clone(),
+                quantity: Quantity::Wind,
+                comps: 2,
+                to_ms: to_of(&wind),
+            });
+        }
         if want.currents {
             // by area and by time, as the waves: a run that does not cover
             // the departure is no current
@@ -683,6 +784,15 @@ impl FieldWeather {
         let mut starts_ms = i64::MIN;
         let mut grids: Option<GridWeather> = None;
         let mut pending_hs: Option<Grid> = None;
+        if let Source::Uniform { tws_kn, from_deg } = source {
+            let from = departure_ms.saturating_sub(3_600_000);
+            let to = limits.until_ms.min(from.saturating_add(HAND_SPAN_MS));
+            let g = uniform_wind(area, from, to, tws_kn, from_deg);
+            bytes = grid_bytes(&g);
+            starts_ms = from;
+            let bad = |e: isochrone::weather::WeatherError| WeatherProblem::Grid(e.0);
+            grids = Some(GridWeather::new(g).map_err(bad)?);
+        }
         for p in plans {
             let g = read_set(src, &p.field_id, area, departure_ms, p.to_ms, p.quantity)?;
             bytes = bytes.saturating_add(grid_bytes(&g));

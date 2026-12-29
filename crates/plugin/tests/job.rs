@@ -499,7 +499,7 @@ fn a_forecast_too_big_for_the_budget_is_too_big_before_anything_is_read() {
     giant_forecast(&mut h);
     let spec = r#"{"start":{"lat_deg":30.0,"lon_deg":-30.0},
         "end":{"lat_deg":35.0,"lon_deg":-10.0},
-        "departure_ms":1798761600000,"polar":"cruiser-35ft.pol",
+        "departure_ms":1798761600000,"boat":{"file":"cruiser-35ft.pol"},
         "delta_time_s":3600,"currents":true,"waves":true}"#;
     let s = run(&h, spec).unwrap();
     assert_eq!(s.status, "too-big", "{}", s.message);
@@ -740,11 +740,11 @@ fn too_big_in_the_third_keeps_the_others() {
     giant_forecast(&mut h);
     // the giant one is the newer: the small routes name theirs
     let mut specs: Vec<String> = (0..4)
-        .map(|i| spec_at(T0 + i * 3_600_000, r#","wind_field":"w1""#))
+        .map(|i| spec_at(T0 + i * 3_600_000, r#","wind":{"field":"w1"}"#))
         .collect();
     specs[2] = r#"{"start":{"lat_deg":30.0,"lon_deg":-30.0},
         "end":{"lat_deg":35.0,"lon_deg":-10.0},
-        "departure_ms":1798761600000,"polar":"cruiser-35ft.pol",
+        "departure_ms":1798761600000,"boat":{"file":"cruiser-35ft.pol"},
         "delta_time_s":3600,"currents":true,"waves":true}"#
         .to_string();
     let (d, _) = run_many(&h, &batch(&specs));
@@ -760,6 +760,72 @@ fn no_runs_or_seven_are_refused() {
             run_batch(&h, &batch(&hourly(n)), &mut |_, _| {}).is_err(),
             "{n}"
         );
+    }
+    assert_eq!(h.chart_calls.get(), 0);
+}
+
+// ------------------------------------------------------- wind by hand, and none
+
+/// 60 nm of open water, due east.
+fn sixty_nm(boat: &str, wind: &str) -> String {
+    format!(
+        r#"{{"start":{{"lat_deg":50.0,"lon_deg":-5.0}},
+            "end":{{"lat_deg":49.989615385,"lon_deg":-3.445548393}},
+            "departure_ms":{T0},"delta_time_s":3600,"boat":{boat},"wind":{wind}}}"#
+    )
+}
+
+const MOTOR: &str = r#"{"motor":{"cruise_kn":6.0}}"#;
+const SAIL: &str = r#"{"file":"cruiser-35ft.pol"}"#;
+const HAND: &str = r#"{"hand":{"tws_kn":15.0,"from_deg":225.0}}"#;
+
+#[test]
+fn a_motor_boat_goes_without_wind_at_its_speed() {
+    let mut h = FakeHost::uniform_w();
+    h.fields.clear();
+    let s = run(&h, &sixty_nm(MOTOR, r#""none""#)).unwrap();
+    assert_eq!(s.status, "reached", "{}", s.message);
+    let hours = (s.arrival_ms.unwrap() - T0) as f64 / 3_600_000.0;
+    assert!((hours - 10.0).abs() < 0.084, "{hours} h");
+    assert!(!s.wind_looked_at);
+    assert_eq!(h.reads.get(), 0);
+}
+
+#[test]
+fn a_sailing_boat_without_wind_is_refused() {
+    let h = FakeHost::uniform_w();
+    let e = run(&h, &sixty_nm(SAIL, r#""none""#)).unwrap_err();
+    assert_eq!(e, "Needs wind");
+    assert_eq!(h.chart_calls.get(), 0);
+}
+
+#[test]
+fn a_hand_wind_needs_no_forecast_and_never_ends() {
+    let mut h = FakeHost::uniform_w();
+    h.fields.clear();
+    let s = run(&h, &sixty_nm(SAIL, HAND)).unwrap();
+    assert_eq!(s.status, "reached", "{}", s.message);
+    assert!(s.wind_looked_at);
+    assert_eq!(s.wind.model, "Set by hand");
+    // six days at half a knot: far past any forecast
+    let slow = r#"{"motor":{"cruise_kn":0.41}}"#;
+    let s = run(&h, &sixty_nm(slow, HAND).replace("3600,", "21600,")).unwrap();
+    assert_eq!(s.status, "reached", "{}", s.message);
+    assert!(s.arrival_ms.unwrap() - T0 > 6 * 24 * 3_600_000);
+}
+
+#[test]
+fn bad_numbers_are_refused() {
+    let h = FakeHost::uniform_w();
+    for (boat, wind) in [
+        (SAIL, r#"{"hand":{"tws_kn":-1.0,"from_deg":0.0}}"#),
+        (SAIL, r#"{"hand":{"tws_kn":101.0,"from_deg":0.0}}"#),
+        (SAIL, r#"{"hand":{"tws_kn":10.0,"from_deg":361.0}}"#),
+        (r#"{"motor":{"cruise_kn":0.0}}"#, r#""none""#),
+        (r#"{"motor":{"cruise_kn":1000.0}}"#, r#""none""#),
+    ] {
+        let e = run(&h, &sixty_nm(boat, wind)).unwrap_err();
+        assert!(e.starts_with("Bad request"), "{boat} {wind}: {e}");
     }
     assert_eq!(h.chart_calls.get(), 0);
 }
