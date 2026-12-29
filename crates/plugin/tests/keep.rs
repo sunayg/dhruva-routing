@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! B4: what the plugin keeps in its own folder: the boats (polar files,
-//! several, one chosen), the last result, and a mark that a run was going.
+//! several, one chosen) and a mark that a run was going.
 
 mod common;
 
 use common::*;
 use routing_plugin::job::BoatSpec;
-use routing_plugin::job::run_compute;
-use routing_plugin::keep::{
-    Boats, Files, Last, MemFiles, clear_running, mark_running, was_running,
-};
+use routing_plugin::keep::{Boats, Files, MemFiles, clear_running, mark_running, was_running};
 
 fn polar(name: &str) -> Vec<u8> {
     read(&format!("testdata/polars/{name}"))
@@ -90,32 +87,6 @@ fn a_boat_whose_file_has_gone_is_dropped_from_the_list() {
     let f = b.chosen_file().unwrap().to_string();
     files.remove(&f).unwrap();
     assert!(Boats::load(&files).is_empty());
-}
-
-#[test]
-fn the_last_result_is_kept_and_read_back() {
-    let h = FakeHost::uniform_w();
-    let s = run_compute(&h, &uniform_w_spec("")).unwrap().summary;
-    let files = MemFiles::new();
-    assert!(Last::load(&files).is_none());
-    Last {
-        saved_ms: T0 + 1000,
-        drafted: false,
-        summary: s.clone(),
-    }
-    .save(&files)
-    .unwrap();
-    let back = Last::load(&files).unwrap();
-    assert_eq!(back.saved_ms, T0 + 1000);
-    assert_eq!(back.summary, s);
-    assert!(!back.drafted);
-}
-
-#[test]
-fn a_damaged_last_result_is_none_not_a_panic() {
-    let files = MemFiles::new();
-    files.write("last.json", b"\x00\x01garbage").unwrap();
-    assert!(Last::load(&files).is_none());
 }
 
 #[test]

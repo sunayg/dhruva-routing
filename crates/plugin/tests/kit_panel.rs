@@ -739,3 +739,34 @@ fn copying_8_mb_stays_inside_the_call_limit() {
     assert!(d.0.join("wind.json").exists(), "it was copied");
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }
+
+#[test]
+fn each_result_is_kept_as_a_route_of_the_trip_and_clear_takes_them_all() {
+    let d = dir("kp-routes");
+    let mut kit = ready(&d);
+    let letters = || {
+        let r = routing_plugin::routes::Routes::load(&Folder(&d.0));
+        r.all().iter().map(|f| f.letter).collect::<String>()
+    };
+    run_job(&mut kit, 6);
+    press(&mut kit, "edit");
+    run_job(&mut kit, 7);
+    assert_eq!(letters(), "AB");
+    press(&mut kit, "clear");
+    assert_eq!(letters(), "");
+}
+
+/// The plugin's folder, read from outside.
+struct Folder<'a>(&'a std::path::Path);
+
+impl routing_plugin::keep::Files for Folder<'_> {
+    fn read(&self, name: &str) -> Result<Vec<u8>, String> {
+        std::fs::read(self.0.join(name)).map_err(|e| e.to_string())
+    }
+    fn write(&self, _: &str, _: &[u8]) -> Result<(), String> {
+        Err("read only".into())
+    }
+    fn remove(&self, _: &str) -> Result<(), String> {
+        Err("read only".into())
+    }
+}

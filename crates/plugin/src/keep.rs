@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the plugin keeps in its own folder (design §8.6, §5.1): the boats
 //! (a copy of each polar file the person picked, several kept, one
-//! chosen), the last result, and a mark that a run was going.
+//! chosen) and a mark that a run was going.
 //!
 //! The folder needs no permission. Everything is read through [`Files`], so
 //! it runs natively in tests; the real one is in `plugin.rs`.
 
-use crate::job::{BoatSpec, Summary};
+use crate::job::BoatSpec;
 use crate::text;
 use crate::typical;
 use polar::Polar;
@@ -57,7 +57,6 @@ impl Files for MemFiles {
 }
 
 const BOATS_FILE: &str = "boats.json";
-const LAST_FILE: &str = "last.json";
 const RUN_FILE: &str = "running";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -183,6 +182,21 @@ impl Boats {
         self.chosen_index().map(|i| self.boats[i].file.as_str())
     }
 
+    /// What the person calls a boat.
+    pub fn name_of(&self, boat: &BoatSpec) -> String {
+        match boat {
+            BoatSpec::File(f) => self
+                .boats
+                .iter()
+                .find(|e| &e.file == f)
+                .map_or_else(|| f.clone(), |e| e.name.clone()),
+            BoatSpec::Typical(id) => {
+                typical::by_id(id).map_or_else(|| id.clone(), |t| t.name.to_string())
+            }
+            BoatSpec::Motor { cruise_kn } => text::motor_boat(*cruise_kn),
+        }
+    }
+
     /// Keeps a copy of a picked polar and chooses it. The same name again
     /// replaces the boat. A file that is not a polar is refused and nothing
     /// is written. Returns the boat's place in the list.
@@ -224,29 +238,6 @@ impl Boats {
             let file = e.file.clone();
             let _ = self.choose_spec(files, BoatSpec::File(file));
         }
-    }
-}
-
-/// The last result, with when it was saved.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Last {
-    pub saved_ms: i64,
-    /// It was sent to drafts.
-    #[serde(default)]
-    pub drafted: bool,
-    pub summary: Summary,
-}
-
-impl Last {
-    pub fn load(files: &dyn Files) -> Option<Last> {
-        serde_json::from_slice(&files.read(LAST_FILE).ok()?).ok()
-    }
-
-    pub fn save(&self, files: &dyn Files) -> Result<(), String> {
-        files.write(
-            LAST_FILE,
-            &serde_json::to_vec(self).map_err(|e| e.to_string())?,
-        )
     }
 }
 

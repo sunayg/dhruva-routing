@@ -8,12 +8,13 @@ use crate::chart::ChartCalls;
 use crate::drafts::route_draft;
 use crate::fields::{FieldSource, wind_choices};
 use crate::gps;
-use crate::job::{BatchSpec, Done, ForecastInfo, Host, JobIo, Pos, run_batch};
-use crate::keep::{self, Boats, Files, Last};
+use crate::job::{BatchSpec, Done, ForecastInfo, Host, JobIo, Pos, RunSpec, run_batch};
+use crate::keep::{self, Boats, Files};
 use crate::layers::{self as lay, limit_features, route_features};
 use crate::limits::Limits;
 use crate::offers;
 use crate::panel::{Effect, Env, Model};
+use crate::routes::{Found, Routes};
 use crate::state::ResultState;
 use crate::text;
 use crate::wind_store::{WindStore, Winds};
@@ -39,6 +40,8 @@ thread_local! {
     static WIND: RefCell<WindStore<'static>> = RefCell::new(WindStore::load(&StorageFiles));
     /// The boats kept in the folder.
     static BOATS: RefCell<Boats> = RefCell::new(Boats::default());
+    /// The routes of the trip.
+    static ROUTES: RefCell<Routes> = RefCell::new(Routes::default());
 }
 
 #[cfg(feature = "test-probe")]
@@ -287,7 +290,13 @@ fn save_route() {
     match route_drafts::propose_route(&d.name, &points, Some(&d.note)) {
         Ok(_) => {
             MODEL.with(|m| m.borrow_mut().mark_drafted());
-            keep_last();
+            ROUTES.with(|r| {
+                let mut r = r.borrow_mut();
+                if let Some(l) = r.picked().map(|f| f.letter) {
+                    r.set_drafted(l);
+                }
+            });
+            keep_routes();
         }
         Err(e) => {
             warn(format!("Cannot save the route: {e:?}"));
@@ -299,19 +308,9 @@ fn save_route() {
     }
 }
 
-/// Keeps the last result (and whether it is in drafts) in the folder.
-fn keep_last() {
-    let last = MODEL.with(|m| {
-        let m = m.borrow();
-        m.last_result().map(|s| Last {
-            saved_ms: now_ms(),
-            drafted: m.is_drafted(),
-            summary: s.clone(),
-        })
-    });
-    if let Some(l) = last
-        && let Err(e) = l.save(&StorageFiles)
-    {
+/// Keeps the routes of the trip in the folder.
+fn keep_routes() {
+    if let Err(e) = ROUTES.with(|r| r.borrow().save(&StorageFiles)) {
         warn(format!("Cannot keep the result: {e}"));
     }
 }
@@ -320,7 +319,8 @@ fn clear_all() {
     for id in [lay::ISOCHRONES, lay::ROUTE] {
         let _ = layers::remove_layer(id);
     }
-    let _ = StorageFiles.remove("last.json");
+    ROUTES.with(|r| r.borrow_mut().clear());
+    keep_routes();
     MODEL.with(|m| m.borrow_mut().forget_result());
     STATE.with(|s| *s.borrow_mut() = ResultState::new());
 }
@@ -425,7 +425,7 @@ fn text_arg<'a>(args: &'a [Arg], name: &str) -> Result<&'a str, String> {
 
 /// A run of the job ended: it is shown, and kept if it can be offered.
 /// A cancelled or failed run leaves the last result as it was.
-fn route_ended(done: &Done) {
+fn route_ended(spec: Option<&RunSpec>, done: &Done) {
     #[cfg(feature = "test-probe")]
     LAST_SUMMARY.with(|s| {
         *s.borrow_mut() = serde_json::to_string(&done.summary).unwrap_or_default();
@@ -433,7 +433,12 @@ fn route_ended(done: &Done) {
     MODEL.with(|m| m.borrow_mut().finish(done.summary.clone(), None));
     if done.summary.is_offered() {
         STATE.with(|s| s.borrow_mut().finished(done.used.clone()));
-        keep_last();
+        if let Some(spec) = spec {
+            let found = BOATS
+                .with(|b| Found::of(spec.clone(), done.summary.clone(), &b.borrow(), now_ms()));
+            ROUTES.with(|r| r.borrow_mut().keep(found));
+            keep_routes();
+        }
         show_route();
     }
 }
@@ -444,13 +449,15 @@ impl Guest for Routing {
     fn init(_ctx: InitContext) -> Result<Offers, String> {
         let files = StorageFiles;
         BOATS.with(|b| *b.borrow_mut() = Boats::load(&files));
-        // The last result is still there after a restart, with its age.
-        let restored = Last::load(&files);
-        if let Some(l) = restored {
+        // The routes are still there after a restart, with their age.
+        ROUTES.with(|r| *r.borrow_mut() = Routes::load(&files));
+        // what an older version kept
+        let _ = files.remove("last.json");
+        if let Some(f) = ROUTES.with(|r| r.borrow().picked().cloned()) {
             MODEL.with(|m| {
                 let mut m = m.borrow_mut();
-                m.finish(l.summary, Some((now_ms() - l.saved_ms).max(0)));
-                if l.drafted {
+                m.finish(f.summary, Some((now_ms() - f.found_ms).max(0)));
+                if f.drafted {
                     m.mark_drafted();
                 }
             });
@@ -524,9 +531,11 @@ impl Guest for Routing {
                 set_panel(&Env::bare(now_ms()));
                 // the one line the job answers with
                 let mut said: Option<Result<String, String>> = None;
-                let result = run_batch(&host, spec, &mut |_, done| {
+                let runs =
+                    serde_json::from_str::<BatchSpec>(spec).map_or_else(|_| Vec::new(), |b| b.runs);
+                let result = run_batch(&host, spec, &mut |i, done| {
                     said = Some(done.summary.answer());
-                    route_ended(done);
+                    route_ended(runs.get(i), done);
                 });
                 keep::clear_running(&StorageFiles);
                 let answer = match result {

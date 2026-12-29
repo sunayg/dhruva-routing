@@ -21,6 +21,9 @@ pub const BOAT_SAIL_30: &str = "Sailing boat 30 ft";
 pub const BOAT_SAIL_35: &str = "Sailing boat 35 ft";
 pub const BOAT_SAIL_40: &str = "Sailing boat 40 ft";
 pub const BOAT_CAT_40: &str = "Catamaran 40 ft";
+pub fn motor_boat(kn: f64) -> String {
+    format!("Motor boat {kn} kn")
+}
 pub const ADD_BOAT: &str = "Add boat";
 pub const WIND: &str = "Wind";
 pub const RUN: &str = "Run";
@@ -356,6 +359,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("BOAT_SAIL_35", BOAT_SAIL_35),
         c("BOAT_SAIL_40", BOAT_SAIL_40),
         c("BOAT_CAT_40", BOAT_CAT_40),
+        ("motor_boat", motor_boat(6.5)),
         c("LIMITS_UNREADABLE", LIMITS_UNREADABLE),
         c("COL_TIME", COL_TIME),
         c("ADD_BOAT", ADD_BOAT),
