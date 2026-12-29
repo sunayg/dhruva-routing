@@ -77,10 +77,15 @@ fn keep_all(w: &mut WindStore, src: &Store, now: i64) {
     panic!("it never finishes");
 }
 
+/// The models kept, by name: a copy has its own id, not the store's.
 fn ids(w: &WindStore) -> Vec<String> {
-    let mut v: Vec<String> = w.list().into_iter().map(|f| f.id).collect();
+    let mut v: Vec<String> = w.list().into_iter().map(|f| f.meta.source).collect();
     v.sort();
     v
+}
+
+fn runs(w: &WindStore) -> Vec<i64> {
+    w.list().into_iter().map(|f| f.meta.run_time_ms).collect()
 }
 
 /// The wind at a few places and times, as a run would sample it.
@@ -150,10 +155,10 @@ fn a_newer_run_replaces_the_older() {
     let mut new = Store::default();
     new.add("w2", "GFS", T0);
     keep_all(&mut w, &new, T0);
-    assert_eq!(ids(&w), ["w2"]);
+    assert_eq!(runs(&w), [T0]);
     // and the older one, listed again, does not push the newer out
     keep_all(&mut w, &old, T0);
-    assert_eq!(ids(&w), ["w2"]);
+    assert_eq!(runs(&w), [T0]);
 }
 
 #[test]
@@ -165,7 +170,7 @@ fn a_fifth_pushes_out_the_oldest() {
     let files = MemFiles::new();
     let mut w = WindStore::load(&files);
     keep_all(&mut w, &live, T0);
-    assert_eq!(ids(&w), ["w1", "w2", "w3", "w4"]);
+    assert_eq!(ids(&w), ["model 1", "model 2", "model 3", "model 4"]);
 }
 
 #[test]
@@ -187,7 +192,7 @@ fn over_8_mb_is_not_copied_whole_and_an_ended_one_goes() {
     keep_all(&mut w, &small, T0);
     let last = *small.fields[0].meta.valid_times_ms.last().unwrap();
     w.prune(last);
-    assert_eq!(ids(&w), ["w1"], "it has not ended yet");
+    assert_eq!(ids(&w), ["GFS"], "it has not ended yet");
     w.prune(last + 1);
     assert!(ids(&w).is_empty());
     assert!(ids(&WindStore::load(&files)).is_empty());
@@ -269,4 +274,134 @@ fn not_yet_valid_at_leaving_is_not_chosen() {
         *t += 48 * H;
     }
     assert_eq!(best(&live, T0 + H).as_deref(), Some("now"));
+}
+
+/// A current, under an id a wind had before the engine started again.
+fn current_as(id: &str) -> Store {
+    let mut other = Store::default();
+    other.add(id, "Current", T0);
+    other.fields[0].meta.quantity = FieldQuantity::CurrentMps;
+    other
+}
+
+#[test]
+fn a_copy_is_never_another_field_that_has_its_old_id() {
+    let mut live = Store::default();
+    live.add("fld-1", "GFS", T0 - 6 * H);
+    let files = MemFiles::new();
+    keep_all(&mut WindStore::load(&files), &live, T0);
+    let before = sampled(&live);
+    // after a restart the store numbers from the start again
+    let mut reused = current_as("fld-1");
+    reused.sets[0].1.grids.iter_mut().for_each(|g| {
+        g.values.iter_mut().for_each(|v| *v /= 10.0);
+    });
+    let kept = RefCell::new(WindStore::load(&files));
+    let winds = Winds::new(&reused, &kept, T0);
+    let listed = winds.list_fields().unwrap();
+    let wind: Vec<_> = listed
+        .iter()
+        .filter(|f| f.meta.quantity == FieldQuantity::WindMps)
+        .collect();
+    assert_eq!(wind.len(), 1);
+    assert_ne!(wind[0].id, "fld-1", "the copy has its own id");
+    assert_eq!(sampled(&winds), before);
+}
+
+#[test]
+fn a_publisher_that_goes_between_the_list_and_the_read_gives_the_copy() {
+    let mut live = Store::default();
+    live.add("fld-1", "GFS", T0 - 6 * H);
+    let files = MemFiles::new();
+    keep_all(&mut WindStore::load(&files), &live, T0);
+    let mut emptied = live.clone();
+    emptied.sets.clear();
+    let kept = RefCell::new(WindStore::load(&files));
+    let winds = Winds::new(&emptied, &kept, T0);
+    winds.list_fields().unwrap();
+    let area = live.fields[0].area;
+    let t = &live.fields[0].meta.valid_times_ms;
+    assert!(winds.read_grid("fld-1", area, t[0], t[1]).is_ok());
+    assert!(winds.read_grid("fld-9", area, t[0], t[1]).is_err());
+}
+
+#[test]
+fn a_forecast_too_big_to_keep_whole_is_listed_once() {
+    let mut live = Store::default();
+    live.add("big", "GFS", T0 - 6 * H);
+    let area = live.fields[0].area;
+    live.fields[0].columns = 2_000;
+    live.fields[0].rows = 2_000;
+    let files = MemFiles::new();
+    let kept = RefCell::new(WindStore::load(&files));
+    let winds = Winds::new(&live, &kept, T0);
+    let t = live.fields[0].meta.valid_times_ms.clone();
+    // two trips' parts
+    let mut west = area;
+    west.east_deg = (area.west_deg + area.east_deg) / 2.0;
+    let mut east = area;
+    east.west_deg = west.east_deg;
+    winds.read_grid("big", west, t[0], t[1]).unwrap();
+    winds.read_grid("big", east, t[0], t[1]).unwrap();
+    assert_eq!(kept.borrow().list().len(), 1, "the newest part");
+    assert_eq!(winds.list_fields().unwrap().len(), 1);
+}
+
+#[test]
+fn a_forecast_that_grew_is_copied_again() {
+    let mut live = Store::default();
+    live.add("w1", "GFS", T0 - 6 * H);
+    let files = MemFiles::new();
+    let mut w = WindStore::load(&files);
+    keep_all(&mut w, &live, T0);
+    let more = *live.fields[0].meta.valid_times_ms.last().unwrap() + 6 * H;
+    live.fields[0].meta.valid_times_ms.push(more);
+    let set = &mut live.sets[0].1;
+    set.valid_times_ms.push(more);
+    set.grids.push(set.grids.last().unwrap().clone());
+    keep_all(&mut w, &live, T0);
+    let kept = w.list();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].meta.valid_times_ms.last(), Some(&more));
+}
+
+/// A folder where a write stops half-way, as on a full disk or a kill.
+struct Torn<'a> {
+    real: &'a MemFiles,
+    tear: &'a str,
+}
+impl Files for Torn<'_> {
+    fn read(&self, n: &str) -> Result<Vec<u8>, String> {
+        self.real.read(n)
+    }
+    fn write(&self, n: &str, d: &[u8]) -> Result<(), String> {
+        if n.starts_with(self.tear) {
+            self.real.write(n, &d[..d.len() / 2])?;
+            return Err("no room".into());
+        }
+        self.real.write(n, d)
+    }
+    fn remove(&self, n: &str) -> Result<(), String> {
+        self.real.remove(n)
+    }
+}
+
+#[test]
+fn a_list_written_half_way_leaves_the_old_one() {
+    let mut live = Store::default();
+    live.add("w1", "GFS", T0 - 6 * H);
+    let mut more = live.clone();
+    more.add("w2", "ICON", T0);
+    let files = MemFiles::new();
+    keep_all(&mut WindStore::load(&files), &live, T0);
+    for _ in 0..2 {
+        let torn = Torn {
+            real: &files,
+            tear: "wind.",
+        };
+        assert!(WindStore::load(&torn).keep_next(&more, T0).is_err());
+        assert_eq!(ids(&WindStore::load(&files)), ["GFS"]);
+    }
+    keep_all(&mut WindStore::load(&files), &more, T0);
+    assert_eq!(ids(&WindStore::load(&files)), ["GFS", "ICON"]);
 }

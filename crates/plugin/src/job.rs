@@ -1152,9 +1152,14 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
         clearance_m: settings.config.hazard.clearance_m,
     };
     let mut on_base_map = 0;
-    for (i, (unknown, base)) in hazards.look_again(&legs, &options).into_iter().enumerate() {
+    for (i, (class, base)) in hazards.look_again(&legs, &options).into_iter().enumerate() {
+        if matches!(class, SegmentClass::Land | SegmentClass::Shallow) {
+            status = "route-unsafe";
+            let at = legs[i].from;
+            message = text::land_or_shallows_near(&pos_text(at));
+        }
         // a leg with no known depth is dashed
-        route[i + 1].depth_unchecked |= unknown;
+        route[i + 1].depth_unchecked |= base || class != SegmentClass::Clear;
         on_base_map += usize::from(base);
     }
     // Fail safe: if the charts could not be asked, whatever route there is

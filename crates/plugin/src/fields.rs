@@ -306,7 +306,7 @@ fn choice_of(f: &FieldInfo) -> Option<Choice> {
 }
 
 /// Every wind forecast (10 m) over `start`, whenever it is for.
-fn winds_at(fields: &[FieldInfo], start: LatLon) -> Vec<Choice> {
+pub fn winds_at(fields: &[FieldInfo], start: LatLon) -> Vec<Choice> {
     let mut v: Vec<Choice> = fields
         .iter()
         .filter(|f| {

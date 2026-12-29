@@ -846,3 +846,15 @@ fn a_typical_boat_sails_without_a_file() {
     v["boat"] = serde_json::json!({"typical": "sail-99"});
     assert_eq!(run(&h, &v.to_string()).unwrap_err(), "Pick your boat");
 }
+
+#[test]
+fn land_found_by_the_second_look_is_no_route() {
+    let h = FakeHost::uniform_w();
+    run(&h, &uniform_w_spec("")).unwrap();
+    // the last chart question of the same run
+    let last = h.segment_calls.replace(0);
+    h.land_on_call.set(Some(last));
+    let s = run(&h, &uniform_w_spec("")).unwrap();
+    assert_eq!(s.status, "route-unsafe", "{}", s.message);
+    assert!(s.route.is_empty());
+}

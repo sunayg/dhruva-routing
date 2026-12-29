@@ -36,6 +36,8 @@ pub struct Env {
     /// The wind forecasts that cover the start at the leaving time, the
     /// newest first.
     pub forecasts: Vec<ForecastInfo>,
+    /// The ids of those that cover the start, but not the leaving time.
+    pub other_times: Vec<String>,
     /// A fix came, but it is too old to be the boat's position.
     pub gps_old: bool,
     pub limits: Limits,
@@ -49,6 +51,7 @@ impl Env {
             now_ms,
             boats: Boats::default(),
             forecasts: Vec::new(),
+            other_times: Vec::new(),
             gps_old: false,
             limits: Limits::default(),
         }
@@ -135,12 +138,22 @@ pub enum ComputeRequest {
 /// Which forecast Compute would use.
 enum Wind<'a> {
     Pick(&'a ForecastInfo),
+    /// There is wind here, or the picked one, but not when leaving.
+    NotThen,
     /// The person chose one and it is no longer in the list.
     Gone,
     NoneHere,
 }
 
 fn wind_of<'a>(plan: &Plan, env: &'a Env) -> Wind<'a> {
+    // one that only covers another time is not gone, and not no forecast
+    let not_then = match &plan.wind {
+        Some(id) => env.other_times.contains(id),
+        None => env.forecasts.is_empty() && !env.other_times.is_empty(),
+    };
+    if not_then {
+        return Wind::NotThen;
+    }
     match &plan.wind {
         Some(id) => env
             .forecasts
@@ -186,6 +199,8 @@ fn why_off(plan: &Plan, env: &Env) -> Option<&'static str> {
         Some(text::WHY_NO_WIND)
     } else if matches!(wind_of(plan, env), Wind::Gone) {
         Some(text::WHY_WIND_GONE)
+    } else if matches!(wind_of(plan, env), Wind::NotThen) {
+        Some(text::NO_WIND_THEN)
     } else if plan.rows.iter().any(|r| !r.set()) {
         Some(text::WHY_STOP_UNSET)
     } else {
@@ -250,7 +265,7 @@ pub fn request_compute(plan: &Plan, env: &Env) -> ComputeRequest {
         // the one the panel names, never another
         wind: match wind_of(plan, env) {
             Wind::Pick(f) => WindSpec::Field(f.field_id.clone()),
-            Wind::Gone | Wind::NoneHere => WindSpec::Best,
+            Wind::Gone | Wind::NotThen | Wind::NoneHere => WindSpec::Best,
         },
         min_depth_m: None,
         clearance_m: None,
@@ -706,7 +721,7 @@ impl Model {
             ("boats", UiAction::SetChoice(i)) => return vec![Effect::ChooseBoat(i as usize)],
             ("wind", UiAction::SetChoice(i)) => {
                 // With the choice gone, option 0 is "Choose": nothing yet.
-                let gone = matches!(wind_of(&self.plan, env), Wind::Gone);
+                let gone = matches!(wind_of(&self.plan, env), Wind::Gone | Wind::NotThen);
                 let at = (i as usize).checked_sub(usize::from(gone));
                 if let Some(f) = at.and_then(|k| env.forecasts.get(k)) {
                     self.plan.wind = Some(f.field_id.clone());
@@ -976,7 +991,14 @@ fn wind_nodes(plan: &Plan, env: &Env) -> Vec<Node> {
         // with no start there is nothing to cover yet: the button says why
         Wind::NoneHere if start_of(plan, env).is_none() => return Vec::new(),
         Wind::NoneHere => return vec![status("wx", Level::Warning, text::WARN_NO_WIND)],
-        Wind::Gone => {
+        away @ (Wind::Gone | Wind::NotThen) => {
+            let why = match away {
+                Wind::Gone => text::WHY_WIND_GONE,
+                _ => text::NO_WIND_THEN,
+            };
+            if env.forecasts.is_empty() && matches!(away, Wind::NotThen) {
+                return vec![status("wx", Level::Warning, why)];
+            }
             // say so, and offer the choice with nothing chosen
             let mut options = vec![text::PICK_WIND.to_string()];
             options.extend(names);
@@ -989,7 +1011,7 @@ fn wind_nodes(plan: &Plan, env: &Env) -> Vec<Node> {
                         selected: 0,
                     }),
                 ),
-                status("wx", Level::Warning, text::WHY_WIND_GONE),
+                status("wx", Level::Warning, why),
             ];
         }
     };

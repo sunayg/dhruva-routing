@@ -770,3 +770,23 @@ impl routing_plugin::keep::Files for Folder<'_> {
         Err("read only".into())
     }
 }
+
+#[test]
+fn every_forecast_there_is_gets_copied_not_one_a_notice() {
+    let d = dir("kp-two");
+    let mut kit = builder(&d.0).start().unwrap();
+    seed(&mut kit);
+    kit.command(
+        "test-seed",
+        &[
+            ("wgrid", Value::Text("uniform-w.wgrid".into())),
+            ("dataset", Value::Text("icon-00".into())),
+            ("run_time_ms", Value::Text((RUN_MS + 1).to_string())),
+            ("source", Value::Text("ICON test".into())),
+        ],
+    )
+    .unwrap();
+    kit.fields_changed().unwrap();
+    let copies = std::fs::read_dir(d.0.join("wind")).unwrap().count();
+    assert_eq!(copies, 2, "{:?}", kit.problems());
+}

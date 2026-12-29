@@ -111,6 +111,7 @@ fn env_with(b: Boats, fc: Vec<ForecastInfo>, fix: Option<Pos>) -> Env {
         now_ms: T0,
         boats: b,
         forecasts: fc,
+        other_times: Vec::new(),
         gps_old: false,
         limits: Default::default(),
     }
@@ -1089,4 +1090,20 @@ fn with_no_start_yet_nothing_is_said_about_the_wind() {
     let m = Model::new();
     let env = env_with(ready_env().boats, Vec::new(), None);
     assert!(find(&m.tree(&env), "wx").is_none());
+}
+
+#[test]
+fn a_time_no_forecast_covers_is_said_as_that() {
+    let mut m = Model::new();
+    let mut env = ready_env();
+    let all = std::mem::take(&mut env.forecasts);
+    env.other_times = all.iter().map(|f| f.field_id.clone()).collect();
+    assert_eq!(status_text(&m.tree(&env), "wx"), "No wind at that time");
+    // a picked one that only covers another time is not "gone"
+    env.forecasts = all.clone();
+    env.other_times.clear();
+    m.act(&env, "wind", UiAction::SetChoice(0));
+    env.forecasts.clear();
+    env.other_times = all.iter().map(|f| f.field_id.clone()).collect();
+    assert_eq!(status_text(&m.tree(&env), "wx"), "No wind at that time");
 }

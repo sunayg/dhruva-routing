@@ -123,6 +123,9 @@ pub struct FakeHost {
     pub cancel: Cell<bool>,
     pub elapsed_s: Cell<f64>,
     pub chart_calls: Cell<u32>,
+    pub segment_calls: Cell<u32>,
+    /// The leg check with this number (from 1) says land.
+    pub land_on_call: Cell<Option<u32>>,
     /// The depth the last leg check asked for.
     pub asked_depth_m: Cell<f64>,
     pub reads: Cell<u32>,
@@ -146,6 +149,8 @@ impl FakeHost {
             cancel: Cell::new(false),
             elapsed_s: Cell::new(0.0),
             chart_calls: Cell::new(0),
+            segment_calls: Cell::new(0),
+            land_on_call: Cell::new(None),
             asked_depth_m: Cell::new(f64::NAN),
             reads: Cell::new(0),
             layers: RefCell::new(Vec::new()),
@@ -222,6 +227,8 @@ impl ChartCalls for FakeHost {
             return Err(HostError::Busy);
         }
         let cs = self.charts()?;
+        self.segment_calls.set(self.segment_calls.get() + 1);
+        let land = self.land_on_call.get() == Some(self.segment_calls.get());
         self.asked_depth_m.set(options.min_depth_m);
         let segs: Vec<kq::Segment> = segments
             .iter()
@@ -238,6 +245,7 @@ impl ChartCalls for FakeHost {
         Ok(r.into_iter()
             .map(|r| wit::SegmentResult {
                 class: match r.class {
+                    _ if land => wit::SegmentClass::Land,
                     kq::SegmentClass::Land => wit::SegmentClass::Land,
                     kq::SegmentClass::Shallow => wit::SegmentClass::Shallow,
                     kq::SegmentClass::Unknown => wit::SegmentClass::Unknown,

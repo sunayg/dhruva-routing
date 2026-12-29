@@ -6,7 +6,7 @@
 
 use crate::chart::ChartCalls;
 use crate::drafts::route_draft;
-use crate::fields::{FieldSource, wind_choices};
+use crate::fields::{FieldSource, wind_choices, winds_at};
 use crate::gps;
 use crate::job::{BatchSpec, Done, ForecastInfo, Host, JobIo, Pos, RunSpec, run_batch};
 use crate::keep::{self, Boats, Files};
@@ -107,15 +107,26 @@ impl FieldSource for LiveFields {
     }
 }
 
-/// Copies one forecast into the folder, if one waits. One a call, so a call
-/// stays inside its time; a full disk only means it is not kept.
+/// Time a call spends copying: what is left waits for the next call.
+const COPY_MS: u128 = 500;
+
+/// Copies the forecasts that wait into the folder, one after the other while
+/// the call has time; a full disk only means they are not kept.
 fn keep_wind() {
     let now = now_ms();
     WIND.with(|w| {
         let mut w = w.borrow_mut();
         w.prune(now);
-        if let Err(e) = w.keep_next(&LiveFields, now) {
-            warn(format!("Cannot keep the wind: {e}"));
+        let started = Instant::now();
+        loop {
+            match w.keep_next(&LiveFields, now) {
+                Ok(true) if started.elapsed().as_millis() < COPY_MS => {}
+                Ok(_) => break,
+                Err(e) => {
+                    warn(format!("Cannot keep the wind: {e}"));
+                    break;
+                }
+            }
         }
     });
 }
@@ -145,18 +156,24 @@ fn env() -> Env {
             lon_deg: p.lon_deg,
         });
     let leave = MODEL.with(|m| m.borrow().plan().leave_ms).unwrap_or(now);
-    let forecasts: Vec<ForecastInfo> = match (start, list_winds()) {
-        (Some(at), Ok(list)) => wind_choices(&list, at, leave)
+    let (mut forecasts, mut other_times) = (Vec::new(), Vec::new());
+    if let (Some(at), Ok(list)) = (start, list_winds()) {
+        forecasts = wind_choices(&list, at, leave)
             .iter()
             .map(ForecastInfo::from)
-            .collect(),
-        _ => Vec::new(),
-    };
+            .collect::<Vec<_>>();
+        other_times = winds_at(&list, at)
+            .into_iter()
+            .map(|c| c.field_id)
+            .filter(|id| forecasts.iter().all(|f| &f.field_id != id))
+            .collect();
+    }
     Env {
         boat_fix,
         now_ms: now,
         boats: BOATS.with(|b| b.borrow().clone()),
         forecasts,
+        other_times,
         gps_old: boat.old,
         limits: Limits::load(&StorageFiles, Some(&settings::get())),
     }
@@ -469,6 +486,7 @@ impl Guest for Routing {
             keep::clear_running(&files);
             MODEL.with(|m| m.borrow_mut().background_stop());
         }
+        keep_wind();
         show_all();
         Ok(offers::offers())
     }
@@ -476,6 +494,8 @@ impl Guest for Routing {
     fn on_event(_e: Event) {}
 
     fn on_ui(_panel: String, node: String, action: UiAction) {
+        // what came before the plugin started, or did not fit a call
+        keep_wind();
         let mut env = env();
         let listed_for = MODEL.with(|m| (m.borrow().plan().from, m.borrow().plan().leave_ms));
         let effects = MODEL.with(|m| m.borrow_mut().act(&env, &node, action));
@@ -630,7 +650,7 @@ fn test_seed(args: &[Arg]) -> Result<Value, String> {
         part: 0,
         run_time_ms,
         valid_times_ms: set.valid_times_ms.clone(),
-        source: "GFS test".to_string(),
+        source: text_arg(args, "source").unwrap_or("GFS test").to_string(),
     };
     fields::publish(&meta, &set.grids)
         .map(Value::Text)

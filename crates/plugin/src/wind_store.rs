@@ -5,8 +5,10 @@
 //! switched off, updated or removed, so routing keeps wind forecasts in its
 //! own folder: at most [`MAX_COPIES`], [`MAX_COPY_BYTES`] each and
 //! [`MAX_TOTAL_BYTES`] together. One file a forecast, with a version and a
-//! checksum, written under a new name and then listed, so a stop half-way
-//! leaves the old list. Currents and waves are never copied.
+//! checksum, written under a new name and then listed. The list is written
+//! in two places by turns, so a stop half-way leaves the old one. A copy has
+//! an id of its own: the store's ids start again with the app, and one must
+//! never stand for another field. Currents and waves are never copied.
 
 use crate::fields::{FieldSource, WIND_HEIGHT_M};
 use crate::keep::Files;
@@ -21,7 +23,7 @@ pub const MAX_COPIES: usize = 4;
 pub const MAX_COPY_BYTES: u64 = 8 << 20;
 pub const MAX_TOTAL_BYTES: u64 = 32 << 20;
 
-const INDEX: &str = "wind.json";
+const INDEX: [&str; 2] = ["wind.json", "wind.2.json"];
 const MAGIC: &[u8; 4] = b"RWND";
 const VERSION: u8 = 1;
 
@@ -34,8 +36,10 @@ struct Head {
     source: String,
     run_time_ms: i64,
     valid_times_ms: Vec<i64>,
-    /// South, west, north, east.
+    /// South, west, north, east, of the values.
     area: [f64; 4],
+    /// The same, of the whole field: a copy may hold only a part.
+    of_area: [f64; 4],
     columns: u32,
     rows: u32,
 }
@@ -51,6 +55,7 @@ impl Head {
             run_time_ms: f.meta.run_time_ms,
             valid_times_ms: f.meta.valid_times_ms.clone(),
             area: [a.south_deg, a.west_deg, a.north_deg, a.east_deg],
+            of_area: [a.south_deg, a.west_deg, a.north_deg, a.east_deg],
             columns: f.columns,
             rows: f.rows,
         }
@@ -99,7 +104,20 @@ impl Head {
 
     /// The same model over the same area: a newer run of it replaces this.
     fn same_model_and_area(&self, o: &Head) -> bool {
-        self.publisher == o.publisher && self.source == o.source && self.area == o.area
+        self.publisher == o.publisher && self.source == o.source && self.of_area == o.of_area
+    }
+
+    /// Does this copy make one of `o` needless? A newer run does; the same
+    /// run does if it holds all of its area and times.
+    fn covers(&self, o: &Head) -> bool {
+        if !self.same_model_and_area(o) || self.run_time_ms != o.run_time_ms {
+            return self.same_model_and_area(o) && self.run_time_ms > o.run_time_ms;
+        }
+        let ([s, w, n, e], [os, ow, on, oe]) = (self.area, o.area);
+        let area = s <= os && w <= ow && n >= on && e >= oe;
+        let times = self.valid_times_ms.first() <= o.valid_times_ms.first()
+            && self.ends_ms() >= o.ends_ms();
+        area && times
     }
 }
 
@@ -156,6 +174,8 @@ fn decode(data: &[u8]) -> Option<(Head, &[u8])> {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Index {
+    /// The higher of the two lists is the newer.
+    seq: u64,
     next: u64,
     files: Vec<String>,
 }
@@ -163,17 +183,27 @@ struct Index {
 pub struct WindStore<'a> {
     files: &'a dyn Files,
     next: u64,
+    /// The newest list's number and place.
+    seq: u64,
+    slot: usize,
     copies: Vec<(String, Head)>,
+    /// The store's winds as last listed, to know one that goes before it
+    /// is read.
+    seen: Vec<Head>,
 }
 
 impl<'a> WindStore<'a> {
     /// What was kept. A file that is cut short or changed is dropped.
     pub fn load(files: &'a dyn Files) -> WindStore<'a> {
-        let index: Index = files
-            .read(INDEX)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let (slot, index) = INDEX
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, name)| {
+                let index: Index = serde_json::from_slice(&files.read(name).ok()?).ok()?;
+                Some((slot, index))
+            })
+            .max_by_key(|(_, i)| i.seq)
+            .unwrap_or((1, Index::default()));
         let listed = index.files.len();
         let copies: Vec<(String, Head)> = index
             .files
@@ -186,10 +216,13 @@ impl<'a> WindStore<'a> {
                 Some((name, head?))
             })
             .collect();
-        let store = WindStore {
+        let mut store = WindStore {
             files,
             next: index.next,
+            seq: index.seq,
+            slot,
             copies,
+            seen: Vec::new(),
         };
         if store.copies.len() != listed {
             let _ = store.save_index();
@@ -197,13 +230,18 @@ impl<'a> WindStore<'a> {
         store
     }
 
-    fn save_index(&self) -> Result<(), String> {
+    fn save_index(&mut self) -> Result<(), String> {
         let index = Index {
+            seq: self.seq + 1,
             next: self.next,
             files: self.copies.iter().map(|(n, _)| n.clone()).collect(),
         };
         let bytes = serde_json::to_vec(&index).map_err(|e| e.to_string())?;
-        self.files.write(INDEX, &bytes)
+        // never over the newest: that one stays until this is whole
+        let slot = 1 - self.slot;
+        self.files.write(INDEX[slot], &bytes)?;
+        (self.slot, self.seq) = (slot, index.seq);
+        Ok(())
     }
 
     /// The forecasts kept, as `list-fields` would say them.
@@ -211,11 +249,9 @@ impl<'a> WindStore<'a> {
         self.copies.iter().map(|(_, h)| h.info()).collect()
     }
 
-    /// Is a forecast of this model and area, at least as new, already kept?
+    /// Is all of this, or a newer run of it, already kept?
     fn has(&self, head: &Head) -> bool {
-        self.copies
-            .iter()
-            .any(|(_, c)| c.same_model_and_area(head) && c.run_time_ms >= head.run_time_ms)
+        self.copies.iter().any(|(_, c)| c.covers(head))
     }
 
     /// Would a copy of this be kept, or pushed out at once?
@@ -237,7 +273,8 @@ impl<'a> WindStore<'a> {
 
     /// Writes the copy under a new name, then lists it in place of what it
     /// replaces and what it pushes out.
-    fn put(&mut self, head: Head, set: &GridSet) -> Result<(), String> {
+    fn put(&mut self, mut head: Head, set: &GridSet) -> Result<(), String> {
+        head.field_id = format!("kept-{}", self.next);
         let data = encode(&head, set).ok_or_else(|| "cannot write".to_string())?;
         let name = format!("wind/{}.bin", self.next);
         self.next += 1;
@@ -336,7 +373,12 @@ impl<'a> WindStore<'a> {
 
     /// The part of a copy `read-grid` would give.
     fn read(&self, id: &str, area: Bbox, from_ms: i64, to_ms: i64) -> Option<GridSet> {
-        let (name, _) = self.copies.iter().find(|(_, h)| h.field_id == id)?;
+        // a copy's own id, or the store's id of a wind that has just gone
+        let seen = self.seen.iter().find(|h| h.field_id == id);
+        let (name, _) = self.copies.iter().find(|(_, h)| {
+            h.field_id == id
+                || seen.is_some_and(|s| h.same_model_and_area(s) && h.run_time_ms == s.run_time_ms)
+        })?;
         let data = self.files.read(name).ok()?;
         let (head, values) = decode(&data)?;
         Some(cut(&head, values, area, from_ms, to_ms))
@@ -445,19 +487,29 @@ impl<'a, 'f> Winds<'a, 'f> {
 
 impl FieldSource for Winds<'_, '_> {
     fn list_fields(&self) -> Result<Vec<FieldInfo>, HostError> {
-        let kept = self.store.borrow().list();
+        let kept: Vec<Head> = self
+            .store
+            .borrow()
+            .copies
+            .iter()
+            .map(|(_, h)| h.clone())
+            .collect();
         let mut listed = match self.src.list_fields() {
             Ok(l) => l,
             Err(_) if !kept.is_empty() => Vec::new(),
             Err(e) => return Err(e),
         };
         let live: Vec<Head> = listed.iter().filter(|f| is_wind(f)).map(Head::of).collect();
-        listed.extend(kept.into_iter().filter(|f| {
-            let h = Head::of(f);
-            !live
-                .iter()
-                .any(|l| l.same_model_and_area(&h) && l.run_time_ms >= h.run_time_ms)
-        }));
+        self.store.borrow_mut().seen = live.clone();
+        listed.extend(
+            kept.iter()
+                .filter(|h| {
+                    !live
+                        .iter()
+                        .any(|l| l.same_model_and_area(h) && l.run_time_ms >= h.run_time_ms)
+                })
+                .map(Head::info),
+        );
         Ok(listed)
     }
 
