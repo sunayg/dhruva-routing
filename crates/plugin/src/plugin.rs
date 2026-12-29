@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The plugin: glue between the host API and the rest of the crate.
 //!
-//! Chart calls are made through [`WasmHost`], which only the Compute job
-//! builds: an event, a panel press or a quick command never asks the charts.
+//! A run's chart calls are made through [`WasmHost`], which only the job
+//! builds. Outside a run one thing asks the charts: whether a place of the
+//! plan is on land ([`on_land`]), one short check a new place.
 
 use crate::chart::ChartCalls;
 use crate::drafts::route_draft;
