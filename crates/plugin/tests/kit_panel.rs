@@ -685,3 +685,27 @@ fn a_new_forecast_shows_at_once_when_the_list_of_fields_changes() {
     }
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }
+
+#[test]
+fn setting_the_start_lists_the_forecasts_for_it_at_once() {
+    let d = dir("kp-from");
+    // an old fix is no boat position: the start is unknown until From is set
+    let mut kit = builder(&d.0).fix_data(real_fix(3_600_000)).start().unwrap();
+    seed(&mut kit);
+    set_to(&mut kit);
+    assert!(find(&panel(&kit), "wx").is_none());
+    kit.ui(
+        "routing",
+        "from",
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg: 49.99,
+                lon_deg: -3.4,
+            },
+            name: None,
+        }),
+    )
+    .unwrap();
+    let wx = find(&panel(&kit), "wx").map(|n| n.kind.clone());
+    assert!(matches!(wx, Some(UiKind::Facts { .. })), "{wx:?}");
+}

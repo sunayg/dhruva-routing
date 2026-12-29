@@ -409,6 +409,7 @@ impl Guest for Routing {
 
     fn on_ui(_panel: String, node: String, action: UiAction) {
         let mut env = env();
+        let from = MODEL.with(|m| m.borrow().plan().from);
         let effects = MODEL.with(|m| m.borrow_mut().act(&env, &node, action));
         for e in effects {
             match e {
@@ -420,6 +421,10 @@ impl Guest for Routing {
             }
         }
         env.boats = BOATS.with(|b| b.borrow().clone());
+        // the forecasts listed are those that cover the start
+        if MODEL.with(|m| m.borrow().plan().from) != from {
+            env = self::env();
+        }
         set_panel(&env);
         show_limits();
     }
