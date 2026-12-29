@@ -16,6 +16,7 @@ use crate::panel::{Effect, Env, Model};
 use crate::settings::Settings;
 use crate::state::ResultState;
 use crate::text;
+use crate::wind_store::{WindStore, Winds};
 use dhruva_plugin_sdk::dhruva::plugin::chart_query as wit;
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::LatLon as GeoLatLon;
@@ -34,6 +35,8 @@ thread_local! {
     static STATE: RefCell<ResultState> = RefCell::new(ResultState::new());
     /// What the panel shows.
     static MODEL: RefCell<Model> = RefCell::new(Model::new());
+    /// The plugin's own copy of the wind.
+    static WIND: RefCell<WindStore<'static>> = RefCell::new(WindStore::load(&StorageFiles));
     /// The boats kept in the folder.
     static BOATS: RefCell<Boats> = RefCell::new(Boats::default());
 }
@@ -82,6 +85,43 @@ fn pos_of(p: LatLon) -> Pos {
     }
 }
 
+/// The field store as the host gives it.
+struct LiveFields;
+
+impl FieldSource for LiveFields {
+    fn list_fields(&self) -> Result<Vec<fields::FieldInfo>, HostError> {
+        patiently(fields::list_fields)
+    }
+
+    fn read_grid(
+        &self,
+        field_id: &str,
+        area: fields::Bbox,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<fields::GridSet, HostError> {
+        fields::read_grid(field_id, area, from_ms, to_ms)
+    }
+}
+
+/// Copies one forecast into the folder, if one waits. One a call, so a call
+/// stays inside its time; a full disk only means it is not kept.
+fn keep_wind() {
+    let now = now_ms();
+    WIND.with(|w| {
+        let mut w = w.borrow_mut();
+        w.prune(now);
+        if let Err(e) = w.keep_next(&LiveFields, now) {
+            warn(format!("Cannot keep the wind: {e}"));
+        }
+    });
+}
+
+/// The forecasts on this device: the store's and the copies.
+fn list_winds() -> Result<Vec<fields::FieldInfo>, HostError> {
+    WIND.with(|w| Winds::new(&LiveFields, w, now_ms()).list_fields())
+}
+
 /// What the panel needs now: the boat, the boats kept and the forecasts
 /// that cover the start. Best effort: a refusal is "none".
 fn env() -> Env {
@@ -101,8 +141,9 @@ fn env() -> Env {
             lat_deg: p.lat_deg,
             lon_deg: p.lon_deg,
         });
-    let forecasts: Vec<ForecastInfo> = match (start, patiently(fields::list_fields)) {
-        (Some(at), Ok(list)) => wind_choices(&list, at)
+    let leave = MODEL.with(|m| m.borrow().plan().leave_ms).unwrap_or(now);
+    let forecasts: Vec<ForecastInfo> = match (start, list_winds()) {
+        (Some(at), Ok(list)) => wind_choices(&list, at, leave)
             .iter()
             .map(ForecastInfo::from)
             .collect(),
@@ -353,7 +394,7 @@ impl ChartCalls for WasmHost {
 
 impl FieldSource for WasmHost {
     fn list_fields(&self) -> Result<Vec<fields::FieldInfo>, HostError> {
-        patiently(fields::list_fields)
+        list_winds()
     }
 
     fn read_grid(
@@ -363,7 +404,9 @@ impl FieldSource for WasmHost {
         from_ms: i64,
         to_ms: i64,
     ) -> Result<fields::GridSet, HostError> {
-        fields::read_grid(field_id, area, from_ms, to_ms)
+        WIND.with(|w| {
+            Winds::new(&LiveFields, w, now_ms()).read_grid(field_id, area, from_ms, to_ms)
+        })
     }
 }
 
@@ -427,7 +470,7 @@ impl Guest for Routing {
 
     fn on_ui(_panel: String, node: String, action: UiAction) {
         let mut env = env();
-        let from = MODEL.with(|m| m.borrow().plan().from);
+        let listed_for = MODEL.with(|m| (m.borrow().plan().from, m.borrow().plan().leave_ms));
         let effects = MODEL.with(|m| m.borrow_mut().act(&env, &node, action));
         for e in effects {
             match e {
@@ -439,8 +482,8 @@ impl Guest for Routing {
             }
         }
         env.boats = BOATS.with(|b| b.borrow().clone());
-        // the forecasts listed are those that cover the start
-        if MODEL.with(|m| m.borrow().plan().from) != from {
+        // the forecasts listed are those for the start and the leaving time
+        if MODEL.with(|m| (m.borrow().plan().from, m.borrow().plan().leave_ms)) != listed_for {
             env = self::env();
         }
         set_panel(&env);
@@ -526,7 +569,10 @@ impl TimeGuest for Routing {
         let changed = match e {
             TimeEvent::FieldReplaced(id) => STATE.with(|s| s.borrow_mut().field_replaced(&id)),
             TimeEvent::FieldDropped(id) => STATE.with(|s| s.borrow_mut().field_dropped(&id)),
-            TimeEvent::FieldsChanged => true,
+            TimeEvent::FieldsChanged => {
+                keep_wind();
+                true
+            }
             _ => false,
         };
         if changed {

@@ -308,7 +308,7 @@ impl ChartCalls for FakeHost {
 /// `read-grid` as the interface says: the source points inside `area` plus
 /// one more beyond each edge, the steps from the one at or before `from` to
 /// the one at or after `to`.
-fn cut(set: &GridSet, area: Bbox, from_ms: i64, to_ms: i64) -> GridSet {
+pub fn cut(set: &GridSet, area: Bbox, from_ms: i64, to_ms: i64) -> GridSet {
     let g0 = &set.grids[0];
     let (cols, rows) = (g0.columns as usize, g0.rows as usize);
     let dlon = (g0.area.east_deg - g0.area.west_deg) / (cols - 1) as f64;

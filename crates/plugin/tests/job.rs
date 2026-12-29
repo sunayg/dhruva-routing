@@ -406,7 +406,12 @@ fn a_cancel_on_a_later_leg_is_cancelled_with_no_route() {
 fn a_departure_before_the_forecast_says_so_not_every_heading_blocked() {
     let h = FakeHost::uniform_w();
     let first = h.fields[0].meta.valid_times_ms[0];
-    let s = run(&h, &spec_at(first - 5 * 3_600_000, "")).unwrap();
+    // none covers the leaving time: said before anything is run
+    let e = run(&h, &spec_at(first - 5 * 3_600_000, "")).unwrap_err();
+    assert_eq!(e, "No wind at that time");
+    // a forecast the person picked says when it starts
+    let picked = r#","wind":{"field":"w1"}"#;
+    let s = run(&h, &spec_at(first - 5 * 3_600_000, picked)).unwrap();
     assert_eq!(s.status, "before-forecast", "{}", s.message);
     assert!(
         s.message.starts_with("Forecast starts ") && s.message.ends_with(" UTC"),

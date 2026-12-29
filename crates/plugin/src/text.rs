@@ -68,7 +68,7 @@ pub fn routes_found(n: usize) -> String {
 pub fn finding_route(i: usize, of: usize) -> String {
     format!("Finding route {i} of {of}")
 }
-pub const SAME_AS_CHART: &str = "Same as the chart";
+pub const NO_WIND_THEN: &str = "No wind at that time";
 pub const BUSY: &str = "Already routing";
 pub const CANNOT_START: &str = "Cannot start";
 
@@ -384,7 +384,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("NO_WIND_USED", NO_WIND_USED),
         c("NEEDS_WIND", NEEDS_WIND),
         c("UNKNOWN_BOAT", UNKNOWN_BOAT),
-        c("SAME_AS_CHART", SAME_AS_CHART),
+        c("NO_WIND_THEN", NO_WIND_THEN),
         c("BUSY", BUSY),
         c("CANNOT_START", CANNOT_START),
         c("PICK_POLAR", PICK_POLAR),

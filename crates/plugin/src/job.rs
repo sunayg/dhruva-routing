@@ -259,9 +259,6 @@ pub struct ForecastInfo {
     pub model: String,
     pub run_time_ms: i64,
     pub last_valid_ms: i64,
-    /// Drawn on the chart when it was listed.
-    #[serde(default)]
-    pub on_chart: bool,
 }
 
 impl From<&Choice> for ForecastInfo {
@@ -273,7 +270,6 @@ impl From<&Choice> for ForecastInfo {
             model: c.source.clone(),
             run_time_ms: c.run_time_ms,
             last_valid_ms: c.last_valid_ms,
-            on_chart: c.on_chart,
         }
     }
 }
@@ -542,7 +538,7 @@ pub struct Summary {
     /// False when the run went without looking at wind.
     #[serde(default = "yes")]
     pub wind_looked_at: bool,
-    /// Every wind forecast that covered the start, the chart's first.
+    /// Every wind forecast that covered the start at the leaving time.
     pub forecasts: Vec<ForecastInfo>,
     pub notes: Vec<String>,
     /// Everything the engine and the trip said, as data.

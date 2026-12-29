@@ -22,6 +22,7 @@ pub mod rate;
 pub mod settings;
 pub mod state;
 pub mod text;
+pub mod wind_store;
 
 #[cfg(target_arch = "wasm32")]
 mod plugin;

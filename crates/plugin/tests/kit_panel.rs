@@ -705,6 +705,9 @@ fn setting_the_start_lists_the_forecasts_for_it_at_once() {
     let mut kit = builder(&d.0).fix_data(real_fix(3_600_000)).start().unwrap();
     seed(&mut kit);
     set_to(&mut kit);
+    // the seeded forecast's own time, not the wall clock's
+    kit.ui("routing", "leave", UiAction::SetDateTime(T0))
+        .unwrap();
     assert!(find(&panel(&kit), "wx").is_none());
     kit.ui(
         "routing",
@@ -720,4 +723,40 @@ fn setting_the_start_lists_the_forecasts_for_it_at_once() {
     .unwrap();
     let wx = find(&panel(&kit), "wx").map(|n| n.kind.clone());
     assert!(matches!(wx, Some(UiKind::Facts { .. })), "{wx:?}");
+}
+
+#[test]
+fn copying_8_mb_stays_inside_the_call_limit() {
+    use isochrone::wgrid::{Grid, Quantity};
+    let d = dir("kp-copy");
+    let mut kit = builder(&d.0).start().unwrap();
+    // 256 × 256 points and 15 steps: just under 8 MB of wind
+    let (side, steps) = (256u32, 15);
+    let times: Vec<i64> = (0..steps).map(|i| wall_ms() + i * 3_600_000).collect();
+    let values = vec![5.0f32; (side * side * 2) as usize * steps as usize];
+    let g = Grid::new(
+        Quantity::Wind,
+        [45.0, -10.0, 55.0, 0.0],
+        side,
+        side,
+        times.clone(),
+        values,
+    )
+    .unwrap();
+    std::fs::write(d.0.join("big.wgrid"), g.to_bytes().unwrap()).unwrap();
+    kit.command(
+        "test-seed",
+        &[
+            ("wgrid", Value::Text("big.wgrid".into())),
+            ("dataset", Value::Text("big".into())),
+            ("run_time_ms", Value::Text(times[0].to_string())),
+        ],
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    kit.fields_changed().unwrap();
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    assert!(d.0.join("wind.json").exists(), "it was copied");
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }

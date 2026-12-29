@@ -2,8 +2,8 @@
 //! Weather from the field store (design §4.1).
 //!
 //! Other plugins publish fields; routing lists them, picks one wind forecast
-//! (the one on the chart if it covers the start, else the newest, with every
-//! other candidate shown: no silent winner), and copies what it needs **once per
+//! (the newest that covers the start when the boat leaves, with every other
+//! candidate shown: no silent winner), and copies what it needs **once per
 //! run** with `fields.read-grid`. The engine then samples its own copy, with
 //! the classic interpolation (`isochrone::weather::GridWeather`), so the
 //! same numbers give the same route as from a file.
@@ -21,7 +21,7 @@ use isochrone::weather::{Coverage, GridWeather, Waves, Weather};
 use isochrone::wgrid::{Grid, Quantity};
 
 /// The wind a run uses is at this height (m).
-const WIND_HEIGHT_M: f64 = 10.0;
+pub(crate) const WIND_HEIGHT_M: f64 = 10.0;
 /// The read area grows by the passage's length, at most this much (degrees).
 const MAX_GROW_DEG: f64 = 20.0;
 const NM_PER_DEG: f64 = 60.0;
@@ -59,14 +59,14 @@ pub struct Choice {
     pub run_time_ms: i64,
     pub first_valid_ms: i64,
     pub last_valid_ms: i64,
-    /// It is the forecast drawn on the chart.
-    pub on_chart: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum WeatherProblem {
     /// No wind forecast covers the start.
     NoWind,
+    /// Some cover the start, none at the leaving time.
+    NoWindThen,
     /// The forecast the person chose is gone.
     ChoiceGone(String),
     /// The passage crosses 180° longitude (not supported yet).
@@ -90,6 +90,7 @@ impl core::fmt::Display for WeatherProblem {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             WeatherProblem::NoWind => f.write_str(text::WARN_NO_WIND),
+            WeatherProblem::NoWindThen => f.write_str(text::NO_WIND_THEN),
             WeatherProblem::ChoiceGone(_) => f.write_str(text::WARN_CHOICE_GONE),
             WeatherProblem::Crosses180 => f.write_str(text::WARN_180),
             WeatherProblem::BadPosition => f.write_str(text::WARN_BAD_POS),
@@ -301,23 +302,12 @@ fn choice_of(f: &FieldInfo) -> Option<Choice> {
         run_time_ms: m.run_time_ms,
         first_valid_ms: *m.valid_times_ms.first()?,
         last_valid_ms: *m.valid_times_ms.last()?,
-        on_chart: false,
     })
 }
 
-/// Every wind forecast (10 m) that covers `start`, the one to use first:
-/// wind that is shown on the chart, else wind of a model that has another
-/// field shown (its gusts, its waves), else any; in each the newest run, then
-/// the one that reaches furthest, then by id. The host's order of the list is
-/// not promised, so only `shown` says what is on the chart. Only the western
-/// part (`part` 0) of a field that crosses 180° is read, for now.
-pub fn wind_choices(fields: &[FieldInfo], start: LatLon) -> Vec<Choice> {
-    let drawn = |publisher: &str, source: &str| {
-        fields
-            .iter()
-            .any(|f| f.shown && f.publisher == publisher && f.meta.source == source)
-    };
-    let mut v: Vec<(u8, Choice)> = fields
+/// Every wind forecast (10 m) over `start`, whenever it is for.
+fn winds_at(fields: &[FieldInfo], start: LatLon) -> Vec<Choice> {
+    let mut v: Vec<Choice> = fields
         .iter()
         .filter(|f| {
             f.meta.quantity == FieldQuantity::WindMps
@@ -325,32 +315,25 @@ pub fn wind_choices(fields: &[FieldInfo], start: LatLon) -> Vec<Choice> {
                 && matches!(f.meta.level, FieldLevel::HeightM(h) if h == WIND_HEIGHT_M)
                 && covers(&f.area, start)
         })
-        .filter_map(|f| {
-            let c = choice_of(f)?;
-            let rank = match (f.shown, drawn(&c.publisher, &c.source)) {
-                (true, _) => 0,
-                (false, true) => 1,
-                (false, false) => 2,
-            };
-            Some((rank, c))
-        })
+        .filter_map(choice_of)
         .collect();
-    v.sort_by(|(ra, a), (rb, b)| {
-        ra.cmp(rb)
-            .then(b.run_time_ms.cmp(&a.run_time_ms))
+    v.sort_by(|a, b| {
+        b.run_time_ms
+            .cmp(&a.run_time_ms)
             .then(b.last_valid_ms.cmp(&a.last_valid_ms))
             .then(a.field_id.cmp(&b.field_id))
     });
-    let mut out: Vec<Choice> = Vec::with_capacity(v.len());
-    for (_, mut c) in v {
-        // one run of a model is what the chart shows: the first of its runs
-        c.on_chart = drawn(&c.publisher, &c.source)
-            && !out
-                .iter()
-                .any(|o| o.publisher == c.publisher && o.source == c.source);
-        out.push(c);
-    }
-    out
+    v
+}
+
+/// The winds that cover `start` at the leaving time, the one to use first:
+/// the newest run, then the one that reaches furthest, then by id. What the
+/// chart shows plays no part. Only the western part (`part` 0) of a field
+/// that crosses 180° is read, for now.
+pub fn wind_choices(fields: &[FieldInfo], start: LatLon, leave_ms: i64) -> Vec<Choice> {
+    let mut v = winds_at(fields, start);
+    v.retain(|c| (c.first_valid_ms..=c.last_valid_ms).contains(&leave_ms));
+    v
 }
 
 /// The person's choice if there is one, else the first of the choices. A choice that
@@ -419,7 +402,6 @@ fn hand_choice(until_ms: i64) -> Choice {
         run_time_ms: 0,
         first_valid_ms: 0,
         last_valid_ms: until_ms,
-        on_chart: false,
     }
 }
 
@@ -672,8 +654,16 @@ impl FieldWeather {
         let (fields, choices, wind) = match source {
             Source::Forecast(pinned) => {
                 let fields = listed?;
-                let choices = wind_choices(&fields, start);
-                let wind = pick_wind(&choices, pinned)?.clone();
+                let choices = wind_choices(&fields, start, departure_ms);
+                // the person's own pick is used whenever it is for: the run
+                // then says that it starts later or has ended
+                let wind = match pinned {
+                    Some(_) => pick_wind(&winds_at(&fields, start), pinned)?.clone(),
+                    None if choices.is_empty() && !winds_at(&fields, start).is_empty() => {
+                        return Err(WeatherProblem::NoWindThen);
+                    }
+                    None => pick_wind(&choices, None)?.clone(),
+                };
                 (fields, choices, wind)
             }
             // no forecast is needed: without the list there are only no

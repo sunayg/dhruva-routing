@@ -37,6 +37,14 @@ fn bbox(s: f64, w: f64, n: f64, e: f64) -> Bbox {
     }
 }
 
+/// A time every one of `f` is for.
+fn leave(f: &[FieldInfo]) -> i64 {
+    f.iter()
+        .filter_map(|f| f.meta.valid_times_ms.first().copied())
+        .max()
+        .unwrap_or(T0)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn info(
     id: &str,
@@ -170,115 +178,16 @@ fn a_grid_set_with_the_wrong_number_of_values_is_an_error_not_a_panic() {
 // ---------------------------------------------------------------- which forecast
 
 #[test]
-fn with_nothing_on_the_chart_the_newest_run_is_used_whatever_the_order() {
+fn the_newest_run_that_covers_the_start_wins_whatever_the_order() {
     let f = [
         wind10("a", "gfs-06", T0, brittany()),
-        wind10("b", "gfs-12", T0 + 6 * H, brittany()),
-        wind10("c", "gfs-00", T0 - 6 * H, brittany()),
+        wind10("b", "gfs-12", T0 + H, brittany()),
+        wind10("c", "gfs-00", T0 - H, brittany()),
     ];
-    let c = wind_choices(&f, ll(50.0, -5.0));
+    let c = wind_choices(&f, ll(50.0, -5.0), T0 + 2 * H);
     let ids: Vec<_> = c.iter().map(|c| c.field_id.as_str()).collect();
     assert_eq!(ids, ["b", "a", "c"], "newest first, all listed");
     assert_eq!(pick_wind(&c, None).unwrap().field_id, "b");
-}
-
-fn on_chart(mut f: FieldInfo) -> FieldInfo {
-    f.shown = true;
-    f
-}
-
-/// The same model (source) as `wind10` gives for this dataset.
-fn gusts(id: &str, dataset: &str, run: i64) -> FieldInfo {
-    info(
-        id,
-        "org.dhruva.weather",
-        dataset,
-        FieldQuantity::GustMps,
-        FieldLevel::HeightM(10.0),
-        run,
-        &[run, run + 6 * H],
-        brittany(),
-    )
-}
-
-fn marked(f: &[FieldInfo]) -> Vec<(String, bool)> {
-    wind_choices(f, ll(50.0, -5.0))
-        .into_iter()
-        .map(|c| (c.field_id, c.on_chart))
-        .collect()
-}
-
-#[test]
-fn a_wind_on_the_chart_is_marked_and_nothing_is_while_weather_is_hidden() {
-    let a = wind10("a", "gfs", T0, brittany());
-    let b = wind10("b", "icon", T0 + 6 * H, brittany());
-    assert_eq!(
-        marked(&[on_chart(a.clone()), b.clone()]),
-        [("a".to_string(), true), ("b".to_string(), false)]
-    );
-    // weather hidden: the host says nothing is shown
-    assert_eq!(
-        marked(&[b, a]),
-        [("b".to_string(), false), ("a".to_string(), false)]
-    );
-}
-
-#[test]
-fn gusts_on_the_chart_still_picks_that_models_wind() {
-    let f = [
-        wind10("newer", "icon", T0 + 6 * H, brittany()),
-        wind10("w", "gfs", T0, brittany()),
-        on_chart(gusts("g", "gfs", T0)),
-    ];
-    assert_eq!(
-        marked(&f),
-        [("w".to_string(), true), ("newer".to_string(), false)]
-    );
-}
-
-#[test]
-fn the_shown_wind_is_used_whatever_the_order() {
-    let f = [
-        wind10("newer", "icon", T0 + 6 * H, brittany()),
-        on_chart(wind10("shown", "gfs", T0, brittany())),
-    ];
-    assert_eq!(
-        marked(&f),
-        [("shown".to_string(), true), ("newer".to_string(), false)]
-    );
-}
-
-#[test]
-fn a_shown_older_run_beats_a_newer_hidden_one_of_the_same_model() {
-    let f = [
-        wind10("new", "gfs", T0 + 6 * H, brittany()),
-        on_chart(wind10("old", "gfs", T0, brittany())),
-    ];
-    assert_eq!(
-        marked(&f),
-        [("old".to_string(), true), ("new".to_string(), false)]
-    );
-}
-
-#[test]
-fn another_publishers_model_of_the_same_name_is_not_on_the_chart() {
-    let mut other = wind10("o", "gfs", T0, brittany());
-    other.publisher = "org.example.other".into();
-    let f = [on_chart(gusts("g", "gfs", T0)), other];
-    assert_eq!(marked(&f), [("o".to_string(), false)]);
-}
-
-#[test]
-fn an_older_run_under_a_newer_one_of_the_same_model_is_not_the_charts() {
-    // the chart draws the newest run of a model where the two overlap
-    let f = [
-        on_chart(wind10("new", "gfs", T0 + 6 * H, brittany())),
-        on_chart(wind10("old", "gfs", T0, brittany())),
-    ];
-    assert_eq!(
-        marked(&f),
-        [("new".to_string(), true), ("old".to_string(), false)]
-    );
 }
 
 #[test]
@@ -287,7 +196,7 @@ fn a_field_that_does_not_cover_the_start_is_not_a_choice() {
         wind10("far", "gfs-12", T0 + 6 * H, bbox(10.0, -10.0, 20.0, 0.0)),
         wind10("near", "gfs-06", T0, brittany()),
     ];
-    let c = wind_choices(&f, ll(50.0, -5.0));
+    let c = wind_choices(&f, ll(50.0, -5.0), leave(&f));
     assert_eq!(c.len(), 1);
     assert_eq!(c[0].field_id, "near");
 }
@@ -308,14 +217,14 @@ fn only_wind_at_ten_metres_counts() {
         &[T0],
         brittany(),
     );
-    assert!(wind_choices(&[high, surf, gust], ll(50.0, -5.0)).is_empty());
+    assert!(wind_choices(&[high, surf, gust], ll(50.0, -5.0), T0).is_empty());
 }
 
 #[test]
 fn the_eastern_part_of_a_split_field_is_not_read_for_now() {
     let mut east = wind10("east", "gfs", T0, bbox(45.0, -180.0, 55.0, -170.0));
     east.meta.part = 1;
-    assert!(wind_choices(&[east], ll(50.0, -175.0)).is_empty());
+    assert!(wind_choices(&[east], ll(50.0, -175.0), T0).is_empty());
 }
 
 #[test]
@@ -324,7 +233,7 @@ fn two_publishers_are_both_listed_with_model_and_run() {
     other.publisher = "org.example.other".into();
     other.meta.source = "ECMWF IFS 0.25°".into();
     let f = [wind10("w", "gfs-06", T0, brittany()), other];
-    let c = wind_choices(&f, ll(50.0, -5.0));
+    let c = wind_choices(&f, ll(50.0, -5.0), leave(&f));
     assert_eq!(c.len(), 2, "no silent winner: the panel shows both");
     assert_eq!(c[1].publisher, "org.example.other");
     assert_eq!(c[1].source, "ECMWF IFS 0.25°");
@@ -338,21 +247,21 @@ fn a_pinned_choice_still_wins() {
         wind10("first", "gfs-12", T0 + 6 * H, brittany()),
         wind10("second", "gfs-00", T0 - 6 * H, brittany()),
     ];
-    let c = wind_choices(&f, ll(50.0, -5.0));
+    let c = wind_choices(&f, ll(50.0, -5.0), leave(&f));
     assert_eq!(pick_wind(&c, Some("second")).unwrap().field_id, "second");
 }
 
 #[test]
 fn a_choice_that_is_gone_is_a_problem_and_not_a_silent_fallback() {
     let f = [wind10("new", "gfs-12", T0, brittany())];
-    let c = wind_choices(&f, ll(50.0, -5.0));
+    let c = wind_choices(&f, ll(50.0, -5.0), leave(&f));
     let e = pick_wind(&c, Some("old")).unwrap_err();
     assert!(matches!(e, WeatherProblem::ChoiceGone(_)), "{e:?}");
 }
 
 #[test]
 fn no_wind_over_the_start_says_what_the_design_says() {
-    let c = wind_choices(&[], ll(50.0, -5.0));
+    let c = wind_choices(&[], ll(50.0, -5.0), T0);
     let e = pick_wind(&c, None).unwrap_err();
     assert_eq!(e.to_string(), "No wind forecast here: download or open one");
 }
@@ -754,15 +663,16 @@ fn a_failed_read_is_a_plain_problem() {
 
 #[test]
 fn a_forecast_that_starts_after_the_departure_is_still_read() {
-    // `covers` then says Before and the run says why
+    // the person's own pick: `covers` then says Before and the run says why
     let src = wind_source();
+    let id = src.fields[0].id.clone();
     let w = FieldWeather::load(
         &src,
         ll(50.2, -4.5),
         ll(50.6, -3.5),
         T0 - 5 * H,
         NO_EXTRAS,
-        None,
+        Some(&id),
     )
     .unwrap();
     assert_eq!(w.covers(T0 - 5 * H, false), Coverage::Before);

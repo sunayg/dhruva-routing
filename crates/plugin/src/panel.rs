@@ -33,7 +33,8 @@ pub struct Env {
     pub boat_fix: Option<Pos>,
     pub now_ms: i64,
     pub boats: Boats,
-    /// The wind forecasts that cover the start, the chart's first.
+    /// The wind forecasts that cover the start at the leaving time, the
+    /// newest first.
     pub forecasts: Vec<ForecastInfo>,
     /// A fix came, but it is too old to be the boat's position.
     pub gps_old: bool,
@@ -118,7 +119,7 @@ pub struct Plan {
     pub rows: Vec<Row>,
     pub leave_ms: Option<i64>,
     /// The forecast the person chose, by field id (not by place in the
-    /// list, which changes when the chart does). None: the first of them.
+    /// list, which changes when a newer run comes). None: the newest.
     pub wind: Option<String>,
 }
 
@@ -1004,9 +1005,6 @@ fn wind_nodes(plan: &Plan, env: &Env) -> Vec<Node> {
             .unwrap_or(0);
         let options: Vec<&str> = names.iter().map(String::as_str).collect();
         out.push(choice("wind", text::WIND, &options, at));
-    }
-    if f.on_chart {
-        out.push(status("onChart", Level::Info, text::SAME_AS_CHART));
     }
     out.push(node(
         "wx",
