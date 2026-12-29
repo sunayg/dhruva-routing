@@ -3,9 +3,10 @@
 
 mod support;
 
+use isochrone::hazards::{CheckOptions, Hazards, Segment, SegmentCheck, SegmentClass};
 use isochrone::result::{Isochrone, Ring};
 use support::*;
-use trip::thin::{MAX_ISOCHRONE_POINTS, ThinPoint, thin_isochrone, thin_route};
+use trip::thin::{MAX_ISOCHRONE_POINTS, ThinPoint, thin_isochrone, thin_route, thin_route_checked};
 
 fn ring(n: usize, inverted: bool, parent: Option<usize>) -> Ring {
     Ring {
@@ -102,4 +103,44 @@ fn route_thinned_by_course_change_and_six_hours() {
         .collect();
     let keep = thin_route(&curve);
     assert!(keep.len() > 2, "{keep:?}");
+}
+
+/// Uncharted water in a small patch that only a chord would cross.
+struct Patch;
+
+impl Hazards for Patch {
+    fn check_segments(&self, s: &[Segment], _: &CheckOptions) -> Vec<SegmentCheck> {
+        let in_patch = |s: &Segment| {
+            (0..=1000).any(|i| {
+                let k = f64::from(i) / 1000.0;
+                let lat = s.from.lat_deg + (s.to.lat_deg - s.from.lat_deg) * k;
+                let lon = s.from.lon_deg + (s.to.lon_deg - s.from.lon_deg) * k;
+                (49.9999..50.0003).contains(&lat) && (-4.95..-4.93).contains(&lon)
+            })
+        };
+        s.iter()
+            .map(|s| SegmentCheck {
+                class: if in_patch(s) {
+                    SegmentClass::Unknown
+                } else {
+                    SegmentClass::Clear
+                },
+                first_failure: None,
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn a_chord_over_uncharted_water_never_replaces_charted_legs() {
+    let p = [
+        tp(50.0, -5.0, 0, false),
+        tp(50.0012, -4.94, 0, false),
+        tp(50.0, -4.88, 0, false),
+    ];
+    let options = CheckOptions {
+        min_depth_m: 2.0,
+        clearance_m: 185.0,
+    };
+    assert_eq!(thin_route_checked(&p, &Patch, &options, 0.1), vec![0, 1, 2]);
 }

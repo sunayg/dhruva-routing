@@ -176,8 +176,9 @@ fn stray(p: &[ThinPoint], a: usize, b: usize) -> (f64, usize) {
 /// between the kept points strays more than `tolerance_nm` from the points
 /// dropped (so a slow drift cannot cut a corner), and every chord is then
 /// checked with the hazards (circles included); one that touches land or
-/// shallows gets the dropped point that strays most added back, until it is
-/// clear or has no points left to add. Never gives a chord the hazards
+/// shallows, or is worse than the worst of the legs it replaces (uncharted
+/// over charted), gets the dropped point that strays most added back, until
+/// it passes or has no points left to add. Never gives a chord the hazards
 /// refuse unless the route's own segment was refused.
 pub fn thin_route_checked(
     p: &[ThinPoint],
@@ -209,6 +210,19 @@ pub fn thin_route_checked(
             );
             // a wrong-length answer is not trusted: keep the points
             split = r.len() != 1 || r[0].class.rank() >= SegmentClass::Shallow.rank();
+            // nor a chord worse than every leg it replaces
+            if !split && r[0].class.rank() > 0 {
+                let legs: Vec<Segment> = p[a..=b]
+                    .windows(2)
+                    .map(|w| Segment {
+                        from: w[0].at,
+                        to: w[1].at,
+                    })
+                    .collect();
+                let had = hazards.check_segments(&legs, options);
+                let worst = had.iter().map(|c| c.class.rank()).max();
+                split = had.len() != legs.len() || worst < Some(r[0].class.rank());
+            }
         }
         if split {
             set.insert(k);
