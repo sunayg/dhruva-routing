@@ -184,7 +184,7 @@ fn the_check_line_comes_right_after_the_figures() {
         match &find(&t, "way").unwrap().kind {
             UiKind::Status(s) => {
                 assert!(s.text.starts_with(start), "{}", s.text);
-                // clear is quiet
+                // only a way fully checked is not a warning
                 assert_eq!(matches!(s.level, Level::Info), way == Way::Clear);
             }
             other => panic!("{other:?}"),
@@ -322,6 +322,8 @@ fn short_of_the_end_offers_change_first() {
     assert_eq!(ids(pin), ["edit", "save"]);
     assert!(matches!(button(&t, "edit").style, ButtonStyle::Primary));
     assert_eq!(button(&t, "save").label, "Save this part");
+    let quiet = ("look".to_string(), "quiet".to_string());
+    assert!(find(&t, "save").unwrap().hints.contains(&quiet));
 }
 
 #[test]

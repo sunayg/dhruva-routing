@@ -234,7 +234,7 @@ impl Model {
             c.push(caption("older", text::USED_OLDER));
         }
         c.push(figures(s));
-        // clear is quiet
+        // a way checked and clear is not a warning
         let level = if s.way == Way::Clear {
             Level::Info
         } else {
@@ -290,9 +290,9 @@ impl Model {
                 normal("edit", text::CHANGE),
             ]
         } else if newer {
-            vec![main("again", text::FIND_AGAIN), normal("save", text::SAVE)]
+            vec![main("again", text::FIND_AGAIN), quiet("save", text::SAVE)]
         } else if short.is_some() {
-            vec![main("edit", text::CHANGE), normal("save", text::SAVE_PART)]
+            vec![main("edit", text::CHANGE), quiet("save", text::SAVE_PART)]
         } else {
             vec![
                 main("save", text::SAVE_AS_ROUTE),
