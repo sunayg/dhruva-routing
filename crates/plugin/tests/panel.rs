@@ -91,6 +91,7 @@ fn forecast(id: &str) -> ForecastInfo {
         model: "GFS 0.25°".into(),
         run_time_ms: T0 - 3 * H,
         last_valid_ms: T0 + 40 * H,
+        on_chart: false,
     }
 }
 
@@ -833,6 +834,7 @@ fn fc(id: &str, model: &str, run_h_ago: i64) -> ForecastInfo {
         model: model.into(),
         run_time_ms: T0 - run_h_ago * H,
         last_valid_ms: T0 + 40 * H,
+        on_chart: false,
     }
 }
 
@@ -1072,4 +1074,26 @@ fn the_names_go_into_the_request_and_so_into_the_draft() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn the_panel_says_same_as_the_chart_only_for_the_charts_forecast() {
+    let mut m = Model::new();
+    let mut shown = fc("gfs", "GFS", 3);
+    shown.on_chart = true;
+    let env = env_fc(vec![shown, fc("icon", "ICON", 6)]);
+    set_to(&mut m, &env);
+    assert_eq!(status_text(&m.tree(&env), "onChart"), "Same as the chart");
+    // a pick of another forecast wins, and the line goes
+    m.act(&env, "wind", UiAction::SetChoice(1));
+    assert_eq!(wind_field(&m, &env).as_deref(), Some("icon"));
+    assert!(find(&m.tree(&env), "onChart").is_none());
+}
+
+#[test]
+fn nothing_on_the_chart_says_nothing() {
+    let mut m = Model::new();
+    let env = env_fc(vec![fc("gfs", "GFS", 3), fc("icon", "ICON", 6)]);
+    set_to(&mut m, &env);
+    assert!(find(&m.tree(&env), "onChart").is_none());
 }

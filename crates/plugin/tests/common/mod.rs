@@ -68,6 +68,7 @@ pub fn wind_field(id: &str, g: &Grid, run_time_ms: i64) -> (FieldInfo, GridSet) 
         area: set.grids[0].area,
         columns: g.columns,
         rows: g.rows,
+        shown: false,
     };
     (info, set)
 }

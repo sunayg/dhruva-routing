@@ -18,7 +18,7 @@ test-probe = []
 
 [dependencies]
 # The SDK, test kit and host are pinned by git rev (dhruva-nav claude/project-thread-uqxoda, protocol v9).
-dhruva-plugin-sdk = { git = "https://github.com/sunayg/dhruva-nav", rev = "7096e7b429fb655e3d55f114cfb1a66ec0c5ebdd" }
+dhruva-plugin-sdk = { git = "https://github.com/sunayg/dhruva-nav", rev = "ffd922e6a24a79f6ea4f5f4b21c6381301c3bd49" }
 isochrone = { path = "../isochrone" }
 polar = { path = "../polar" }
 trip = { path = "../trip" }
@@ -27,8 +27,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]
-dhruva-plugin-testkit = { git = "https://github.com/sunayg/dhruva-nav", rev = "7096e7b429fb655e3d55f114cfb1a66ec0c5ebdd" }
-dhruva-plugin-host = { git = "https://github.com/sunayg/dhruva-nav", rev = "7096e7b429fb655e3d55f114cfb1a66ec0c5ebdd", features = ["testkit"] }
+dhruva-plugin-testkit = { git = "https://github.com/sunayg/dhruva-nav", rev = "ffd922e6a24a79f6ea4f5f4b21c6381301c3bd49" }
+dhruva-plugin-host = { git = "https://github.com/sunayg/dhruva-nav", rev = "ffd922e6a24a79f6ea4f5f4b21c6381301c3bd49", features = ["testkit"] }
 golden = { path = "../golden" }
 routing-plugin = { path = ".", features = ["test-probe"] }
 toml = "0.8"

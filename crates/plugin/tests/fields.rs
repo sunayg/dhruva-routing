@@ -63,6 +63,7 @@ fn info(
         area,
         columns: 3,
         rows: 2,
+        shown: false,
     }
 }
 
@@ -179,6 +180,82 @@ fn the_first_listed_wind_that_covers_the_start_is_used() {
     let ids: Vec<_> = c.iter().map(|c| c.field_id.as_str()).collect();
     assert_eq!(ids, ["shown", "newer"], "the host's order, all listed");
     assert_eq!(pick_wind(&c, None).unwrap().field_id, "shown");
+}
+
+fn on_chart(mut f: FieldInfo) -> FieldInfo {
+    f.shown = true;
+    f
+}
+
+/// The same model (source) as `wind10` gives for this dataset.
+fn gusts(id: &str, dataset: &str, run: i64) -> FieldInfo {
+    info(
+        id,
+        "org.dhruva.weather",
+        dataset,
+        FieldQuantity::GustMps,
+        FieldLevel::HeightM(10.0),
+        run,
+        &[run, run + 6 * H],
+        brittany(),
+    )
+}
+
+fn marked(f: &[FieldInfo]) -> Vec<(String, bool)> {
+    wind_choices(f, ll(50.0, -5.0))
+        .into_iter()
+        .map(|c| (c.field_id, c.on_chart))
+        .collect()
+}
+
+#[test]
+fn a_wind_on_the_chart_is_marked_and_nothing_is_while_weather_is_hidden() {
+    let a = wind10("a", "gfs", T0, brittany());
+    let b = wind10("b", "icon", T0 + 6 * H, brittany());
+    assert_eq!(
+        marked(&[on_chart(a.clone()), b.clone()]),
+        [("a".to_string(), true), ("b".to_string(), false)]
+    );
+    // weather hidden: the host says nothing is shown
+    assert_eq!(
+        marked(&[b, a]),
+        [("b".to_string(), false), ("a".to_string(), false)]
+    );
+}
+
+#[test]
+fn gusts_on_the_chart_still_picks_that_models_wind() {
+    // the host lists the shown model's fields before a newer run of another
+    let f = [
+        on_chart(gusts("g", "gfs", T0)),
+        wind10("w", "gfs", T0, brittany()),
+        wind10("newer", "icon", T0 + 6 * H, brittany()),
+    ];
+    assert_eq!(
+        marked(&f),
+        [("w".to_string(), true), ("newer".to_string(), false)]
+    );
+}
+
+#[test]
+fn another_publishers_model_of_the_same_name_is_not_on_the_chart() {
+    let mut other = wind10("o", "gfs", T0, brittany());
+    other.publisher = "org.example.other".into();
+    let f = [on_chart(gusts("g", "gfs", T0)), other];
+    assert_eq!(marked(&f), [("o".to_string(), false)]);
+}
+
+#[test]
+fn an_older_run_under_a_newer_one_of_the_same_model_is_not_the_charts() {
+    // the chart draws the newest run of a model where the two overlap
+    let f = [
+        on_chart(wind10("new", "gfs", T0 + 6 * H, brittany())),
+        on_chart(wind10("old", "gfs", T0, brittany())),
+    ];
+    assert_eq!(
+        marked(&f),
+        [("new".to_string(), true), ("old".to_string(), false)]
+    );
 }
 
 #[test]

@@ -1001,6 +1001,9 @@ fn wind_nodes(plan: &Plan, env: &Env) -> Vec<Node> {
         let options: Vec<&str> = names.iter().map(String::as_str).collect();
         out.push(choice("wind", text::WIND, &options, at));
     }
+    if f.on_chart {
+        out.push(status("onChart", Level::Info, text::SAME_AS_CHART));
+    }
     out.push(node(
         "wx",
         UiKind::Facts(vec![

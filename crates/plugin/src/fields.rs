@@ -59,6 +59,8 @@ pub struct Choice {
     pub run_time_ms: i64,
     pub first_valid_ms: i64,
     pub last_valid_ms: i64,
+    /// It is the forecast drawn on the chart.
+    pub on_chart: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -295,6 +297,7 @@ fn choice_of(f: &FieldInfo) -> Option<Choice> {
         run_time_ms: m.run_time_ms,
         first_valid_ms: *m.valid_times_ms.first()?,
         last_valid_ms: *m.valid_times_ms.last()?,
+        on_chart: false,
     })
 }
 
@@ -302,7 +305,14 @@ fn choice_of(f: &FieldInfo) -> Option<Choice> {
 /// is on the chart first, then the newest run. Only the
 /// western part (`part` 0) of a field that crosses 180° is read, for now.
 pub fn wind_choices(fields: &[FieldInfo], start: LatLon) -> Vec<Choice> {
-    fields
+    // a model is on the chart when any of its fields is shown: with gusts or
+    // waves drawn, that model's wind is still the chart's
+    let drawn = |publisher: &str, source: &str| {
+        fields
+            .iter()
+            .any(|f| f.shown && f.publisher == publisher && f.meta.source == source)
+    };
+    let mut v: Vec<Choice> = fields
         .iter()
         .filter(|f| {
             f.meta.quantity == FieldQuantity::WindMps
@@ -311,7 +321,16 @@ pub fn wind_choices(fields: &[FieldInfo], start: LatLon) -> Vec<Choice> {
                 && covers(&f.area, start)
         })
         .filter_map(choice_of)
-        .collect()
+        .collect();
+    // of one model's runs over the start, the chart draws the newest
+    let all = v.clone();
+    for c in &mut v {
+        c.on_chart = drawn(&c.publisher, &c.source)
+            && !all.iter().any(|o| {
+                o.publisher == c.publisher && o.source == c.source && o.run_time_ms > c.run_time_ms
+            });
+    }
+    v
 }
 
 /// The person's choice if there is one, else the first listed. A choice that

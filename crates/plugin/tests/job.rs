@@ -467,6 +467,7 @@ fn giant_forecast(h: &mut FakeHost) {
             valid_times_ms: times.clone(),
             source: "Big model".into(),
         },
+        shown: false,
         area: Bbox {
             south_deg: 10.0,
             west_deg: -50.0,

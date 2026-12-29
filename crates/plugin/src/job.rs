@@ -225,6 +225,9 @@ pub struct ForecastInfo {
     pub model: String,
     pub run_time_ms: i64,
     pub last_valid_ms: i64,
+    /// Drawn on the chart when it was listed.
+    #[serde(default)]
+    pub on_chart: bool,
 }
 
 impl From<&Choice> for ForecastInfo {
@@ -236,6 +239,7 @@ impl From<&Choice> for ForecastInfo {
             model: c.source.clone(),
             run_time_ms: c.run_time_ms,
             last_valid_ms: c.last_valid_ms,
+            on_chart: c.on_chart,
         }
     }
 }

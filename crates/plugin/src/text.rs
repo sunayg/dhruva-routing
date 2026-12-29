@@ -58,6 +58,7 @@ pub const WHY_NO_BOAT: &str = "Add a boat";
 pub const WHY_NO_WIND: &str = "No forecast here";
 pub const WHY_WIND_GONE: &str = "Forecast gone";
 pub const PICK_WIND: &str = "Choose";
+pub const SAME_AS_CHART: &str = "Same as the chart";
 pub const BUSY: &str = "Already routing";
 pub const CANNOT_START: &str = "Cannot start";
 
@@ -365,6 +366,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("WHY_NO_WIND", WHY_NO_WIND),
         c("WHY_WIND_GONE", WHY_WIND_GONE),
         c("PICK_WIND", PICK_WIND),
+        c("SAME_AS_CHART", SAME_AS_CHART),
         c("BUSY", BUSY),
         c("CANNOT_START", CANNOT_START),
         c("PICK_POLAR", PICK_POLAR),
