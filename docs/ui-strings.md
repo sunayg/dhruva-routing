@@ -39,6 +39,13 @@
 | 5 | AFTER_WIND | After the wind forecast ends |
 | 1 | LIMITS | Limits |
 | 4 | CHART_DEPTH | Your chart's safety depth |
+| 3 | KEEP_OFF_LAND | Keep off land |
+| 2 | LEAST_DEPTH | Least depth |
+| 6 | DEPTH_ZERO | 0 means your chart's safety depth |
+| 7 | NEVER_SHALLOWER | Never less than your chart's safety depth |
+| 3 | AVOID_UNKNOWN | Avoid unknown depth |
+| 2 | USE_CURRENTS | Use currents |
+| 2 | USE_WAVES | Use waves |
 | 4 | off_land | 0.1 nm off land |
 | 5 | at_least_deep | At least 8 m deep |
 | 3 | back | ‹ Your boat |

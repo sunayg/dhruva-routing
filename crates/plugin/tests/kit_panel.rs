@@ -777,6 +777,26 @@ fn the_wind_page_and_wind_by_hand_are_taken_by_the_app() {
     assert_eq!(started_spec(&kit)["wind"]["hand"]["tws_kn"], 12.0);
 }
 
+#[test]
+fn limits_changed_on_their_page_are_kept_and_sent() {
+    let d = dir("kp-limits-page");
+    {
+        let mut kit = ready(&d);
+        pick(&mut kit, "settings", "limits");
+        kit.ui("routing", "off", UiAction::SetNumber(0.5)).unwrap();
+        kit.ui("routing", "unknown", UiAction::SetBool(true))
+            .unwrap();
+        assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+        assert_eq!(kit.warnings(), Vec::<String>::new());
+    }
+    let mut kit = ready(&d);
+    leave_at(&mut kit, T0);
+    press(&mut kit, "find");
+    let s = started_spec(&kit);
+    assert_eq!(s["clearance_m"], 926.0);
+    assert_eq!(s["avoid_unknown"], true);
+}
+
 // ------------------------------------------------------- a tapped place
 
 /// Land at 49.5–49.6 N, 3.1–2.9 W, on a detailed chart.

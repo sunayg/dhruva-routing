@@ -54,6 +54,13 @@ pub fn in_time(min: i64) -> String {
 }
 pub const AFTER_WIND: &str = "After the wind forecast ends";
 pub const LIMITS: &str = "Limits";
+pub const KEEP_OFF_LAND: &str = "Keep off land";
+pub const LEAST_DEPTH: &str = "Least depth";
+pub const DEPTH_ZERO: &str = "0 means your chart's safety depth";
+pub const NEVER_SHALLOWER: &str = "Never less than your chart's safety depth";
+pub const AVOID_UNKNOWN: &str = "Avoid unknown depth";
+pub const USE_CURRENTS: &str = "Use currents";
+pub const USE_WAVES: &str = "Use waves";
 pub const CHART_DEPTH: &str = "Your chart's safety depth";
 pub fn off_land(nm: f64) -> String {
     format!("{nm:.1} nm off land")
@@ -442,6 +449,13 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("AFTER_WIND", AFTER_WIND),
         c("LIMITS", LIMITS),
         c("CHART_DEPTH", CHART_DEPTH),
+        c("KEEP_OFF_LAND", KEEP_OFF_LAND),
+        c("LEAST_DEPTH", LEAST_DEPTH),
+        c("DEPTH_ZERO", DEPTH_ZERO),
+        c("NEVER_SHALLOWER", NEVER_SHALLOWER),
+        c("AVOID_UNKNOWN", AVOID_UNKNOWN),
+        c("USE_CURRENTS", USE_CURRENTS),
+        c("USE_WAVES", USE_WAVES),
         ("off_land", off_land(0.1)),
         ("at_least_deep", at_least_deep(8.0)),
         ("back", back(YOUR_BOAT)),
