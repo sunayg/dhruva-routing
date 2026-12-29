@@ -19,9 +19,8 @@ impl Model {
         let plan = &self.plan;
         let start = start_of(plan, env);
         let mut c = Vec::new();
-        if let (Some(last), false) = (&self.last, new_trip(plan, env))
-            && last.summary.is_offered()
-        {
+        let kept = !env.routes.all().is_empty() && !new_trip(plan, env);
+        if kept {
             c.push(quiet(
                 "backres",
                 &text::back_to_routes(env.routes.all().len()),
@@ -83,8 +82,7 @@ impl Model {
         // Find route is greyed out with its reason, not warned about after
         // a press.
         let why = why_off(plan, env);
-        let again = self.last.is_some() && !new_trip(plan, env) && !env.routes.all().is_empty();
-        let label = if again {
+        let label = if kept {
             text::FIND_AND_COMPARE
         } else {
             text::FIND_ROUTE
@@ -168,11 +166,7 @@ impl Model {
                 _ => {}
             },
             ("byhand", UiAction::Press) => self.plan.wind = WindPick::Hand,
-            ("backres", UiAction::Press) => {
-                if let Some(d) = &self.last {
-                    self.view = View::Results(Box::new(d.clone()));
-                }
-            }
+            ("backres", UiAction::Press) => self.view = View::Results,
             ("find", UiAction::Press) => return self.compute_press(env),
             _ => {}
         }

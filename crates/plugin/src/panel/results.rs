@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Several routes of one trip, in one list.
+
+use super::details::{arrives_dark, newer_wind, short_of, top_wind};
+use super::*;
+use crate::routes::{Found, Tag};
+use crate::way::Way;
+
+fn tag_word(t: Tag) -> &'static str {
+    match t {
+        Tag::Quickest => text::QUICKEST,
+        Tag::ArrivesFirst => text::ARRIVES_FIRST,
+        Tag::LeastWind => text::LEAST_WIND,
+    }
+}
+
+fn way_short(way: &Way) -> String {
+    match way {
+        Way::Clear => text::WAY_CLEAR_SHORT.to_string(),
+        Way::DepthUnknown { nm } => text::depth_unknown_short(*nm),
+        Way::NotChecked => text::WAY_NOT_CHECKED_SHORT.to_string(),
+    }
+}
+
+/// The second line's boat and wind are only for what tells routes apart.
+fn list_row(f: &Found, tag: Option<Tag>, boats_differ: bool, winds_differ: bool) -> UiRow {
+    let s = &f.summary;
+    // a route that stops short arrives nowhere
+    let (arrive, time) = match s.arrival_ms {
+        Some(at) => {
+            let at = round_5_min(at);
+            let min = (at - s.departure_ms + 30_000) / 60_000;
+            (Cell::Time(at), words(&text::duration(min)))
+        }
+        None => (words(text::NONE_HERE), words(text::NONE_HERE)),
+    };
+    let mut detail = vec![Cell::Time(s.departure_ms), arrive, time];
+    if let Some(tag) = tag {
+        detail.push(words(tag_word(tag)));
+    }
+    detail.push(Cell::Number((s.distance_nm, Quantity::DistanceNm)));
+    let short = short_of(s);
+    let mut rest = vec![match short {
+        Some(nm) => text::stops_short_of(nm),
+        None => way_short(&s.way),
+    }];
+    if short.is_none() && arrives_dark(s) {
+        rest.push(text::DARK_SHORT.to_string());
+    }
+    if boats_differ {
+        rest.push(f.boat.clone());
+    }
+    if winds_differ {
+        rest.push(if s.wind_looked_at {
+            text::wind_named(&f.wind)
+        } else {
+            text::NO_WIND_USED.to_string()
+        });
+    }
+    detail.push(words(&rest.join(", ")));
+    let top = match top_wind(s) {
+        Some((kn, _)) => Cell::Number((kn, Quantity::SpeedKn)),
+        None => words(text::NONE_HERE),
+    };
+    let warn = short.is_some() || s.way != Way::Clear;
+    UiRow {
+        value: Some(top),
+        ..pick_row(&f.letter.to_string(), &f.letter.to_string(), detail, warn)
+    }
+}
+
+impl Model {
+    pub(super) fn list_tree(&self, env: &Env) -> Node {
+        let all = env.routes.all();
+        let picked = env.routes.picked();
+        let mut c = Vec::new();
+        if all.iter().any(|f| newer_wind(f, env).is_some()) {
+            c.push(status("newer", Level::Warning, text::NEWER_WIND));
+            c.push(caption("older", text::ALL_USED_OLDER));
+            c.push(quiet("again", text::FIND_ALL_AGAIN));
+        }
+        let boats_differ = all.iter().any(|f| f.boat != all[0].boat);
+        let winds_differ = all.iter().any(|f| f.wind != all[0].wind);
+        let tags = env.routes.tags();
+        let list = all
+            .iter()
+            .map(|f| {
+                let tag = tags.iter().find(|(l, _)| *l == f.letter).map(|(_, t)| *t);
+                list_row(f, tag, boats_differ, winds_differ)
+            })
+            .collect();
+        let selected = picked.map(|f| f.letter.to_string());
+        c.push(
+            rows("routes", "", list, selected)
+                .hint("columns", "3")
+                .hint("heads", text::HEADS),
+        );
+        c.push(caption("primary", text::NOT_PRIMARY));
+        c.push(quiet("compare", text::COMPARE_TIMES));
+        c.push(quiet("edit", text::CHANGE));
+        if let Some(f) = picked {
+            c.push(quiet("remove", &text::remove_letter(f.letter)));
+        }
+        c.push(quiet("clear", text::CLEAR_ALL));
+        if let Some((level, t)) = &self.note {
+            c.push(status("note", *level, t));
+        }
+        if let Some(f) = picked {
+            let save = if f.drafted {
+                btn("save", text::IN_DRAFTS, ButtonStyle::Normal)
+            } else {
+                btn("save", &text::save_letter(f.letter), ButtonStyle::Primary)
+            };
+            let details = btn("details", text::DETAILS, ButtonStyle::Normal);
+            c.push(row("pin", vec![save, details]).hint("pin", "bottom"));
+        }
+        column("root", c)
+    }
+
+    pub(super) fn act_list(&mut self, env: &Env, id: &str, a: UiAction) -> Vec<Effect> {
+        let Some(f) = env.routes.picked() else {
+            return Vec::new();
+        };
+        match (id, a) {
+            ("routes", UiAction::PickRow(r)) => {
+                if let Some(l) = env.routes.all().iter().find(|f| r == f.letter.to_string()) {
+                    return vec![Effect::Pick(l.letter)];
+                }
+            }
+            ("save", UiAction::Press) if !f.drafted => return vec![Effect::Save(f.letter)],
+            ("details", UiAction::Press) => self.view = View::Details(f.letter),
+            ("compare", UiAction::Press) => self.view = View::Compare,
+            ("edit", UiAction::Press) => self.change(env, f.letter),
+            ("remove", UiAction::Press) => return vec![Effect::Remove(f.letter)],
+            ("clear", UiAction::Press) => {
+                self.view = View::Plan;
+                return vec![Effect::Clear];
+            }
+            ("again", UiAction::Press) => {
+                let older = env
+                    .routes
+                    .all()
+                    .iter()
+                    .filter(|f| newer_wind(f, env).is_some());
+                return self.again(env, older.collect());
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+}

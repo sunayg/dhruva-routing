@@ -17,6 +17,7 @@
 use crate::chart::{ChartCalls, ChartHazards, Policy};
 use crate::digest::{self, Digest};
 use crate::fields::{Choice, FieldSource, FieldWeather, Limits, Want, WeatherProblem};
+use crate::panel::round_5_min;
 use crate::progress::{CHECKING_CHARTS, LOADING_WEATHER, Reporter, clock_text};
 use crate::text;
 use crate::typical;
@@ -338,6 +339,9 @@ pub struct WarningOut {
     pub leg: Option<u32>,
     pub lat_deg: Option<f64>,
     pub lon_deg: Option<f64>,
+    /// When, for the dark arrivals and departures.
+    #[serde(default)]
+    pub time_ms: Option<i64>,
 }
 
 fn out_warning(code: &str, text: String) -> WarningOut {
@@ -347,6 +351,7 @@ fn out_warning(code: &str, text: String) -> WarningOut {
         leg: None,
         lat_deg: None,
         lon_deg: None,
+        time_ms: None,
     }
 }
 
@@ -443,14 +448,20 @@ pub fn describe_trip_warning(w: &TripWarning) -> WarningOut {
         TripWarning::LeftAfterPlanned { name, .. } => {
             out_warning("left-after-planned", text::left_late(name))
         }
-        TripWarning::NightArrival { name, time_ms } => out_warning(
-            "night-arrival",
-            text::night_arrival(name, &clock_text(*time_ms)),
-        ),
-        TripWarning::NightDeparture { name, time_ms } => out_warning(
-            "night-departure",
-            text::night_departure(name, &clock_text(*time_ms)),
-        ),
+        TripWarning::NightArrival { name, time_ms } => WarningOut {
+            time_ms: Some(*time_ms),
+            ..out_warning(
+                "night-arrival",
+                text::night_arrival(name, &clock_text(*time_ms)),
+            )
+        },
+        TripWarning::NightDeparture { name, time_ms } => WarningOut {
+            time_ms: Some(*time_ms),
+            ..out_warning(
+                "night-departure",
+                text::night_departure(name, &clock_text(*time_ms)),
+            )
+        },
         TripWarning::FuelBelowReserve {
             leg,
             needed_l,
@@ -741,7 +752,7 @@ fn status_of(
             (
                 "reached",
                 match at {
-                    Some(t) => text::arrive(&clock_text(t)),
+                    Some(t) => text::arrive(&clock_text(round_5_min(t))),
                     None => text::ROUTE_FOUND.to_string(),
                 },
             )

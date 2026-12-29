@@ -7,6 +7,7 @@
 //! course change over 10°, one every 6 h, and every stop and via mark).
 
 use crate::job::Summary;
+use crate::panel::round_5_min;
 use crate::progress::clock_text;
 use crate::text;
 
@@ -68,7 +69,8 @@ pub fn route_draft(s: &Summary) -> Option<DraftRoute> {
         p.name.get_or_insert_with(|| text::FORECAST_END.to_string());
     }
     let leave = clock_text(s.departure_ms);
-    let last = clock_text(s.draft.points[s.draft.points.len() - 1].time_ms);
+    let end_ms = s.draft.points[s.draft.points.len() - 1].time_ms;
+    let last = clock_text(round_5_min(end_ms));
     let note = if short {
         // never an arrival time for a route that does not arrive
         text::draft_note_short(&leave, s.short_nm.map(|n| n.round() as i64))

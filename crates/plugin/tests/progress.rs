@@ -85,18 +85,12 @@ fn clock_text_is_weekday_hour_minute_utc() {
 }
 
 #[test]
-fn progress_line_reads_time_then_nm_to_go() {
+fn progress_line_reads_nm_to_go_and_no_time() {
+    assert_eq!(progress_line(182.4, None), "182 nm to go");
+    assert_eq!(progress_line(7.26, None), "7.3 nm to go");
     assert_eq!(
-        progress_line(FRI_0000, 182.4, None),
-        "Fri 00:00 UTC · 182 nm to go"
-    );
-    assert_eq!(
-        progress_line(FRI_0000, 7.26, None),
-        "Fri 00:00 UTC · 7.3 nm to go"
-    );
-    assert_eq!(
-        progress_line(FRI_0000, 182.4, Some(130.0)),
-        "Fri 00:00 UTC · 182 nm to go · 2 min left"
+        progress_line(182.4, Some(130.0)),
+        "182 nm to go · 2 min left"
     );
 }
 
@@ -143,11 +137,7 @@ fn stage_lines_come_before_the_first_isochrone() {
     r.progress(&step(1, FRI_0000, 95.0));
     assert_eq!(
         io.texts(),
-        [
-            "Loading weather…",
-            "Checking charts…",
-            "Fri 00:00 UTC · 95 nm to go"
-        ]
+        ["Loading weather…", "Checking charts…", "95 nm to go"]
     );
     // a stage line has no fraction; a step has one
     assert_eq!(io.said.borrow()[0].0, None);
@@ -173,7 +163,7 @@ fn past_ten_seconds_the_line_adds_time_left() {
     r.progress(&step(4, FRI_0000 + 4 * 3_600_000, 60.0));
     let t = io.texts();
     assert!(!t[0].contains("left"), "{t:?}");
-    assert_eq!(t[1], "Fri 04:00 UTC · 60 nm to go · 30 s left");
+    assert_eq!(t[1], "60 nm to go · 30 s left");
 }
 
 #[test]
@@ -210,7 +200,7 @@ fn with_via_points_the_fraction_and_distance_run_over_the_whole_trip() {
     r.leg_started(0, 2, FRI_0000);
     r.progress(&step(1, FRI_0000, 30.0));
     // halfway along leg 1: 30 + 40 nm to go of 100
-    assert_eq!(io.texts()[0], "Fri 00:00 UTC · 70 nm to go");
+    assert_eq!(io.texts()[0], "70 nm to go");
     let f1 = io.said.borrow()[0].0.unwrap();
     assert!((f1 - 0.30).abs() < 1e-6, "{f1}");
     r.leg_started(1, 2, FRI_0000 + 3_600_000);

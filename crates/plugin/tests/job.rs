@@ -50,7 +50,7 @@ fn the_stage_lines_come_first_then_time_and_distance() {
     assert_eq!(t[0], "Loading weather…");
     assert_eq!(t[1], "Checking charts…");
     assert!(
-        t[2].contains(" UTC · ") && t[2].ends_with(" nm to go"),
+        t[2].ends_with(" nm to go") && !t[2].contains("UTC"),
         "{t:?}"
     );
     // the stage lines have no fraction, the steps do

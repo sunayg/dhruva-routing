@@ -132,7 +132,11 @@ pub const NO_WIND_USED: &str = "No wind";
 pub const NEEDS_WIND: &str = "Needs wind";
 pub const UNKNOWN_BOAT: &str = "Pick your boat";
 pub fn routes_found(n: usize) -> String {
-    format!("{n} routes found")
+    if n == 1 {
+        ROUTE_FOUND.to_string()
+    } else {
+        format!("{n} routes found")
+    }
 }
 pub fn finding_route(i: usize, of: usize) -> String {
     format!("Finding route {i} of {of}")
@@ -147,30 +151,130 @@ pub const POLAR_BAD: &str = "Not a polar file";
 pub const POLAR_NOT_KEPT: &str = "Boat not kept";
 
 // ---- run
-pub const ROUTING: &str = "Routing…";
 pub const LOADING_WEATHER: &str = "Loading weather…";
 pub const CHECKING_CHARTS: &str = "Checking charts…";
-pub const BUILDING: &str = "Building isochrones";
 
 // ---- result
 pub const SAVE_AS_ROUTE: &str = "Save as route";
+pub const SAVE: &str = "Save";
+pub const SAVE_PART: &str = "Save this part";
 pub const IN_DRAFTS: &str = "In drafts";
+pub fn save_letter(l: char) -> String {
+    format!("Save {l} as route")
+}
+pub const DETAILS: &str = "Details";
 pub const CHANGE: &str = "Change";
 pub const CLEAR: &str = "Clear";
+pub const CLEAR_ALL: &str = "Clear all";
+pub const REMOVE_THIS: &str = "Remove this route";
+pub fn remove_letter(l: char) -> String {
+    format!("Remove {l}")
+}
+pub fn route_letter(l: char) -> String {
+    format!("Route {l}")
+}
 pub const COMPUTE_AGAIN: &str = "Compute again";
 pub const RUN_AGAIN: &str = "Run again";
-pub const LEGS: &str = "Legs";
+pub const FIND_AGAIN: &str = "Find again";
+pub const FIND_ALL_AGAIN: &str = "Find them all again";
+pub const ARRIVE: &str = "Arrive";
+pub const FORECAST_ENDS: &str = "Forecast ends";
 pub const TIME: &str = "Time";
 pub const DISTANCE: &str = "Distance";
-pub const AVERAGE: &str = "Average";
-pub const REACHED: &str = "Reached";
-pub const COL_TIME: &str = "Time";
-pub const COL_WIND: &str = "Wind";
-pub const COL_TWA: &str = "TWA";
-pub const COL_SPEED: &str = "Speed";
-pub const COL_DEPTH: &str = "Depth";
-pub const DEPTH_OK: &str = "ok";
-pub const DEPTH_UNKNOWN: &str = "unknown";
+/// The list's headings.
+pub const HEADS: &str = "Leave|Arrive|Time|Top wind";
+/// In a column that has nothing to say.
+pub const NONE_HERE: &str = "–";
+/// "7 h 5 min"; past two days the minutes say nothing.
+pub fn duration(min: i64) -> String {
+    match (min / 60, min % 60) {
+        (0, m) => format!("{m} min"),
+        (h, m) if m == 0 || h >= 48 => format!("{h} h"),
+        (h, m) => hours_min(h, m),
+    }
+}
+pub const NOT_PRIMARY: &str = "Not for primary navigation";
+pub const QUICKEST: &str = "Quickest";
+pub const ARRIVES_FIRST: &str = "Arrives first";
+pub const LEAST_WIND: &str = "Least wind";
+pub const WAY_CLEAR_SHORT: &str = "way clear";
+pub const WAY_NOT_CHECKED_SHORT: &str = "not checked";
+pub fn depth_unknown_short(nm: f64) -> String {
+    format!("depth not known for {} nm", whole_nm(nm))
+}
+pub fn stops_short_of(nm: f64) -> String {
+    format!("stops {} nm short", whole_nm(nm))
+}
+pub const DARK_SHORT: &str = "arrives in the dark";
+pub fn wind_named(name: &str) -> String {
+    format!("Wind {name}")
+}
+pub fn stops_short(nm: f64, to: &str) -> String {
+    format!("Stops {} nm short of {to}", whole_nm(nm))
+}
+pub const THAT_PLACE: &str = "that place";
+pub const WIND_ENDS_FIRST: &str =
+    "The wind forecast ends first. Get a longer one, or leave earlier.";
+pub const USES_HAND_WIND: &str = "Uses wind you set by hand";
+pub const WIND_NOT_LOOKED: &str = "Wind not looked at";
+pub const ARRIVES_DARK: &str = "Arrives in the dark";
+pub const LEAVES_DARK: &str = "Leaves in the dark";
+pub const PAST_FORECAST: &str = "Some legs are past the forecast";
+pub const NEWER_WIND: &str = "There is a newer wind forecast";
+pub const USED_OLDER: &str = "This route used the older one";
+pub const ALL_USED_OLDER: &str = "These routes used the older one";
+pub const COMPARE_TIMES: &str = "Compare leaving times";
+pub const COMPARE_HINT: &str = "See if waiting gives a better trip";
+pub const COMPARE: &str = "Compare";
+pub const LEAVING_TIMES: &str = "Leaving times";
+pub const APART: [&str; 5] = ["1 h apart", "3 h", "6 h", "12 h", "1 day"];
+pub fn find_more(n: usize) -> String {
+    format!("Find {n} more")
+}
+pub const FIND_MORE_NONE: &str = "Find more";
+pub const NO_ROOM_FOR_MORE: &str = "No room for more before the wind forecast ends";
+pub const ANOTHER_FORECAST: &str = "Another forecast";
+pub fn same_trip_with(name: &str) -> String {
+    format!("Same trip with {name}")
+}
+pub const OTHER_CHANGES: &str =
+    "For another boat, stop or limit, use Change. The new route joins these.";
+pub const LEFT: &str = "leave";
+pub const STRONGEST_WIND: &str = "Strongest wind";
+pub const WIND_USED: &str = "Wind used";
+pub fn hours_old_when_found(h: i64) -> String {
+    format!("{h} h old when found")
+}
+pub const WIND_FROM: &str = "from";
+pub const HOUR_BY_HOUR: &str = "Hour by hour";
+pub const CLOSE_TO_WIND: &str = "Close to the wind";
+pub const ACROSS_WIND: &str = "Across the wind";
+pub const WIND_BEHIND: &str = "Wind behind";
+pub const UNDER_WAY: &str = "Under way";
+pub const DEPTH_NOT_KNOWN: &str = "Depth not known";
+pub const FINDING_ROUTE: &str = "Finding route";
+pub fn percent(f: f32) -> String {
+    format!("{:.0}%", f * 100.0)
+}
+pub const PICK_ANOTHER: &str = "Pick another place";
+pub fn no_way_to(to: &str, off_nm: f64) -> String {
+    format!(
+        "No way through to {to}. Every way in is closer than {off_nm:.1} nm to land, or too \
+         shallow."
+    )
+}
+pub fn not_found(n: usize, why: &str) -> String {
+    let mut c = why.chars();
+    let why: String = match c.next() {
+        Some(f) => f.to_lowercase().chain(c).collect(),
+        None => String::new(),
+    };
+    format!("{n} not found: {why}")
+}
+/// Whole miles, rounded up and never 0; a hair over a mile is that mile.
+fn whole_nm(nm: f64) -> u64 {
+    (nm - 1e-6).ceil().max(1.0) as u64
+}
 
 // ---- problems
 pub const CANCELLED: &str = "Cancelled";
@@ -348,17 +452,13 @@ pub fn way_line(way: &Way) -> String {
         Way::Clear => WAY_CLEAR.to_string(),
         Way::NotChecked => WAY_NOT_CHECKED.to_string(),
         Way::DepthUnknown { nm } => {
-            // rounded up, and never 0; a hair over a whole mile is that mile
-            let nm = (nm - 1e-6).ceil().max(1.0);
+            let nm = whole_nm(*nm);
             format!(
-                "Depth not known for {nm:.0} nm. The dashed part. No detailed chart there, so \
+                "Depth not known for {nm} nm. The dashed part. No detailed chart there, so \
                  check it yourself. Not for primary navigation."
             )
         }
     }
-}
-pub fn last_run(age: &str) -> String {
-    format!("Last run, {age} ago")
 }
 pub fn left_in_s(n: i64) -> String {
     format!("{n} s left")
@@ -368,9 +468,6 @@ pub fn left_in_min(n: i64) -> String {
 }
 pub fn to_go(nm: &str) -> String {
     format!("{nm} nm to go")
-}
-pub fn of_nm(done: i64, total: i64) -> String {
-    format!("{done} of {total} nm")
 }
 pub fn stop_name(name: &str, stay: &str) -> String {
     format!("{name}, stop {stay}")
@@ -384,15 +481,6 @@ pub fn default_via(n: usize) -> String {
 pub fn hours_min(h: i64, m: i64) -> String {
     format!("{h} h {m} min")
 }
-pub fn age_min(m: i64) -> String {
-    format!("{m} min")
-}
-pub fn age_h(h: i64) -> String {
-    format!("{h} h")
-}
-pub fn age_d(d: i64) -> String {
-    format!("{d} d")
-}
 /// "ICON 06Z": the model and the hour of the run.
 pub fn forecast_name(model: &str, hour: i64) -> String {
     format!("{model} {hour:02}Z")
@@ -400,9 +488,6 @@ pub fn forecast_name(model: &str, hour: i64) -> String {
 /// "ICON Wed 06Z": when two runs would have the same name.
 pub fn forecast_name_day(model: &str, day: &str, hour: i64) -> String {
     format!("{model} {day} {hour:02}Z")
-}
-pub fn wind_row(kn: f64, from: &str) -> String {
-    format!("{kn:.0} kn {from}")
 }
 
 /// Words, not counting the "·" separators and "›".
@@ -436,7 +521,6 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("TYPICAL_SPEEDS", TYPICAL_SPEEDS),
         ("motor_boat", motor_boat(6.5)),
         c("LIMITS_UNREADABLE", LIMITS_UNREADABLE),
-        c("COL_TIME", COL_TIME),
         c("OPEN_POLAR", OPEN_POLAR),
         c("YOUR_BOAT", YOUR_BOAT),
         c("WIND", WIND),
@@ -506,27 +590,79 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("PICK_POLAR", PICK_POLAR),
         c("POLAR_BAD", POLAR_BAD),
         c("POLAR_NOT_KEPT", POLAR_NOT_KEPT),
-        c("ROUTING", ROUTING),
         c("LOADING_WEATHER", LOADING_WEATHER),
         c("CHECKING_CHARTS", CHECKING_CHARTS),
-        c("BUILDING", BUILDING),
         c("SAVE_AS_ROUTE", SAVE_AS_ROUTE),
+        c("SAVE", SAVE),
+        c("SAVE_PART", SAVE_PART),
         c("IN_DRAFTS", IN_DRAFTS),
+        c("DETAILS", DETAILS),
         c("CHANGE", CHANGE),
         c("CLEAR", CLEAR),
+        c("CLEAR_ALL", CLEAR_ALL),
+        c("REMOVE_THIS", REMOVE_THIS),
         c("COMPUTE_AGAIN", COMPUTE_AGAIN),
         c("RUN_AGAIN", RUN_AGAIN),
-        c("LEGS", LEGS),
+        c("FIND_AGAIN", FIND_AGAIN),
+        c("FIND_ALL_AGAIN", FIND_ALL_AGAIN),
+        c("ARRIVE", ARRIVE),
+        c("FORECAST_ENDS", FORECAST_ENDS),
         c("TIME", TIME),
         c("DISTANCE", DISTANCE),
-        c("AVERAGE", AVERAGE),
-        c("REACHED", REACHED),
-        c("COL_WIND", COL_WIND),
-        c("COL_TWA", COL_TWA),
-        c("COL_SPEED", COL_SPEED),
-        c("COL_DEPTH", COL_DEPTH),
-        c("DEPTH_OK", DEPTH_OK),
-        c("DEPTH_UNKNOWN", DEPTH_UNKNOWN),
+        c("HEADS", HEADS),
+        c("NONE_HERE", NONE_HERE),
+        c("NOT_PRIMARY", NOT_PRIMARY),
+        c("QUICKEST", QUICKEST),
+        c("ARRIVES_FIRST", ARRIVES_FIRST),
+        c("LEAST_WIND", LEAST_WIND),
+        c("WAY_CLEAR_SHORT", WAY_CLEAR_SHORT),
+        c("WAY_NOT_CHECKED_SHORT", WAY_NOT_CHECKED_SHORT),
+        c("DARK_SHORT", DARK_SHORT),
+        c("THAT_PLACE", THAT_PLACE),
+        c("WIND_ENDS_FIRST", WIND_ENDS_FIRST),
+        c("USES_HAND_WIND", USES_HAND_WIND),
+        c("WIND_NOT_LOOKED", WIND_NOT_LOOKED),
+        c("ARRIVES_DARK", ARRIVES_DARK),
+        c("LEAVES_DARK", LEAVES_DARK),
+        c("PAST_FORECAST", PAST_FORECAST),
+        c("NEWER_WIND", NEWER_WIND),
+        c("USED_OLDER", USED_OLDER),
+        c("ALL_USED_OLDER", ALL_USED_OLDER),
+        c("COMPARE_TIMES", COMPARE_TIMES),
+        c("COMPARE_HINT", COMPARE_HINT),
+        c("COMPARE", COMPARE),
+        c("LEAVING_TIMES", LEAVING_TIMES),
+        c("FIND_MORE_NONE", FIND_MORE_NONE),
+        c("NO_ROOM_FOR_MORE", NO_ROOM_FOR_MORE),
+        c("ANOTHER_FORECAST", ANOTHER_FORECAST),
+        c("OTHER_CHANGES", OTHER_CHANGES),
+        c("LEFT", LEFT),
+        c("STRONGEST_WIND", STRONGEST_WIND),
+        c("WIND_USED", WIND_USED),
+        c("WIND_FROM", WIND_FROM),
+        c("HOUR_BY_HOUR", HOUR_BY_HOUR),
+        c("CLOSE_TO_WIND", CLOSE_TO_WIND),
+        c("ACROSS_WIND", ACROSS_WIND),
+        c("WIND_BEHIND", WIND_BEHIND),
+        c("UNDER_WAY", UNDER_WAY),
+        c("DEPTH_NOT_KNOWN", DEPTH_NOT_KNOWN),
+        c("FINDING_ROUTE", FINDING_ROUTE),
+        c("PICK_ANOTHER", PICK_ANOTHER),
+        ("save_letter", save_letter('B')),
+        ("remove_letter", remove_letter('B')),
+        ("route_letter", route_letter('B')),
+        ("duration", duration(425)),
+        ("depth_unknown_short", depth_unknown_short(4.2)),
+        ("stops_short_of", stops_short_of(7.0)),
+        ("wind_named", wind_named("ICON 06Z")),
+        ("stops_short", stops_short(7.0, "Roscoff")),
+        ("apart", APART[0].to_string()),
+        ("find_more", find_more(4)),
+        ("same_trip_with", same_trip_with("ICON 06Z")),
+        ("hours_old_when_found", hours_old_when_found(3)),
+        ("percent", percent(0.5)),
+        ("no_way_to", no_way_to("Roscoff", 0.1)),
+        ("not_found", not_found(1, NO_WAY)),
         c("CANCELLED", CANCELLED),
         c("BACKGROUND_STOP", BACKGROUND_STOP),
         c("NO_WAY", NO_WAY),
@@ -614,7 +750,6 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("night_arrival", night_arrival("Cowes", "Wed 23:40 UTC")),
         ("night_departure", night_departure("Cowes", "Wed 04:00 UTC")),
         ("legs_past", legs_past(3, 4, "Fri 06:00 UTC")),
-        ("last_run", last_run("3 h")),
         ("draft_note", draft_note("Wed 06:00 UTC", "Wed 13:28 UTC")),
         (
             "draft_note_short",
@@ -626,13 +761,9 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
             "way_depth_unknown",
             way_line(&Way::DepthUnknown { nm: 4.2 }),
         ),
-        ("age_min", age_min(5)),
-        ("age_h", age_h(3)),
-        ("age_d", age_d(2)),
         ("left_in_s", left_in_s(40)),
         ("left_in_min", left_in_min(2)),
         ("to_go", to_go("182")),
-        ("of_nm", of_nm(31, 38)),
         ("stop_name", stop_name("Cowes", "12 h")),
         ("default_stop", default_stop(1)),
         ("default_via", default_via(2)),
@@ -644,6 +775,5 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
             "forecast_name_day",
             forecast_name_day("GFS 0.25°", "Wed", 6),
         ),
-        ("wind_row", wind_row(14.0, "SW")),
     ]
 }

@@ -131,16 +131,27 @@ fn the_stops_go_into_the_request() {
 fn marks_are_there_as_soon_as_they_are_set() {
     let env = ready_env();
     let mut m = Model::new();
-    assert!(m.marks().is_empty());
+    assert!(m.marks(&Routes::default()).is_empty());
     m.act(&env, "addStop", place(FIRST, None));
-    assert!(m.marks().is_empty(), "passing through needs no mark");
+    assert!(
+        m.marks(&Routes::default()).is_empty(),
+        "passing through needs no mark"
+    );
     m.act(&env, "stops", UiAction::PickRow("stop0".into()));
     kind(&mut m, &env, "port");
     m.act(&env, "clear", UiAction::SetNumber(0.5));
-    assert!(matches!(m.marks()[..], [Mark::Circle { radius_nm, .. }] if radius_nm == 0.5));
+    assert!(
+        matches!(m.marks(&Routes::default())[..], [Mark::Circle { radius_nm, .. }] if radius_nm == 0.5)
+    );
     // a gate is its two places
     kind(&mut m, &env, "gate");
-    assert!(m.marks().is_empty(), "one place is not a gate yet");
+    assert!(
+        m.marks(&Routes::default()).is_empty(),
+        "one place is not a gate yet"
+    );
     m.act(&env, "second", place(SECOND, None));
-    assert!(matches!(m.marks()[..], [Mark::Gate { .. }]));
+    assert!(matches!(
+        m.marks(&Routes::default())[..],
+        [Mark::Gate { .. }]
+    ));
 }

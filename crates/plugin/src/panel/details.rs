@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! One route: when it arrives, whether the way was checked, and the rest.
+
+use super::*;
+use crate::job::WarningOut;
+use crate::routes::Found;
+use crate::way::Way;
+
+/// Rows of the hour by hour list.
+const MAX_HOUR_ROWS: usize = 24;
+/// A row about every this long.
+const ROW_EVERY_MS: i64 = 2 * HOUR_MS;
+/// Stops shown.
+const MAX_STOP_ROWS: usize = MAX_STOPS;
+
+/// A forecast newer than the one the route used.
+pub(super) fn newer_wind<'a>(f: &Found, env: &'a Env) -> Option<&'a ForecastInfo> {
+    let had = f.wind_run_ms?;
+    let used = &f.summary.wind;
+    env.all_winds()
+        .filter(|w| w.publisher == used.publisher && w.dataset == used.dataset)
+        .filter(|w| w.run_time_ms > had)
+        .max_by_key(|w| w.run_time_ms)
+}
+
+/// The most wind along the route, and when.
+pub(super) fn top_wind(s: &Summary) -> Option<(f64, i64)> {
+    s.route
+        .iter()
+        .filter_map(|p| Some((p.tws_kn?, p.time_ms)))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .filter(|_| s.wind_looked_at)
+}
+
+/// How far short of the end a route stops, if it does.
+pub(super) fn short_of(s: &Summary) -> Option<f64> {
+    (s.status == "forecast-ended").then(|| s.short_nm.unwrap_or(0.0))
+}
+
+fn dark_at(s: &Summary, code: &str, at_ms: i64) -> bool {
+    let hit = |w: &WarningOut| w.code == code && w.time_ms == Some(at_ms);
+    s.warnings.iter().any(hit)
+}
+
+pub(super) fn arrives_dark(s: &Summary) -> bool {
+    s.arrival_ms
+        .is_some_and(|at| dark_at(s, "night-arrival", at))
+}
+
+/// Warnings as lines. Those that hold a time are said without it, and those
+/// the check line already says are left out.
+fn warning_lines(s: &Summary) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in &s.warnings {
+        let line = match w.code.as_str() {
+            "depth-not-checked" | "night-arrival" | "route-hits-hazard" => continue,
+            "night-departure" => text::LEAVES_DARK.to_string(),
+            "legs-past-forecast" => text::PAST_FORECAST.to_string(),
+            _ => w.text.clone(),
+        };
+        if !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
+}
+
+fn figure(id: &str, title: &str, value: Cell) -> UiRow {
+    UiRow {
+        value: Some(value),
+        ..pick_row(id, title, Vec::new(), false)
+    }
+}
+
+fn figures(s: &Summary) -> Node {
+    let end_ms = s
+        .arrival_ms
+        .map(round_5_min)
+        .or_else(|| s.route.last().map(|p| p.time_ms))
+        .unwrap_or(s.departure_ms);
+    let min = ((end_ms - s.departure_ms).max(0) + 30_000) / 60_000;
+    let end = if s.arrival_ms.is_some() {
+        text::ARRIVE
+    } else {
+        text::FORECAST_ENDS
+    };
+    let list = vec![
+        figure("arrive", end, Cell::Time(end_ms)),
+        figure("time", text::TIME, words(&text::duration(min))),
+        figure(
+            "distance",
+            text::DISTANCE,
+            Cell::Number((s.distance_nm, Quantity::DistanceNm)),
+        ),
+    ];
+    rows("figures", "", list, None).hint("look", "big")
+}
+
+/// The stops the route reaches, when it gets there and when it leaves.
+fn stops_at(s: &Summary) -> Option<Node> {
+    let list: Vec<UiRow> = s
+        .draft
+        .points
+        .iter()
+        .filter(|p| p.kind == "stop")
+        .take(MAX_STOP_ROWS)
+        .enumerate()
+        .map(|(i, p)| {
+            let stay_s = p.stay_s.unwrap_or(0);
+            let arrive = round_5_min(p.time_ms);
+            let mut detail = vec![
+                words(text::ARRIVE),
+                Cell::Time(arrive),
+                words(text::LEFT),
+                Cell::Time(arrive + stay_s * 1000),
+            ];
+            if dark_at(s, "night-arrival", p.time_ms) {
+                detail.push(words(text::DARK_SHORT));
+            }
+            let name = p.name.clone().unwrap_or_else(|| text::default_stop(i + 1));
+            UiRow {
+                value: Some(words(&trip::thin::format_stay(stay_s))),
+                ..pick_row(&format!("s{i}"), &name, detail, false)
+            }
+        })
+        .collect();
+    (!list.is_empty()).then(|| rows("stopsat", "", list, None))
+}
+
+/// Strongest wind, and the wind the route was found with.
+fn wind_facts(f: &Found) -> Option<Node> {
+    let s = &f.summary;
+    let (kn, at) = top_wind(s)?;
+    let hand = match f.spec.wind {
+        WindSpec::Hand { tws_kn, from_deg } => Some((tws_kn, from_deg)),
+        _ => None,
+    };
+    let strongest = UiRow {
+        value: Some(Cell::Number((kn, Quantity::SpeedKn))),
+        ..pick_row(
+            "strongest",
+            text::STRONGEST_WIND,
+            if hand.is_some() {
+                Vec::new()
+            } else {
+                vec![Cell::Time(at)]
+            },
+            false,
+        )
+    };
+    let detail = match (hand, f.wind_run_ms) {
+        (Some((kn, deg)), _) => vec![
+            Cell::Number((kn, Quantity::SpeedKn)),
+            words(text::WIND_FROM),
+            Cell::Number((deg, Quantity::BearingDegTrue)),
+        ],
+        (None, Some(run)) => {
+            let h = ((f.found_ms - run).max(0) + HOUR_MS / 2) / HOUR_MS;
+            vec![words(&text::hours_old_when_found(h))]
+        }
+        (None, None) => Vec::new(),
+    };
+    let used = UiRow {
+        value: Some(words(&f.wind)),
+        ..pick_row("used", text::WIND_USED, detail, false)
+    };
+    Some(rows("wind", "", vec![strongest, used], None))
+}
+
+/// A row about every two hours: how the boat sails, the wind and its speed.
+/// A row stands for every leg up to the next one, so it says the depth is
+/// not known if that is so of any of them.
+fn hour_rows(f: &Found) -> Vec<UiRow> {
+    let s = &f.summary;
+    let mut starts = Vec::new();
+    let mut last = i64::MIN;
+    for (i, p) in s.route.iter().enumerate() {
+        if p.sog_kn.is_none() || (last != i64::MIN && p.time_ms - last < ROW_EVERY_MS) {
+            continue;
+        }
+        last = p.time_ms;
+        starts.push(i);
+    }
+    let motor = matches!(f.spec.boat, BoatSpec::Motor { .. });
+    let mut out = Vec::new();
+    for (k, &i) in starts.iter().enumerate().take(MAX_HOUR_ROWS) {
+        let p = &s.route[i];
+        // the last row kept stands for the rest of the route
+        let to = match starts.get(k + 1) {
+            Some(&next) if k + 1 < MAX_HOUR_ROWS => next,
+            _ => s.route.len() - 1,
+        };
+        let unknown = s.route[i + 1..=to].iter().any(|q| q.depth_unchecked);
+        let title = match p.twa_deg.map(f64::abs) {
+            Some(a) if !motor && s.wind_looked_at => {
+                if a < 60.0 {
+                    text::CLOSE_TO_WIND
+                } else if a < 115.0 {
+                    text::ACROSS_WIND
+                } else {
+                    text::WIND_BEHIND
+                }
+            }
+            _ => text::UNDER_WAY,
+        };
+        let mut detail = vec![Cell::Time(p.time_ms)];
+        if let Some(tws) = p.tws_kn.filter(|_| s.wind_looked_at) {
+            detail.push(words(text::WIND));
+            detail.push(Cell::Number((tws, Quantity::SpeedKn)));
+        }
+        if unknown {
+            detail.push(words(text::DEPTH_NOT_KNOWN));
+        }
+        out.push(UiRow {
+            value: p.sog_kn.map(|v| Cell::Number((v, Quantity::SpeedKn))),
+            ..pick_row(&format!("h{i}"), title, detail, unknown)
+        });
+    }
+    out
+}
+
+impl Model {
+    /// One route. `of_many`: there is a list to go back to.
+    pub(super) fn details_tree(&self, env: &Env, f: &Found, of_many: bool) -> Node {
+        let s = &f.summary;
+        let newer = newer_wind(f, env).is_some();
+        let short = short_of(s);
+        let mut c = Vec::new();
+        if of_many {
+            c.push(back(&text::route_letter(f.letter)));
+        }
+        if newer {
+            c.push(status("newer", Level::Warning, text::NEWER_WIND));
+            c.push(caption("older", text::USED_OLDER));
+        }
+        c.push(figures(s));
+        // clear is quiet
+        let level = if s.way == Way::Clear {
+            Level::Info
+        } else {
+            Level::Warning
+        };
+        c.push(status("way", level, &text::way_line(&s.way)));
+        if let Some(nm) = short {
+            let to = f.spec.end_name.as_deref().unwrap_or(text::THAT_PLACE);
+            c.push(status("short", Level::Warning, &text::stops_short(nm, to)));
+            c.push(caption("why_short", text::WIND_ENDS_FIRST));
+        }
+        if matches!(f.spec.wind, WindSpec::Hand { .. }) {
+            c.push(status("byhand", Level::Warning, text::USES_HAND_WIND));
+        } else if !s.wind_looked_at {
+            c.push(status("nowindused", Level::Warning, text::WIND_NOT_LOOKED));
+        }
+        if short.is_none() && arrives_dark(s) {
+            c.push(status("dark", Level::Warning, text::ARRIVES_DARK));
+        }
+        for (i, line) in warning_lines(s).iter().enumerate() {
+            c.push(status(&format!("warn{i}"), Level::Warning, line));
+        }
+        if !of_many {
+            let compare = pick_row(
+                "compare",
+                text::COMPARE_TIMES,
+                vec![words(text::COMPARE_HINT)],
+                false,
+            );
+            c.push(rows("more", "", vec![compare], None).hint("opens", "more"));
+        }
+        c.extend(stops_at(s));
+        c.extend(wind_facts(f));
+        c.push(Node::new(
+            "hours",
+            UiKind::Section(text::HOUR_BY_HOUR.to_string()),
+            vec![rows("hourrows", "", hour_rows(f), None)],
+        ));
+        c.push(if of_many {
+            quiet("remove", text::REMOVE_THIS)
+        } else {
+            quiet("clear", text::CLEAR)
+        });
+        if let Some((level, t)) = &self.note {
+            c.push(status("note", *level, t));
+        }
+
+        let normal = |id, label| btn(id, label, ButtonStyle::Normal);
+        let main = |id, label| btn(id, label, ButtonStyle::Primary);
+        let buttons = if f.drafted {
+            vec![
+                normal("save", text::IN_DRAFTS),
+                normal("edit", text::CHANGE),
+            ]
+        } else if newer {
+            vec![main("again", text::FIND_AGAIN), normal("save", text::SAVE)]
+        } else if short.is_some() {
+            vec![main("edit", text::CHANGE), normal("save", text::SAVE_PART)]
+        } else {
+            vec![
+                main("save", text::SAVE_AS_ROUTE),
+                normal("edit", text::CHANGE),
+            ]
+        };
+        c.push(row("pin", buttons).hint("pin", "bottom"));
+        column("root", c)
+    }
+
+    pub(super) fn act_details(
+        &mut self,
+        env: &Env,
+        letter: char,
+        id: &str,
+        a: UiAction,
+    ) -> Vec<Effect> {
+        let Some(f) = env.routes.all().iter().find(|f| f.letter == letter) else {
+            return Vec::new();
+        };
+        match (id, a) {
+            ("save", UiAction::Press) if !f.drafted => return vec![Effect::Save(letter)],
+            ("edit", UiAction::Press) => self.change(env, letter),
+            ("again", UiAction::Press) if newer_wind(f, env).is_some() => {
+                return self.again(env, vec![f]);
+            }
+            ("more", UiAction::PickRow(_)) => self.view = View::Compare,
+            ("remove", UiAction::Press) => {
+                self.view = View::Results;
+                return vec![Effect::Remove(letter)];
+            }
+            ("clear", UiAction::Press) => {
+                self.view = View::Plan;
+                return vec![Effect::Clear];
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+}

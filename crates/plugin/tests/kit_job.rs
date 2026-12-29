@@ -193,7 +193,7 @@ fn compute_in_wasm_says_its_stages_in_order() {
     assert_eq!(said[0], "Loading weather…");
     assert_eq!(said[1], "Checking charts…");
     assert!(
-        said[2].ends_with(" nm to go") && said[2].contains(" UTC · "),
+        said[2].ends_with(" nm to go") && !said[2].contains("UTC"),
         "{said:?}"
     );
     // the last line is the one nearest the end
@@ -208,11 +208,7 @@ fn a_new_forecast_run_makes_the_result_stale_and_compute_again_clears_it() {
     assert!(has_node(&r.kit, "find"), "the plan");
     compute(&mut r.kit, 1, &uniform_w_spec("")).unwrap();
     assert_eq!(status(&mut r.kit), "fresh");
-    assert!(
-        panel_text(&r.kit).starts_with("Arrive "),
-        "{}",
-        panel_text(&r.kit)
-    );
+    assert!(has_node(&r.kit, "figures"), "{}", panel_text(&r.kit));
 
     // a field it did not read changes nothing
     r.kit.field_replaced("some-other-field").unwrap();
@@ -220,11 +216,6 @@ fn a_new_forecast_run_makes_the_result_stale_and_compute_again_clears_it() {
 
     r.kit.field_replaced(&id).unwrap();
     assert_eq!(status(&mut r.kit), "stale");
-    assert!(
-        panel_text(&r.kit).contains("Forecast updated: compute again"),
-        "{}",
-        panel_text(&r.kit)
-    );
 
     compute(&mut r.kit, 2, &uniform_w_spec("")).unwrap();
     assert_eq!(status(&mut r.kit), "fresh");

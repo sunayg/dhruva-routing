@@ -180,6 +180,7 @@ fn detail(n: &Node, id: &str, row: &str) -> String {
             Cell::Text(t) => t.clone(),
             Cell::Time(t) => format!("<{t}>"),
             Cell::Age(a) => format!("<age {}>", a.since_ms),
+            Cell::Number((v, _)) => format!("<{v:.0}>"),
             other => panic!("{other:?}"),
         })
         .collect::<Vec<_>>()
@@ -195,15 +196,5 @@ fn result_summary() -> Summary {
     let h = FakeHost::uniform_w();
     let s = run_compute(&h, &uniform_w_spec("")).unwrap().summary;
     assert_eq!(s.status, "reached");
-    s
-}
-
-fn with_status(status: &str, message: &str) -> Summary {
-    let mut s = result_summary();
-    s.status = status.into();
-    s.message = message.into();
-    s.route.clear();
-    s.draft = Default::default();
-    s.gates.clear();
     s
 }

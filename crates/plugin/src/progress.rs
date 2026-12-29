@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the job says while it runs (design §7.4): two stage lines before
 //! the first isochrone ("Loading weather…", "Checking charts…"), then
-//! "<time> · <n> nm to go", and once the run has passed 10 s a time-left
-//! estimate, rounded.
-//!
-//! Times are in UTC and say so: the plugin does not know the user's time
-//! zone (gap G18).
+//! "<n> nm to go", and once the run has passed 10 s a time-left estimate,
+//! rounded. No time of day: the plugin does not know the user's zone.
 
 use crate::job::JobIo;
 use crate::layers::{IsoLayer, Throttle};
@@ -48,13 +45,9 @@ fn nm_text(nm: f64) -> String {
     }
 }
 
-/// "Wed 14:00 UTC · 182 nm to go", with " · 2 min left" if known.
-pub fn progress_line(time_ms: i64, nm_to_go: f64, left_s: Option<f64>) -> String {
-    let mut s = format!(
-        "{} · {}",
-        clock_text(time_ms),
-        text::to_go(&nm_text(nm_to_go))
-    );
+/// "182 nm to go", with " · 2 min left" if known.
+pub fn progress_line(nm_to_go: f64, left_s: Option<f64>) -> String {
+    let mut s = text::to_go(&nm_text(nm_to_go));
     if let Some(left) = left_s {
         s.push_str(" · ");
         s.push_str(&left_text(left));
@@ -212,8 +205,7 @@ impl Control for Reporter<'_> {
                 .is_finite()
                 .then(|| p.fraction.clamp(0.0, 1.0) as f32)
         };
-        self.io
-            .report(fraction, &progress_line(p.time_ms, to_go, left));
+        self.io.report(fraction, &progress_line(to_go, left));
     }
 }
 

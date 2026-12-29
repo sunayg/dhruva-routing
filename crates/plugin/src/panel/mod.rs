@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The panel, as a model that makes a plain tree of nodes for each page:
-//! the plan and its pages, the run, the result and each problem. It follows
+//! the plan and its pages, the run, the routes and each problem. It follows
 //! the prototype the user approved, with every text in `text.rs`. Native
 //! tests look at the tree; the glue in `plugin.rs` sends it to the host and
 //! does the [`Effect`]s.
@@ -13,10 +13,13 @@
 //! job's id, and a press cannot reach the plugin while its job holds it.
 
 mod boat;
+mod compare;
+mod details;
 mod leave;
 mod limits_page;
 mod plan;
-mod result;
+mod results;
+mod running;
 mod stop;
 mod wind;
 
@@ -26,11 +29,10 @@ use crate::job::{
 use crate::keep::Boats;
 use crate::layers::Mark;
 use crate::limits::Limits;
-use crate::progress::clock_text;
 use crate::routes::{MAX_ROUTES, Routes};
 use crate::text;
 use dhruva_plugin_sdk::prelude::*;
-use isochrone::geo::LatLon as GeoLatLon;
+use isochrone::geo::{LatLon as GeoLatLon, gc_distance_nm};
 
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 86_400_000;
@@ -426,26 +428,40 @@ pub fn request_compute(plan: &Plan, env: &Env) -> ComputeRequest {
     }
 }
 
+/// The leaving times apart offered when comparing, hours.
+const GAPS_H: [u32; 5] = [1, 3, 6, 12, 24];
+/// Starts this close to the boat are the boat's.
+const AT_BOAT_NM: f64 = 0.5;
+
+/// An arrival as it is shown: the next 5 minutes, never earlier.
+pub fn round_5_min(ms: i64) -> i64 {
+    const STEP: i64 = 5 * 60_000;
+    ms.div_euclid(STEP) * STEP + if ms.rem_euclid(STEP) > 0 { STEP } else { 0 }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct RunView {
     job: u64,
+    /// "Finding route 2 of 4", when there are several.
+    of: Option<String>,
     stage: String,
-    sub: String,
     fraction: Option<f32>,
+}
+
+/// Why a run of a job made no route.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Miss {
+    /// A [`Summary`] status, or `error`.
+    pub status: String,
+    pub message: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProblemKind {
     Cancelled,
     Background,
+    NoWay,
     Other,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Done {
-    summary: Summary,
-    /// How old a result kept from before is.
-    age_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -459,7 +475,10 @@ enum View {
     /// One stop of the plan.
     Stop(usize),
     Running(RunView),
-    Results(Box<Done>),
+    /// The routes of the trip: the list, or one route's details.
+    Results,
+    Details(char),
+    Compare,
     Problem {
         text: String,
         kind: ProblemKind,
@@ -476,8 +495,14 @@ pub enum Effect {
     SaveLimits(Limits),
     /// Start the compute job with this request (`jobs.start`).
     Start(BatchSpec),
-    /// Propose the result as a draft route.
-    Save,
+    /// The same, each run taking the place of the route with that letter.
+    Again(BatchSpec, Vec<char>),
+    /// Show this route.
+    Pick(char),
+    /// Take this route away.
+    Remove(char),
+    /// Propose the route as a draft.
+    Save(char),
     /// Take the run off the chart.
     Clear,
 }
@@ -485,11 +510,10 @@ pub enum Effect {
 pub struct Model {
     plan: Plan,
     view: View,
-    stale: bool,
-    drafted: bool,
     note: Option<(Level, String)>,
-    last: Option<Done>,
     motor_kn: f64,
+    /// Which of [`GAPS_H`] is picked for comparing.
+    every: usize,
 }
 
 impl Default for Model {
@@ -638,11 +662,9 @@ impl Model {
         Model {
             plan: Plan::default(),
             view: View::Plan,
-            stale: false,
-            drafted: false,
             note: None,
-            last: None,
             motor_kn: MOTOR_KN,
+            every: 1,
         }
     }
 
@@ -660,36 +682,18 @@ impl Model {
         why_off(&self.plan, env)
     }
 
-    /// The last good result (kept while a later run fails).
-    pub fn last_result(&self) -> Option<&Summary> {
-        self.last.as_ref().map(|d| &d.summary)
+    /// Back to the plan (Clear).
+    pub fn forget_result(&mut self) {
+        self.view = View::Plan;
     }
 
-    /// Forgets the result (Clear): back to the plan.
-    pub fn forget_result(&mut self) {
-        self.last = None;
-        self.drafted = false;
-        self.view = View::Plan;
+    /// The routes kept are what to look at.
+    pub fn show_routes(&mut self) {
+        self.view = View::Results;
     }
 
     pub fn is_running(&self) -> bool {
         matches!(self.view, View::Running(_))
-    }
-
-    pub fn is_done(&self) -> bool {
-        matches!(self.view, View::Results(_))
-    }
-
-    pub fn set_stale(&mut self, stale: bool) {
-        self.stale = stale;
-    }
-
-    pub fn mark_drafted(&mut self) {
-        self.drafted = true;
-    }
-
-    pub fn is_drafted(&self) -> bool {
-        self.drafted
     }
 
     /// "Route here" on a tapped place: that place is where to go, and the
@@ -709,61 +713,55 @@ impl Model {
 
     pub fn start_run(&mut self, job: u64) {
         self.note = None;
-        self.drafted = false;
         self.view = View::Running(RunView {
             job,
+            of: None,
             stage: text::LOADING_WEATHER.to_string(),
-            sub: String::new(),
             fraction: None,
         });
     }
 
-    /// A line of the job's progress: a stage line, or "<time> · <n> nm to
-    /// go" with a fraction.
+    /// A line of the job's progress: a stage line, "Finding route 2 of 4",
+    /// or how far one route has to go.
     pub fn run_report(&mut self, fraction: Option<f32>, line: &str) {
         if let View::Running(r) = &mut self.view {
+            r.fraction = fraction;
             if line == text::LOADING_WEATHER || line == text::CHECKING_CHARTS {
                 r.stage = line.to_string();
-                r.sub.clear();
-                r.fraction = None;
             } else {
-                r.stage = text::BUILDING.to_string();
-                r.sub = line.to_string();
-                r.fraction = fraction;
+                r.stage.clear();
+                if line.starts_with(text::FINDING_ROUTE) {
+                    r.of = Some(line.to_string());
+                }
             }
         }
     }
 
-    /// The run ended with this summary. A result is shown (and kept as the
-    /// last good one); anything else is shown as a problem and the last
-    /// good result stays.
-    pub fn finish(&mut self, s: Summary, age_ms: Option<i64>) {
+    /// The job ended. `have_routes`: there are routes to show. `misses`:
+    /// the runs that made none. Routes made before a cancel stay.
+    pub fn finish(&mut self, have_routes: bool, misses: &[Miss], cancelled: bool) {
         self.note = None;
-        if s.is_offered() {
-            let done = Done { summary: s, age_ms };
-            self.last = Some(done.clone());
-            self.drafted = false;
-            self.view = View::Results(Box::new(done));
-        } else {
-            let kind = if s.status == "cancelled" {
-                ProblemKind::Cancelled
-            } else {
-                ProblemKind::Other
-            };
-            self.view = View::Problem {
-                text: s.message,
-                kind,
-            };
+        if have_routes {
+            self.view = View::Results;
+            if let Some(m) = misses.first() {
+                let line = text::not_found(misses.len(), &m.message);
+                self.note = Some((Level::Warning, line));
+            }
+            return;
         }
-    }
-
-    /// The job ended with an error text.
-    pub fn fail(&mut self, why: &str) {
-        self.note = None;
-        self.view = View::Problem {
-            text: why.to_string(),
-            kind: ProblemKind::Other,
+        let (text, kind) = match misses.first() {
+            _ if cancelled => (text::CANCELLED.to_string(), ProblemKind::Cancelled),
+            Some(m) => match m.status.as_str() {
+                "blocked" => (String::new(), ProblemKind::NoWay),
+                // their words hold a time, which a page never writes
+                "before-forecast" | "forecast-ended" => {
+                    (text::NO_WIND_THEN.to_string(), ProblemKind::Other)
+                }
+                _ => (m.message.clone(), ProblemKind::Other),
+            },
+            None => (text::NO_ROUTE.to_string(), ProblemKind::Other),
         };
+        self.view = View::Problem { text, kind };
     }
 
     /// A run was cut short: the app was in the background.
@@ -778,10 +776,10 @@ impl Model {
 
     /// The circles and gate lines to draw. Before a run: those the person
     /// has set. After: the circles, and the gates the run made.
-    pub fn marks(&self) -> Vec<Mark> {
+    pub fn marks(&self, routes: &Routes) -> Vec<Mark> {
         let mut out = Vec::new();
         let done = match &self.view {
-            View::Results(d) => Some(&d.summary),
+            View::Results | View::Details(_) | View::Compare => routes.picked().map(|f| &f.summary),
             _ => None,
         };
         for r in &self.plan.rows {
@@ -825,7 +823,10 @@ impl Model {
         // a note goes at the next change
         self.note = None;
         if id == "back" || id == "done" {
-            self.view = View::Plan;
+            self.view = match self.view {
+                View::Details(_) | View::Compare => View::Results,
+                _ => View::Plan,
+            };
             return Vec::new();
         }
         match &self.view {
@@ -838,8 +839,19 @@ impl Model {
                 let i = *i;
                 self.act_stop(i, id, a);
             }
-            View::Results(_) => return self.act_done(id),
-            View::Problem { .. } => return self.act_problem(env, id),
+            View::Results if env.routes.all().len() > 1 => return self.act_list(env, id, a),
+            View::Results => {
+                if let Some(f) = env.routes.picked() {
+                    return self.act_details(env, f.letter, id, a);
+                }
+                return self.act_plan(env, id, a);
+            }
+            View::Details(l) => {
+                let l = *l;
+                return self.act_details(env, l, id, a);
+            }
+            View::Compare => return self.act_compare(env, id, a),
+            View::Problem { .. } => return self.act_problem(env, id, a),
             View::Running(_) => {}
         }
         Vec::new()
@@ -864,37 +876,51 @@ impl Model {
         self.note = Some((Level::Warning, line.to_string()));
     }
 
-    fn act_done(&mut self, id: &str) -> Vec<Effect> {
-        match id {
-            "save" if !self.drafted => vec![Effect::Save],
-            "edit" => {
-                self.view = View::Plan;
-                Vec::new()
-            }
-            "clear" => {
-                self.view = View::Plan;
-                vec![Effect::Clear]
-            }
-            _ => Vec::new(),
+    /// Change: the plan, filled from the route if it was lost (a restart).
+    fn change(&mut self, env: &Env, letter: char) {
+        self.view = View::Plan;
+        if self.plan.to.is_none()
+            && let Some(f) = env.routes.all().iter().find(|f| f.letter == letter)
+        {
+            self.restore(&f.spec, env);
         }
     }
 
-    fn act_problem(&mut self, env: &Env, id: &str) -> Vec<Effect> {
-        match id {
-            "again" => {
-                self.view = View::Plan;
-                self.compute_press(env)
-            }
-            "edit" => {
-                self.view = View::Plan;
-                Vec::new()
-            }
-            "clear" => {
-                self.view = View::Plan;
-                vec![Effect::Clear]
-            }
-            _ => Vec::new(),
+    fn restore(&mut self, spec: &RunSpec, env: &Env) {
+        let at_boat = env
+            .boat_fix
+            .is_some_and(|b| gc_distance_nm(geo(b), geo(spec.start)) <= AT_BOAT_NM);
+        self.plan.from = (!at_boat).then_some(spec.start);
+        self.plan.to = Some(spec.end);
+        self.plan.to_name = spec.end_name.clone();
+        self.plan.rows = spec.waypoints.iter().map(row_from).collect();
+        if let WindSpec::Hand { tws_kn, from_deg } = spec.wind {
+            self.plan.wind = WindPick::Hand;
+            self.plan.hand_kn = tws_kn;
+            self.plan.hand_from_deg = from_deg;
         }
+    }
+
+    fn act_problem(&mut self, env: &Env, id: &str, a: UiAction) -> Vec<Effect> {
+        match (id, a) {
+            ("again", UiAction::Press) => {
+                self.view = View::Plan;
+                return self.compute_press(env);
+            }
+            ("edit", UiAction::Press) => self.view = View::Plan,
+            ("limits", UiAction::Press) => self.view = View::Limits,
+            ("to", UiAction::SetPosition(p)) => {
+                self.plan.to = Some(pos(p.at));
+                self.plan.to_name = clean_name(p.name);
+                self.view = View::Plan;
+            }
+            ("clear", UiAction::Press) => {
+                self.view = View::Plan;
+                return vec![Effect::Clear];
+            }
+            _ => {}
+        }
+        Vec::new()
     }
 
     // -------------------------------------------------------------- trees
@@ -907,9 +933,55 @@ impl Model {
             View::Wind => self.wind_tree(env),
             View::Limits => self.limits_tree(env),
             View::Stop(i) => self.stop_tree(*i),
-            View::Running(r) => result::run_tree(r),
-            View::Results(d) => self.done_tree(d),
-            View::Problem { text, kind } => result::problem_tree(text, *kind),
+            View::Running(r) => running::run_tree(r),
+            View::Results => match env.routes.picked() {
+                Some(f) if env.routes.all().len() == 1 => self.details_tree(env, f, false),
+                Some(_) => self.list_tree(env),
+                None => self.plan_tree(env),
+            },
+            View::Details(l) => match env.routes.all().iter().find(|f| f.letter == *l) {
+                Some(f) => self.details_tree(env, f, env.routes.all().len() > 1),
+                None => self.plan_tree(env),
+            },
+            View::Compare => self.compare_tree(env),
+            View::Problem { text, kind } => self.problem_tree(env, text, *kind),
         }
+    }
+}
+
+/// The plan's row for a place of a request.
+fn row_from(w: &WaypointSpec) -> Row {
+    let side_kind = |s: &SideSpec| match s {
+        SideSpec::Port => StopKind::Port,
+        SideSpec::Starboard => StopKind::Starboard,
+    };
+    match w {
+        WaypointSpec::Via { at, name } => Row::new(*at, name.clone()),
+        WaypointSpec::Stop { at, name, stay_h } => Row {
+            kind: StopKind::Stop,
+            stay_h: *stay_h,
+            ..Row::new(*at, name.clone())
+        },
+        WaypointSpec::Round {
+            at,
+            side,
+            clearance_nm,
+            name,
+        } => Row {
+            kind: side_kind(side),
+            clearance_nm: *clearance_nm,
+            ..Row::new(*at, name.clone())
+        },
+        WaypointSpec::Between {
+            a,
+            b,
+            clearance_nm,
+            name,
+        } => Row {
+            kind: StopKind::Gate,
+            b: Some(*b),
+            clearance_nm: *clearance_nm,
+            ..Row::new(*a, name.clone())
+        },
     }
 }

@@ -21,7 +21,6 @@
 | 14 | TYPICAL_SPEEDS | The sailing boats use typical speeds. For your own boat, open its polar file. |
 | 4 | motor_boat | Motor boat 6.5 kn |
 | 9 | LIMITS_UNREADABLE | Limits could not be read, using the usual ones |
-| 1 | COL_TIME | Time |
 | 4 | OPEN_POLAR | Open a polar file |
 | 2 | YOUR_BOAT | Your boat |
 | 1 | WIND | Wind |
@@ -91,27 +90,79 @@
 | 2 | PICK_POLAR | Boat polar |
 | 4 | POLAR_BAD | Not a polar file |
 | 3 | POLAR_NOT_KEPT | Boat not kept |
-| 1 | ROUTING | Routing… |
 | 2 | LOADING_WEATHER | Loading weather… |
 | 2 | CHECKING_CHARTS | Checking charts… |
-| 2 | BUILDING | Building isochrones |
 | 3 | SAVE_AS_ROUTE | Save as route |
+| 1 | SAVE | Save |
+| 3 | SAVE_PART | Save this part |
 | 2 | IN_DRAFTS | In drafts |
+| 1 | DETAILS | Details |
 | 1 | CHANGE | Change |
 | 1 | CLEAR | Clear |
+| 2 | CLEAR_ALL | Clear all |
+| 3 | REMOVE_THIS | Remove this route |
 | 2 | COMPUTE_AGAIN | Compute again |
 | 2 | RUN_AGAIN | Run again |
-| 1 | LEGS | Legs |
+| 2 | FIND_AGAIN | Find again |
+| 4 | FIND_ALL_AGAIN | Find them all again |
+| 1 | ARRIVE | Arrive |
+| 2 | FORECAST_ENDS | Forecast ends |
 | 1 | TIME | Time |
 | 1 | DISTANCE | Distance |
-| 1 | AVERAGE | Average |
-| 1 | REACHED | Reached |
-| 1 | COL_WIND | Wind |
-| 1 | COL_TWA | TWA |
-| 1 | COL_SPEED | Speed |
-| 1 | COL_DEPTH | Depth |
-| 1 | DEPTH_OK | ok |
-| 1 | DEPTH_UNKNOWN | unknown |
+| 2 | HEADS | Leave|Arrive|Time|Top wind |
+| 1 | NONE_HERE | – |
+| 4 | NOT_PRIMARY | Not for primary navigation |
+| 1 | QUICKEST | Quickest |
+| 2 | ARRIVES_FIRST | Arrives first |
+| 2 | LEAST_WIND | Least wind |
+| 2 | WAY_CLEAR_SHORT | way clear |
+| 2 | WAY_NOT_CHECKED_SHORT | not checked |
+| 4 | DARK_SHORT | arrives in the dark |
+| 2 | THAT_PLACE | that place |
+| 12 | WIND_ENDS_FIRST | The wind forecast ends first. Get a longer one, or leave earlier. |
+| 6 | USES_HAND_WIND | Uses wind you set by hand |
+| 4 | WIND_NOT_LOOKED | Wind not looked at |
+| 4 | ARRIVES_DARK | Arrives in the dark |
+| 4 | LEAVES_DARK | Leaves in the dark |
+| 6 | PAST_FORECAST | Some legs are past the forecast |
+| 6 | NEWER_WIND | There is a newer wind forecast |
+| 6 | USED_OLDER | This route used the older one |
+| 6 | ALL_USED_OLDER | These routes used the older one |
+| 3 | COMPARE_TIMES | Compare leaving times |
+| 7 | COMPARE_HINT | See if waiting gives a better trip |
+| 1 | COMPARE | Compare |
+| 2 | LEAVING_TIMES | Leaving times |
+| 2 | FIND_MORE_NONE | Find more |
+| 9 | NO_ROOM_FOR_MORE | No room for more before the wind forecast ends |
+| 2 | ANOTHER_FORECAST | Another forecast |
+| 13 | OTHER_CHANGES | For another boat, stop or limit, use Change. The new route joins these. |
+| 1 | LEFT | leave |
+| 2 | STRONGEST_WIND | Strongest wind |
+| 2 | WIND_USED | Wind used |
+| 1 | WIND_FROM | from |
+| 3 | HOUR_BY_HOUR | Hour by hour |
+| 4 | CLOSE_TO_WIND | Close to the wind |
+| 3 | ACROSS_WIND | Across the wind |
+| 2 | WIND_BEHIND | Wind behind |
+| 2 | UNDER_WAY | Under way |
+| 3 | DEPTH_NOT_KNOWN | Depth not known |
+| 2 | FINDING_ROUTE | Finding route |
+| 3 | PICK_ANOTHER | Pick another place |
+| 4 | save_letter | Save B as route |
+| 2 | remove_letter | Remove B |
+| 2 | route_letter | Route B |
+| 4 | duration | 7 h 5 min |
+| 6 | depth_unknown_short | depth not known for 5 nm |
+| 4 | stops_short_of | stops 7 nm short |
+| 3 | wind_named | Wind ICON 06Z |
+| 6 | stops_short | Stops 7 nm short of Roscoff |
+| 3 | apart | 1 h apart |
+| 3 | find_more | Find 4 more |
+| 5 | same_trip_with | Same trip with ICON 06Z |
+| 5 | hours_old_when_found | 3 h old when found |
+| 1 | percent | 50% |
+| 18 | no_way_to | No way through to Roscoff. Every way in is closer than 0.1 nm to land, or too shallow. |
+| 6 | not_found | 1 not found: no way through |
 | 1 | CANCELLED | Cancelled |
 | 4 | BACKGROUND_STOP | Stopped: app in background |
 | 3 | NO_WAY | No way through |
@@ -190,19 +241,14 @@
 | 7 | night_arrival | Arrive Cowes after dark (Wed 23:40 UTC) |
 | 8 | night_departure | Leave Cowes in the dark (Wed 04:00 UTC) |
 | 7 | legs_past | Legs 3–4 past forecast (Fri 06:00 UTC) |
-| 5 | last_run | Last run, 3 h ago |
 | 8 | draft_note | Leave Wed 06:00 UTC · arrive Wed 13:28 UTC |
 | 7 | draft_note_short | Leave Wed 06:00 UTC · 42 nm short |
 | 16 | WAY_CLEAR | Clear of land and shallow water. On the charts on this device. Not for primary navigation. |
 | 20 | WAY_NOT_CHECKED | Not checked for land or depth. No detailed chart covers this route. Check every leg yourself. Not for primary navigation. |
 | 21 | way_depth_unknown | Depth not known for 5 nm. The dashed part. No detailed chart there, so check it yourself. Not for primary navigation. |
-| 2 | age_min | 5 min |
-| 2 | age_h | 3 h |
-| 2 | age_d | 2 d |
 | 3 | left_in_s | 40 s left |
 | 3 | left_in_min | 2 min left |
 | 4 | to_go | 182 nm to go |
-| 4 | of_nm | 31 of 38 nm |
 | 4 | stop_name | Cowes, stop 12 h |
 | 2 | default_stop | Stop 1 |
 | 2 | default_via | Point 2 |
@@ -211,4 +257,3 @@
 | 5 | finding_route | Finding route 2 of 4 |
 | 3 | routes_found | 4 routes found |
 | 4 | forecast_name_day | GFS 0.25° Wed 06Z |
-| 3 | wind_row | 14 kn SW |

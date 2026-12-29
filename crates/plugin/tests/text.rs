@@ -20,6 +20,9 @@ fn from_the_design(name: &str) -> bool {
             "ROUTES_FULL",
             "ON_LAND_PICK",
             "ON_LAND_MOVE",
+            "WIND_ENDS_FIRST",
+            "OTHER_CHANGES",
+            "no_way_to",
         ]
         .contains(&name)
 }

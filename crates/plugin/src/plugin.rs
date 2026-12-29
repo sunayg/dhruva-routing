@@ -14,7 +14,7 @@ use crate::keep::{self, Boats, Files};
 use crate::layers::{self as lay, limit_features, route_features};
 use crate::limits::Limits;
 use crate::offers;
-use crate::panel::{Effect, Env, Model};
+use crate::panel::{Effect, Env, Miss, Model};
 use crate::routes::{Found, Routes};
 use crate::state::ResultState;
 use crate::text;
@@ -154,6 +154,8 @@ fn env() -> Env {
     let start = MODEL
         .with(|m| m.borrow().plan().from)
         .or(boat_fix)
+        // with neither, where the route shown began: its wind still matters
+        .or_else(|| ROUTES.with(|r| r.borrow().picked().map(|f| f.spec.start)))
         .map(|p| GeoLatLon {
             lat_deg: p.lat_deg,
             lon_deg: p.lon_deg,
@@ -255,16 +257,16 @@ fn set_layer(id: &str, features: Vec<Feature>) {
 
 /// The circles and gates, as soon as they are set.
 fn show_limits() {
-    let marks = MODEL.with(|m| m.borrow().marks());
+    let marks = ROUTES.with(|r| MODEL.with(|m| m.borrow().marks(&r.borrow())));
     set_layer(lay::LIMITS, limit_features(&marks));
 }
 
-/// The route of the last result, on the chart.
+/// The route picked, on the chart.
 fn show_route() {
-    let features = MODEL.with(|m| {
-        m.borrow()
-            .last_result()
-            .map(|s| route_features(&s.route))
+    let features = ROUTES.with(|r| {
+        r.borrow()
+            .picked()
+            .map(|f| route_features(&f.summary.route))
             .unwrap_or_default()
     });
     set_layer(lay::ROUTE, features);
@@ -272,24 +274,22 @@ fn show_route() {
 
 /// The panel says what the state is, the layers follow.
 fn show_all() {
-    let env = env();
-    STATE.with(|s| {
-        MODEL.with(|m| {
-            m.borrow_mut()
-                .set_stale(s.borrow().freshness() == crate::state::Freshness::Stale)
-        })
-    });
-    set_panel(&env);
+    set_panel(&env());
     show_limits();
 }
 
 /// Compute: starts the job. The job runs after this press returns; a
 /// refusal is a short line on the panel.
-fn start_compute(batch: &BatchSpec) {
+/// `again` names the routes this job's runs take the place of.
+fn start_compute(batch: &BatchSpec, again: &[char]) {
     let Ok(json) = serde_json::to_string(batch) else {
         return;
     };
-    let args = [("spec".to_string(), Value::Text(json))];
+    let mut args = vec![("spec".to_string(), Value::Text(json))];
+    if !again.is_empty() {
+        let letters = again.iter().collect();
+        args.push(("again".to_string(), Value::Text(letters)));
+    }
     if let Err(e) = jobs::start(offers::JOB_COMPUTE, &args) {
         let busy = matches!(e, HostError::Busy);
         if !busy {
@@ -345,8 +345,12 @@ fn pick_boat() {
 }
 
 /// Save as route: a draft the person approves. Nothing is activated.
-fn save_route() {
-    let Some(d) = MODEL.with(|m| m.borrow().last_result().and_then(route_draft)) else {
+fn save_route(letter: char) {
+    let found = ROUTES.with(|r| {
+        let r = r.borrow();
+        r.all().iter().find(|f| f.letter == letter).cloned()
+    });
+    let Some(d) = found.and_then(|f| route_draft(&f.summary)) else {
         return;
     };
     let points: Vec<route_drafts::RoutePoint> = d
@@ -364,13 +368,7 @@ fn save_route() {
         .collect();
     match route_drafts::propose_route(&d.name, &points, Some(&d.note)) {
         Ok(_) => {
-            MODEL.with(|m| m.borrow_mut().mark_drafted());
-            ROUTES.with(|r| {
-                let mut r = r.borrow_mut();
-                if let Some(l) = r.picked().map(|f| f.letter) {
-                    r.set_drafted(l);
-                }
-            });
+            ROUTES.with(|r| r.borrow_mut().set_drafted(letter));
             keep_routes();
         }
         Err(e) => {
@@ -498,24 +496,38 @@ fn text_arg<'a>(args: &'a [Arg], name: &str) -> Result<&'a str, String> {
     }
 }
 
-/// A run of the job ended: it is shown, and kept if it can be offered.
-/// A cancelled or failed run leaves the last result as it was.
-fn route_ended(spec: Option<&RunSpec>, done: &Done) {
+/// A run of the job ended: if it can be offered it is kept, in the place
+/// of route `replaces` if it was found again. `several`: it is one of a
+/// comparison, so the route shown stays. A cancelled or failed run leaves
+/// the routes as they were.
+fn route_ended(spec: Option<&RunSpec>, done: &Done, replaces: Option<char>, several: bool) {
     #[cfg(feature = "test-probe")]
     LAST_SUMMARY.with(|s| {
         *s.borrow_mut() = serde_json::to_string(&done.summary).unwrap_or_default();
     });
-    MODEL.with(|m| m.borrow_mut().finish(done.summary.clone(), None));
-    if done.summary.is_offered() {
-        STATE.with(|s| s.borrow_mut().finished(done.used.clone()));
-        if let Some(spec) = spec {
-            let found = BOATS
-                .with(|b| Found::of(spec.clone(), done.summary.clone(), &b.borrow(), now_ms()));
-            ROUTES.with(|r| r.borrow_mut().keep(found));
-            keep_routes();
-        }
-        show_route();
+    if !done.summary.is_offered() {
+        return;
     }
+    STATE.with(|s| s.borrow_mut().finished(done.used.clone()));
+    if let Some(spec) = spec {
+        let found =
+            BOATS.with(|b| Found::of(spec.clone(), done.summary.clone(), &b.borrow(), now_ms()));
+        ROUTES.with(|r| {
+            let mut r = r.borrow_mut();
+            let picked = r.picked().map(|f| f.letter);
+            match replaces {
+                Some(l) if r.same_trip(&found.spec) => r.replace(l, found),
+                _ => {
+                    r.keep(found);
+                    if let Some(l) = picked.filter(|_| several) {
+                        r.pick(l);
+                    }
+                }
+            }
+        });
+        keep_routes();
+    }
+    show_route();
 }
 
 /// "Route here" on a tapped place: it is where to go, and the panel opens.
@@ -547,14 +559,8 @@ impl Guest for Routing {
         ROUTES.with(|r| *r.borrow_mut() = Routes::load(&files));
         // what an older version kept
         let _ = files.remove("last.json");
-        if let Some(f) = ROUTES.with(|r| r.borrow().picked().cloned()) {
-            MODEL.with(|m| {
-                let mut m = m.borrow_mut();
-                m.finish(f.summary, Some((now_ms() - f.found_ms).max(0)));
-                if f.drafted {
-                    m.mark_drafted();
-                }
-            });
+        if ROUTES.with(|r| r.borrow().picked().is_some()) {
+            MODEL.with(|m| m.borrow_mut().show_routes());
             show_route();
         }
         // A run mark left behind: the run was cut short, the app was in the
@@ -581,7 +587,21 @@ impl Guest for Routing {
         let effects = MODEL.with(|m| m.borrow_mut().act(&env, &node, action));
         for e in effects {
             match e {
-                Effect::Start(batch) => start_compute(&batch),
+                Effect::Start(batch) => start_compute(&batch, &[]),
+                Effect::Again(batch, letters) => start_compute(&batch, &letters),
+                Effect::Pick(l) => {
+                    ROUTES.with(|r| r.borrow_mut().pick(l));
+                    keep_routes();
+                    show_route();
+                }
+                Effect::Remove(l) => {
+                    ROUTES.with(|r| r.borrow_mut().remove(l));
+                    keep_routes();
+                    show_route();
+                    if ROUTES.with(|r| r.borrow().all().is_empty()) {
+                        MODEL.with(|m| m.borrow_mut().forget_result());
+                    }
+                }
                 Effect::PickBoat => pick_boat(),
                 Effect::ChooseBoat(b) => {
                     let chosen = BOATS.with(|x| x.borrow_mut().choose_spec(&StorageFiles, b));
@@ -594,7 +614,7 @@ impl Guest for Routing {
                         warn(format!("Cannot keep the limits: {e}"));
                     }
                 }
-                Effect::Save => save_route(),
+                Effect::Save(l) => save_route(l),
                 Effect::Clear => clear_all(),
             }
         }
@@ -635,32 +655,62 @@ impl Guest for Routing {
                 let _ = patiently(|| layers::remove_layer(lay::ISOCHRONES));
                 let _ = patiently(|| layers::remove_layer(lay::ROUTE));
                 set_panel(&Env::bare(now_ms()));
-                // the one line the job answers with
-                let mut said: Option<Result<String, String>> = None;
                 let runs =
                     serde_json::from_str::<BatchSpec>(spec).map_or_else(|_| Vec::new(), |b| b.runs);
+                let again: Vec<char> = text_arg(&args, "again")
+                    .unwrap_or_default()
+                    .chars()
+                    .collect();
+                // the one line the job answers with
+                let mut said: Option<Result<String, String>> = None;
+                let mut statuses = Vec::new();
                 let result = run_batch(&host, spec, &mut |i, done| {
                     said = Some(done.summary.answer());
-                    route_ended(runs.get(i), done);
+                    statuses.push((i, done.summary.status.clone()));
+                    route_ended(runs.get(i), done, again.get(i).copied(), runs.len() > 1);
                 });
                 keep::clear_running(&StorageFiles);
+                let (mut misses, mut cancelled) = (Vec::new(), false);
                 let answer = match result {
-                    Ok(batch) => match said {
-                        Some(a) if a.is_ok() || batch.done.is_empty() => a,
-                        _ if !batch.done.is_empty() => Ok(text::routes_found(batch.done.len())),
-                        _ => Err(batch
+                    Ok(batch) => {
+                        cancelled = batch.cancelled;
+                        misses = batch
                             .failed
-                            .first()
-                            .map_or_else(|| text::CANCELLED.to_string(), |(_, why)| why.clone())),
-                    },
+                            .iter()
+                            .map(|(i, why)| Miss {
+                                status: statuses
+                                    .iter()
+                                    .find(|(j, _)| j == i)
+                                    .map_or_else(|| "error".to_string(), |(_, s)| s.clone()),
+                                message: why.clone(),
+                            })
+                            .collect();
+                        match said {
+                            _ if runs.len() > 1 && !batch.done.is_empty() => {
+                                Ok(text::routes_found(batch.done.len()))
+                            }
+                            Some(a) if a.is_ok() || batch.done.is_empty() => a,
+                            _ => Err(batch
+                                .failed
+                                .first()
+                                .map_or_else(|| text::CANCELLED.to_string(), |(_, w)| w.clone())),
+                        }
+                    }
                     Err(e) => Err(e),
                 };
-                // a run with no summary at all (no wind, no charts) shows why
+                // a run with no summary at all shows why
                 if let Err(why) = &answer
-                    && MODEL.with(|m| m.borrow().is_running())
+                    && misses.is_empty()
+                    && !cancelled
                 {
-                    MODEL.with(|m| m.borrow_mut().fail(why));
+                    misses.push(Miss {
+                        status: "error".to_string(),
+                        message: why.clone(),
+                    });
                 }
+                let have = ROUTES.with(|r| !r.borrow().all().is_empty());
+                MODEL.with(|m| m.borrow_mut().finish(have, &misses, cancelled));
+                show_route();
                 show_all();
                 answer.map(Value::Text)
             }

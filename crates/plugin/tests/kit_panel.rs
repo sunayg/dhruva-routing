@@ -254,6 +254,15 @@ fn summary(kit: &mut Kit) -> routing_plugin::job::Summary {
     serde_json::from_str(&text(kit.command("test-summary", &[]).unwrap())).unwrap()
 }
 
+/// The large figures' titles.
+fn figure_titles(kit: &Kit) -> Vec<String> {
+    let p = panel(kit);
+    match &find(&p, "figures").expect("a result").kind {
+        UiKind::Rows { rows, .. } => rows.iter().map(|r| r.title.clone()).collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// The kept copy's name, from the folder.
 fn kit_polar(kit: &Kit) -> String {
     let p = kit.data_path().unwrap().join("polars");
@@ -335,9 +344,8 @@ fn the_compute_press_starts_the_job_and_the_panel_shows_the_result() {
         kit.progress()
     );
     // and the panel now shows the result
-    let t = texts(&kit);
-    assert!(t[0].starts_with("Arrive "), "{t:?}");
-    assert!(!t.contains(&"Needs host support".to_string()));
+    assert_eq!(figure_titles(&kit), ["Arrive", "Time", "Distance"]);
+    assert!(!texts(&kit).contains(&"Needs host support".to_string()));
     assert!(kit.layer("route").is_some());
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }
@@ -378,9 +386,9 @@ fn a_run_sets_the_run_panel_the_isochrones_then_the_result_and_the_route() {
     // the stop is on the chart's limits? (a stop has no circle) none drawn
     assert!(kit.layer("limits").is_none() || kit.layer("limits").unwrap().features.is_empty());
     // the panel now shows the result
-    let t = texts(&kit);
-    assert!(t[0].starts_with("Arrive "), "{t:?}");
-    assert!(t.contains(&"Save as route".to_string()));
+    assert_eq!(figure_titles(&kit), ["Arrive", "Time", "Distance"]);
+    assert!(texts(&kit).contains(&"Save as route".to_string()));
+    assert_eq!(kit.warnings(), Vec::<String>::new());
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
     assert!(kit.faults().is_empty());
 }
@@ -470,7 +478,7 @@ fn the_last_result_and_the_boats_survive_a_restart() {
     }
     let kit = builder(&d.0).start().unwrap();
     let t = texts(&kit);
-    assert!(t.iter().any(|x| x.starts_with("Last run, ")), "{t:?}");
+    assert_eq!(figure_titles(&kit), ["Arrive", "Time", "Distance"]);
     assert!(
         t.contains(&"In drafts".to_string()),
         "drafted survives: {t:?}"
@@ -1008,4 +1016,48 @@ fn every_forecast_there_is_gets_copied_not_one_a_notice() {
     kit.fields_changed().unwrap();
     let copies = std::fs::read_dir(d.0.join("wind")).unwrap().count();
     assert_eq!(copies, 2, "{:?}", kit.problems());
+}
+
+#[test]
+fn routes_are_compared_picked_saved_and_removed_in_the_app() {
+    let d = dir("kp-compare");
+    let mut kit = ready(&d);
+    leave_at(&mut kit, T0);
+    press(&mut kit, "find");
+    let folder = || routing_plugin::routes::Routes::load(&Folder(&d.0));
+    let letters = || folder().all().iter().map(|f| f.letter).collect::<String>();
+    let fine = |kit: &Kit| {
+        assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+        assert_eq!(kit.warnings(), Vec::<String>::new());
+    };
+    pick(&mut kit, "more", "compare");
+    kit.ui("routing", "every", UiAction::SetChoice(0)).unwrap();
+    fine(&kit);
+    press(&mut kit, "findmore");
+    fine(&kit);
+    let n = letters().len();
+    assert!(n > 1, "{}", letters());
+    let job = kit.started_jobs().last().unwrap().clone();
+    let said = text(job.result.expect("the job ran"));
+    assert_eq!(said, format!("{} routes found", n - 1));
+    // the route shown stays picked through a comparison
+    assert_eq!(folder().picked().map(|f| f.letter), Some('A'));
+    assert!(find(&panel(&kit), "routes").is_some(), "{:?}", ids(&kit));
+    let drawn = kit.layer_replacements("route");
+    pick(&mut kit, "routes", "B");
+    assert_eq!(folder().picked().map(|f| f.letter), Some('B'));
+    assert!(
+        kit.layer_replacements("route") > drawn,
+        "the chart shows the picked one"
+    );
+    press(&mut kit, "save");
+    assert_eq!(kit.drafts().len(), 1);
+    press(&mut kit, "save");
+    assert_eq!(kit.drafts().len(), 1, "once");
+    press(&mut kit, "details");
+    assert!(find(&panel(&kit), "figures").is_some());
+    fine(&kit);
+    press(&mut kit, "remove");
+    assert!(!letters().contains('B'), "{}", letters());
+    fine(&kit);
 }

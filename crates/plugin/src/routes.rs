@@ -118,6 +118,14 @@ impl Routes {
         letter
     }
 
+    /// A route found again takes the old one's letter.
+    pub fn replace(&mut self, letter: char, mut found: Found) {
+        if let Some(f) = self.routes.iter_mut().find(|f| f.letter == letter) {
+            found.letter = letter;
+            *f = found;
+        }
+    }
+
     pub fn remove(&mut self, letter: char) {
         self.routes.retain(|f| f.letter != letter);
         if self.picked == Some(letter) {
