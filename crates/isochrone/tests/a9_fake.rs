@@ -202,6 +202,16 @@ fn the_mask_of_an_area_over_the_antimeridian_has_land_where_the_land_is() {
             east_deg: 181.0,
             cell_deg: 0.1,
             options: o(0.0, 0.0),
+            passage: (
+                isochrone::geo::LatLon {
+                    lat_deg: 9.0,
+                    lon_deg: 179.0,
+                },
+                isochrone::geo::LatLon {
+                    lat_deg: 11.0,
+                    lon_deg: 181.0,
+                },
+            ),
         })
         .expect("mask");
     let at = |lat, lon| {

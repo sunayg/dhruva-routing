@@ -122,8 +122,8 @@ fn stops_at(s: &Summary) -> Option<Node> {
                 Cell::Time(round_5_min(p.time_ms)),
                 words(text::LEFT),
                 // when the plan leaves: the stay is counted from the real
-                // arrival
-                Cell::Time(p.time_ms + stay_s * 1000),
+                // arrival, but a short one never reads as leaving before it
+                Cell::Time((p.time_ms + stay_s * 1000).max(round_5_min(p.time_ms))),
             ];
             if dark_at(s, "night-arrival", p.time_ms) {
                 detail.push(words(text::DARK_SHORT));

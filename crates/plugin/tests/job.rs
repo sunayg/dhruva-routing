@@ -680,17 +680,13 @@ fn old_summaries_without_the_new_fields_still_read() {
 }
 
 #[test]
-fn a_run_shows_its_isochrones_and_the_last_ones_even_when_cancelled() {
+fn a_run_shows_its_search_also_when_cancelled() {
     let h = FakeHost::uniform_w();
     let s = run(&h, &uniform_w_spec("")).unwrap();
     let l = h.layers.borrow();
     assert!(!l.is_empty(), "the front was shown");
-    assert!(
-        l.last().unwrap().1 >= s.isochrones as usize / 2,
-        "{l:?} {}",
-        s.isochrones
-    );
-    // cancelled half way: what was made so far is shown
+    assert!(l.iter().all(|x| x.1 > 0), "{l:?} {}", s.isochrones);
+    // cancelled half way: the search was on the chart till then
     let h = FakeHost::uniform_w();
     h.cancel_at_fraction.set(Some(0.5));
     let s = run(&h, &uniform_w_spec("")).unwrap();
@@ -975,4 +971,161 @@ fn the_wind_is_read_far_enough_for_the_second_run() {
     let fixed = Step::Fixed(3600.0);
     assert_eq!(read_ahead_ms(&fixed, Some(&water), 1000, 1), 3000 * h);
     assert_eq!(read_ahead_ms(&fixed, None, 1000, 2), 2000 * h);
+}
+
+/// A host whose charts are busy for a few calls, `k` of the way through the
+/// calls the same job makes when they are not.
+fn busy_part_way(spec: &str, k: f64) -> FakeHost {
+    let quiet = FakeHost::uniform_w();
+    run_batch(&quiet, spec, &mut |_, _| {}).unwrap();
+    let at = (f64::from(quiet.chart_calls.get()) * k) as u32;
+    let h = FakeHost::uniform_w();
+    h.busy_on_calls.set((at, at + 3));
+    let d = run_batch(&h, spec, &mut |_, _| {}).unwrap();
+    assert!(d.failed.is_empty(), "{:?}", d.failed);
+    assert!(h.elapsed_s.get() > 0.0, "it waited");
+    h
+}
+
+/// Is one report said again and again, as while waiting?
+fn repeats(said: &[(Option<f32>, String)]) -> bool {
+    said.windows(3).any(|w| w[0] == w[1] && w[1] == w[2])
+}
+
+#[test]
+fn busy_charts_in_the_middle_of_a_search_repeat_the_last_search_line() {
+    let h = busy_part_way(&batch(&hourly(1)), 0.6);
+    let said = h.said.borrow();
+    let first = said
+        .iter()
+        .position(|(f, _)| f.is_some())
+        .expect("a search line");
+    assert!(
+        said[first..].iter().all(|(_, t)| t != "Checking charts…"),
+        "{said:?}"
+    );
+    assert!(said[first..].iter().all(|(f, _)| f.is_some()), "{said:?}");
+    assert!(
+        repeats(&said[first..]),
+        "the row did not go quiet: {said:?}"
+    );
+}
+
+#[test]
+fn busy_charts_in_a_later_route_do_not_take_the_bar_back() {
+    let h = busy_part_way(&batch(&hourly(2)), 0.8);
+    let said = h.said.borrow();
+    let at: Vec<f32> = said.iter().filter_map(|(f, _)| *f).collect();
+    assert!(at.windows(2).all(|w| w[0] <= w[1]), "{at:?}");
+    assert!(repeats(&said), "{said:?}");
+}
+
+#[test]
+fn busy_charts_before_the_search_still_say_they_are_being_checked() {
+    let h = FakeHost::uniform_w();
+    h.busy_on_calls.set((1, 3));
+    run_batch(&h, &batch(&hourly(1)), &mut |_, _| {}).unwrap();
+    let t = h.texts();
+    assert!(
+        t.iter().take_while(|t| !t.ends_with("to go")).count() > 3,
+        "{t:?}"
+    );
+    assert!(t[1..4].iter().all(|t| t == "Checking charts…"), "{t:?}");
+}
+
+/// The search must not get slower for being shown.
+#[test]
+fn showing_the_search_asks_the_charts_nothing_and_changes_no_number() {
+    let host = |shown: bool| {
+        let mut h = FakeHost::uniform_w();
+        h.charts = Some(island_charts());
+        h.shows_nothing = !shown;
+        // each call takes a while, so that seconds go by
+        h.call_s = 0.3;
+        h
+    };
+    let (seen, blind) = (host(true), host(false));
+    let a = run(&seen, &uniform_w_spec("")).unwrap();
+    let b = run(&blind, &uniform_w_spec("")).unwrap();
+    assert_eq!(a.status, "reached", "{}", a.message);
+    assert_eq!(seen.chart_calls.get(), blind.chart_calls.get());
+    assert_eq!(a.digest, b.digest);
+    assert!(blind.layers.borrow().is_empty());
+    let layers = seen.layers.borrow();
+    assert!(layers.len() > 5, "{layers:?}");
+    assert!(
+        layers.windows(2).all(|w| w[1].0 - w[0].0 >= 1.0 - 1e-9),
+        "at most once a second: {layers:?}"
+    );
+}
+
+// ------------------------------------- a run's search lines end with it
+
+/// The sizes of the isochrone layers sent, one `true` for lines and one
+/// `false` for an empty one (which takes the layer off the chart).
+fn lines_sent(h: &FakeHost) -> Vec<bool> {
+    h.layers.borrow().iter().map(|l| l.1 > 0).collect()
+}
+
+/// Runs `n` routes. Returns for each run that ended the layers sent by
+/// then, and its status.
+fn sent_at_each_end(h: &FakeHost, n: i64) -> Vec<(Vec<bool>, String)> {
+    let mut at_end = Vec::new();
+    run_batch(h, &batch(&hourly(n)), &mut |_, done| {
+        at_end.push((lines_sent(h), done.summary.status.clone()));
+    })
+    .unwrap();
+    at_end
+}
+
+#[test]
+fn a_found_routes_lines_go_before_it_is_shown_and_before_the_next_run_draws() {
+    let h = FakeHost::uniform_w();
+    let at_end = sent_at_each_end(&h, 2);
+    let reached = "reached".to_string();
+    assert_eq!(
+        at_end,
+        [
+            (vec![true, false], reached.clone()),
+            (vec![true, false, true, false], reached),
+        ]
+    );
+}
+
+#[test]
+fn a_failed_runs_lines_go_when_it_ends() {
+    let quiet = FakeHost::uniform_w();
+    run_batch(&quiet, &batch(&hourly(1)), &mut |_, _| {}).unwrap();
+    // the charts stop answering part way through the first search, for good
+    let h = FakeHost::uniform_w();
+    h.busy_on_calls
+        .set((quiet.chart_calls.get() * 6 / 10, u32::MAX));
+    let at_end = sent_at_each_end(&h, 2);
+    let (sent, status) = &at_end[0];
+    assert_eq!(status, "charts-failed");
+    // lines, however many times, then one empty layer
+    let (last, drawn) = sent.split_last().unwrap();
+    assert!(
+        !last && !drawn.is_empty() && drawn.iter().all(|x| *x),
+        "{sent:?}"
+    );
+    // the second never drew: nothing more to take off
+    assert_eq!(&lines_sent(&h), sent);
+}
+
+#[test]
+fn a_cancelled_runs_lines_go_when_it_ends() {
+    let h = FakeHost::uniform_w();
+    // half way through the first of two
+    h.cancel_at_fraction.set(Some(0.25));
+    let at_end = sent_at_each_end(&h, 2);
+    assert_eq!(at_end, [(vec![true, false], "cancelled".to_string())]);
+}
+
+#[test]
+fn a_run_that_drew_nothing_takes_nothing_off() {
+    let mut h = FakeHost::uniform_w();
+    h.files.remove("cruiser-35ft.pol");
+    run_batch(&h, &batch(&hourly(2)), &mut |_, _| {}).unwrap();
+    assert!(h.layers.borrow().is_empty(), "{:?}", h.layers.borrow());
 }

@@ -265,6 +265,22 @@ fn a_stop_shows_when_it_is_reached_and_left() {
 }
 
 #[test]
+fn a_stop_never_reads_as_left_before_it_is_reached() {
+    let env = env_one(|f| {
+        let mut p = f.summary.draft.points[0].clone();
+        p.kind = "stop".into();
+        p.stay_s = Some(0);
+        p.time_ms = T0 + 2 * H + MIN;
+        f.summary.draft.points.insert(1, p);
+    });
+    let a = T0 + 2 * H + 5 * MIN;
+    assert_eq!(
+        detail(&page(&env), "stopsat", "s0"),
+        format!("Arrive about, <{a}>, leave, <{a}>")
+    );
+}
+
+#[test]
 fn the_wind_used_is_named_with_its_age_when_found() {
     let env = env_of(1);
     let t = page(&env);

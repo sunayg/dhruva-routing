@@ -195,6 +195,16 @@ fn open_uncharted_near_base_map_land_is_not_given() {
                 min_depth_m: 0.0,
                 clearance_m,
             },
+            passage: (
+                isochrone::geo::LatLon {
+                    lat_deg: 48.5,
+                    lon_deg: -6.0,
+                },
+                isochrone::geo::LatLon {
+                    lat_deg: 51.0,
+                    lon_deg: -4.0,
+                },
+            ),
         })
         .expect("a mask")
     };
