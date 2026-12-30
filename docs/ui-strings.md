@@ -91,6 +91,7 @@
 | 3 | POLAR_NOT_KEPT | Boat not kept |
 | 2 | LOADING_WEATHER | Loading weather… |
 | 2 | CHECKING_CHARTS | Checking charts… |
+| 6 | SEARCHING_CLOSER | Searching closer to land, takes minutes |
 | 3 | SAVE_AS_ROUTE | Save as route |
 | 1 | SAVE | Save |
 | 3 | SAVE_PART | Save this part |

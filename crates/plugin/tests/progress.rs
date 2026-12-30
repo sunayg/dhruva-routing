@@ -10,6 +10,7 @@ use routing_plugin::job::JobIo;
 use routing_plugin::progress::{
     CHECKING_CHARTS, LOADING_WEATHER, Reporter, day_name, left_text, progress_line, time_left_s,
 };
+use routing_plugin::text::SEARCHING_CLOSER;
 use std::cell::{Cell, RefCell};
 use trip::TripControl;
 
@@ -350,4 +351,37 @@ fn a_leg_run_again_takes_its_first_fronts_off_the_chart() {
     r.finish();
     // one front of the first leg and one of the second
     assert_eq!(io.layers.borrow().last().unwrap().1, 2);
+}
+
+/// The second run takes minutes: the panel says so, in a line with no
+/// fraction (a line with one shows only as a percentage).
+#[test]
+fn a_leg_run_again_says_it_is_searching_closer_to_land() {
+    let io = FakeIo::new();
+    let mut r = Reporter::with_legs(&io, &[50.0, 50.0]);
+    let p = |step| Progress {
+        step,
+        time_ms: FRI_0000,
+        nm_to_go: 20.0,
+        fraction: 0.6,
+        candidates: 0,
+    };
+    r.leg_started(0, 2, FRI_0000);
+    r.progress(&p(1));
+    r.leg_again(0);
+    r.progress(&p(1));
+    io.elapsed_s.set(1.0);
+    r.progress(&p(2));
+    {
+        let said = io.said.borrow();
+        for line in &said[1..] {
+            assert_eq!(line, &(None, SEARCHING_CLOSER.to_string()));
+        }
+        assert!(said.len() > 1);
+    }
+    // the next leg is an ordinary run again
+    r.leg_started(1, 2, FRI_0000);
+    r.progress(&p(1));
+    let said = io.said.borrow();
+    assert!(said.last().unwrap().0.is_some());
 }

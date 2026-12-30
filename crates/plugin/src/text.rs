@@ -156,6 +156,7 @@ pub const POLAR_NOT_KEPT: &str = "Boat not kept";
 // ---- run
 pub const LOADING_WEATHER: &str = "Loading weather…";
 pub const CHECKING_CHARTS: &str = "Checking charts…";
+pub const SEARCHING_CLOSER: &str = "Searching closer to land, takes minutes";
 
 // ---- result
 pub const SAVE_AS_ROUTE: &str = "Save as route";
@@ -623,6 +624,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("POLAR_NOT_KEPT", POLAR_NOT_KEPT),
         c("LOADING_WEATHER", LOADING_WEATHER),
         c("CHECKING_CHARTS", CHECKING_CHARTS),
+        c("SEARCHING_CLOSER", SEARCHING_CLOSER),
         c("SAVE_AS_ROUTE", SAVE_AS_ROUTE),
         c("SAVE", SAVE),
         c("SAVE_PART", SAVE_PART),

@@ -98,6 +98,8 @@ pub struct Reporter<'a> {
     leg_nm: Vec<f64>,
     total_nm: f64,
     leg: usize,
+    /// This leg is being run again, with short steps: it takes far longer.
+    again: bool,
     /// Steps of the legs finished, and the last step seen in this one.
     steps_before: u32,
     last_leg_step: u32,
@@ -125,6 +127,7 @@ impl<'a> Reporter<'a> {
             leg_nm: leg_nm.to_vec(),
             total_nm: leg_nm.iter().sum(),
             leg: 0,
+            again: false,
             steps_before: 0,
             last_leg_step: 0,
             last_step: None,
@@ -187,6 +190,12 @@ impl Control for Reporter<'_> {
         }
         self.last_step = Some(step);
         self.last_said_s = now;
+        if self.again {
+            // no fraction: it starts over, and the panel shows the words
+            // only for a line without one
+            self.io.report(None, text::SEARCHING_CLOSER);
+            return;
+        }
         let after_nm: f64 = self.leg_nm.iter().skip(self.leg + 1).sum();
         let to_go = p.nm_to_go + after_nm;
         let left = time_left_s(now, step, self.total_nm, to_go);
@@ -207,11 +216,16 @@ impl TripControl for Reporter<'_> {
             self.steps_before += self.last_leg_step;
         }
         self.leg = leg;
+        self.again = false;
         self.last_leg_step = 0;
         self.leg_fronts = self.iso.len();
     }
 
     fn leg_again(&mut self, _leg: usize) {
+        self.again = true;
+        // said at once: the first front of the second run can be slow
+        self.io.report(None, text::SEARCHING_CLOSER);
+        self.last_step = None;
         self.last_leg_step = 0;
         self.iso.truncate(self.leg_fronts);
         self.layer_stale = true;
