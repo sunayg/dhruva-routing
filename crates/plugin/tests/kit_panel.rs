@@ -1184,3 +1184,31 @@ fn after_a_restart_no_route_says_in_drafts() {
     assert!(!t.contains(&"In drafts".to_string()), "{t:?}");
     assert!(t.contains(&"Save as route".to_string()), "{t:?}");
 }
+
+#[test]
+fn change_finds_the_forecast_where_the_route_starts() {
+    let d = dir("kp-change-away");
+    // the boat is where there is no forecast
+    let mut away = sim_fix();
+    away.at = LatLon {
+        lat_deg: 0.0,
+        lon_deg: 100.0,
+    };
+    let polar = read("testdata/polars/cruiser-35ft.pol");
+    let mut kit = builder(&d.0)
+        .fix_data(away)
+        .picked_file("cruiser-35ft.pol", polar)
+        .start()
+        .unwrap();
+    let field = seed(&mut kit);
+    pick_polar(&mut kit);
+    set_to(&mut kit);
+    // a run with that forecast, as the panel asks for one
+    let with = format!(r#""wind":{{"field":"{field}"}},"departure_ms""#);
+    let run = spec(&kit_polar(&kit)).replace(r#""departure_ms""#, &with);
+    kit.job(1, "compute", &[("spec", Value::Text(batch_of(&run)))])
+        .unwrap();
+    press(&mut kit, "edit");
+    let wind = line(&kit, "wind").unwrap();
+    assert!(wind.starts_with("GFS test "), "{wind}");
+}

@@ -165,6 +165,8 @@ fn env() -> Env {
         });
     let leave = MODEL.with(|m| m.borrow().plan().leave_ms).unwrap_or(now);
     let (mut forecasts, mut other_times) = (Vec::new(), Vec::new());
+    let mut route_winds = Vec::new();
+    let began = ROUTES.with(|r| r.borrow().picked().map(|f| f.spec.start));
     if let (Some(at), Ok(list)) = (start, list_winds()) {
         forecasts = wind_choices(&list, at, leave)
             .iter()
@@ -175,6 +177,13 @@ fn env() -> Env {
             .map(ForecastInfo::from)
             .filter(|f| forecasts.iter().all(|x| x.field_id != f.field_id))
             .collect();
+        if let Some(p) = began {
+            let at = GeoLatLon {
+                lat_deg: p.lat_deg,
+                lon_deg: p.lon_deg,
+            };
+            route_winds = winds_at(&list, at).iter().map(ForecastInfo::from).collect();
+        }
     }
     Env {
         boat_fix,
@@ -182,6 +191,7 @@ fn env() -> Env {
         boats: BOATS.with(|b| b.borrow().clone()),
         forecasts,
         other_times,
+        route_winds,
         gps_old: boat.old,
         limits: Limits::load(&StorageFiles, Some(&settings::get())),
         routes: ROUTES.with(|r| r.borrow().clone()),

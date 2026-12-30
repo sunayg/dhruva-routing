@@ -9,8 +9,23 @@ use crate::routes::{Found, more_times};
 /// The forecast a route used, as it is listed now: its field id starts
 /// again with the app, so it is found by what it is. None: it is gone.
 pub(super) fn its_wind<'a>(f: &Found, env: &'a Env) -> Option<&'a ForecastInfo> {
-    env.all_winds()
-        .find(|w| same_model(f, w) && Some(w.run_time_ms) == f.wind_run_ms)
+    let used = &f.summary.wind;
+    // those over the route's start first
+    let alike = || {
+        env.route_winds
+            .iter()
+            .chain(env.all_winds())
+            .filter(|w| same_model(f, w) && Some(w.run_time_ms) == f.wind_run_ms)
+    };
+    // the very field; else the most like it (another area, another end)
+    alike().find(|w| w.field_id == used.field_id).or_else(|| {
+        alike().min_by_key(|w| {
+            (
+                w.dataset != used.dataset,
+                w.last_valid_ms != used.last_valid_ms,
+            )
+        })
+    })
 }
 
 /// A route's request to run again: with the limits of now and, if it used a

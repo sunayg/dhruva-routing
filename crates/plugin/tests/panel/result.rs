@@ -1019,3 +1019,124 @@ fn two_hand_winds_can_be_told_apart() {
     env.routes.add(b).unwrap();
     assert!(!detail(&page(&env), "routes", "B").contains("kn from"));
 }
+
+/// A route of the plan as Find route asks for it.
+fn found_from(m: &mut Model, env: &Env) -> Found {
+    let spec = specs(&m.act(env, "find", UiAction::Press)).runs.remove(0);
+    Found::of(spec, result_summary(), &env.boats, T0)
+}
+
+/// Five miles north of `here`.
+fn sailed_on() -> Pos {
+    Pos {
+        lat_deg: 50.083,
+        lon_deg: -5.0,
+    }
+}
+
+#[test]
+fn change_gives_back_the_boat_after_sailing_on() {
+    let mut env = ready_env();
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    let route = found_from(&mut m, &env);
+    env.routes.add(route).unwrap();
+    env.boat_fix = Some(sailed_on());
+    let mut m = shown();
+    m.act(&env, "edit", UiAction::Press);
+    assert_eq!(m.plan().from, None, "From the boat, not where it was");
+}
+
+#[test]
+fn change_keeps_a_picked_from_near_the_boat_and_its_name() {
+    let mut env = ready_env();
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    // a mark a cable from the boat
+    let mark = Pos {
+        lat_deg: 50.0015,
+        lon_deg: -5.0,
+    };
+    m.act(&env, "from", place(mark, Some("Fairway")));
+    let route = found_from(&mut m, &env);
+    env.routes.add(route).unwrap();
+    // another plan was made since
+    let mut m = Model::new();
+    m.act(&env, "from", named(49.0, -3.0, Some("Elsewhere")));
+    m.finish(true, &[], false);
+    m.act(&env, "edit", UiAction::Press);
+    assert_eq!(m.plan().from, Some(mark));
+    assert_eq!(m.plan().from_name.as_deref(), Some("Fairway"));
+}
+
+/// The boat is outside the forecast's area: only the route's start has it.
+fn env_away() -> Env {
+    let mut env = env_one(|_| {});
+    env.route_winds = std::mem::take(&mut env.forecasts);
+    env.boat_fix = Some(Pos {
+        lat_deg: 40.0,
+        lon_deg: -30.0,
+    });
+    env
+}
+
+#[test]
+fn change_finds_the_wind_where_the_route_starts() {
+    let env = env_away();
+    let mut m = shown();
+    m.act(&env, "edit", UiAction::Press);
+    assert_eq!(m.plan().wind, WindPick::Field("w1".into()));
+}
+
+#[test]
+fn compare_finds_the_wind_where_the_route_starts() {
+    let env = env_away();
+    let mut m = compare_page(&env);
+    assert!(!has(&m.tree(&env), "gone"));
+    let runs = specs(&m.act(&env, "findmore", UiAction::Press)).runs;
+    assert_eq!(runs[0].wind, WindSpec::Field("w1".into()));
+}
+
+#[test]
+fn the_routes_own_field_is_used_among_alike_forecasts() {
+    // another area of the same model and run is listed first
+    let mut env = env_one(|_| {});
+    env.forecasts = vec![forecast("other"), forecast("w1")];
+    let mut m = shown();
+    m.act(&env, "edit", UiAction::Press);
+    assert_eq!(m.plan().wind, WindPick::Field("w1".into()));
+    let mut m = compare_page(&env);
+    let runs = specs(&m.act(&env, "findmore", UiAction::Press)).runs;
+    assert_eq!(runs[0].wind, WindSpec::Field("w1".into()));
+}
+
+#[test]
+fn with_new_ids_the_forecast_that_ends_as_the_used_one_is_taken() {
+    // the ids started again, and "w1" now names another model
+    let mut env = env_one(|_| {});
+    let mut short = forecast("a");
+    short.last_valid_ms -= 10 * H;
+    env.forecasts = vec![short, forecast("b"), icon("w1")];
+    let mut m = shown();
+    m.act(&env, "edit", UiAction::Press);
+    assert_eq!(m.plan().wind, WindPick::Field("b".into()));
+}
+
+#[test]
+fn a_saved_route_with_newer_wind_still_offers_find_again() {
+    let mut env = env_of(1);
+    env.routes.set_draft('A', "d1".into());
+    env.routes.draft_answered("d1", true);
+    let mut newer = forecast("w2");
+    newer.run_time_ms += 6 * H;
+    env.forecasts = vec![newer];
+    let mut m = shown();
+    let t = m.tree(&env);
+    assert_eq!(status_text(&t, "newer"), "There is a newer wind forecast");
+    assert_eq!(ids(find(&t, "pin").unwrap()), ["again", "save", "edit"]);
+    assert_eq!(button(&t, "save").label, "Saved");
+    assert!(matches!(
+        m.act(&env, "again", UiAction::Press).as_slice(),
+        [Effect::Again(..)]
+    ));
+}

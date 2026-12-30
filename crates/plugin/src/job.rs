@@ -230,6 +230,13 @@ pub struct RunSpec {
     /// It left "Now", so Change offers Now again and not that moment.
     #[serde(default)]
     pub left_now: bool,
+    /// It started at the boat, so Change offers "The boat" again and not
+    /// that position.
+    #[serde(default)]
+    pub from_boat: bool,
+    /// The name of the start, as the person picked it (a mark's name).
+    #[serde(default)]
+    pub from_name: Option<String>,
     pub boat: BoatSpec,
     /// Places to pass through, in order.
     #[serde(default)]

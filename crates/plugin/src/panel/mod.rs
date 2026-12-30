@@ -32,7 +32,7 @@ use crate::limits::Limits;
 use crate::routes::{Found, MAX_ROUTES, Routes};
 use crate::text;
 use dhruva_plugin_sdk::prelude::*;
-use isochrone::geo::{LatLon as GeoLatLon, gc_distance_nm};
+use isochrone::geo::LatLon as GeoLatLon;
 use serde::{Deserialize, Serialize};
 
 const HOUR_MS: i64 = 3_600_000;
@@ -61,6 +61,9 @@ pub struct Env {
     pub forecasts: Vec<ForecastInfo>,
     /// Those that cover the start, but not the leaving time.
     pub other_times: Vec<ForecastInfo>,
+    /// Those that cover where the routes found start, whenever they are
+    /// for: the boat or the plan's From may be elsewhere by now.
+    pub route_winds: Vec<ForecastInfo>,
     /// A fix came, but it is too old to be the boat's position.
     pub gps_old: bool,
     pub limits: Limits,
@@ -79,6 +82,7 @@ impl Env {
             boats: Boats::default(),
             forecasts: Vec::new(),
             other_times: Vec::new(),
+            route_winds: Vec::new(),
             gps_old: false,
             limits: Limits::default(),
             routes: Routes::default(),
@@ -364,6 +368,8 @@ fn spec_of(plan: &Plan, env: &Env) -> Option<RunSpec> {
         end: plan.to?,
         departure_ms: plan.leave_ms.unwrap_or(env.now_ms),
         left_now: plan.leave_ms.is_none(),
+        from_boat: plan.from.is_none(),
+        from_name: plan.from.and(plan.from_name.clone()),
         boat: env.boats.chosen().unwrap_or(BoatSpec::Motor {
             cruise_kn: MOTOR_KN,
         }),
@@ -454,8 +460,6 @@ pub fn request_compute(plan: &Plan, env: &Env) -> ComputeRequest {
 
 /// The leaving times apart offered when comparing, hours.
 const GAPS_H: [u32; 5] = [1, 3, 6, 12, 24];
-/// Starts this close to the boat are the boat's.
-const AT_BOAT_NM: f64 = 0.5;
 
 /// An arrival as it is shown: the next 5 minutes, never earlier.
 pub fn round_5_min(ms: i64) -> i64 {
@@ -760,7 +764,7 @@ impl Model {
     /// may be empty (Compare): then it is filled from the run.
     pub fn plan_to_keep(&mut self, env: &Env, run: &RunSpec) -> SavedPlan {
         if self.plan.to.is_none() {
-            self.restore(run, env);
+            self.restore(run);
         }
         let wind = match &self.plan.wind {
             WindPick::Field(id) => env.all_winds().find(|f| &f.field_id == id),
@@ -985,7 +989,7 @@ impl Model {
         let Some(f) = env.routes.all().iter().find(|f| f.letter == letter) else {
             return Vec::new();
         };
-        self.restore(&f.spec, env);
+        self.restore(&f.spec);
         self.plan.leave_ms = (!f.spec.left_now).then_some(f.spec.departure_ms);
         self.plan.wind = match f.spec.wind {
             WindSpec::Best => WindPick::Auto,
@@ -999,15 +1003,15 @@ impl Model {
         vec![Effect::ChooseBoat(f.spec.boat.clone())]
     }
 
-    fn restore(&mut self, spec: &RunSpec, env: &Env) {
-        let at_boat = env
-            .boat_fix
-            .is_some_and(|b| gc_distance_nm(geo(b), geo(spec.start)) <= AT_BOAT_NM);
-        let from = (!at_boat).then_some(spec.start);
-        // a route keeps no name for its start
-        if self.plan.from != from {
-            self.plan.from_name = None;
-        }
+    fn restore(&mut self, spec: &RunSpec) {
+        let from = (!spec.from_boat).then_some(spec.start);
+        // an old route keeps no name: the plan's stays with the same place
+        let kept = self
+            .plan
+            .from_name
+            .take()
+            .filter(|_| self.plan.from == from);
+        self.plan.from_name = spec.from_name.clone().or(kept);
         self.plan.from = from;
         self.plan.to = Some(spec.end);
         self.plan.to_name = spec.end_name.clone();

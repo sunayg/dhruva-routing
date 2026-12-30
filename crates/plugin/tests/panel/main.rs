@@ -121,6 +121,7 @@ fn env_with(b: Boats, fc: Vec<ForecastInfo>, fix: Option<Pos>) -> Env {
         boats: b,
         forecasts: fc,
         other_times: Vec::new(),
+        route_winds: Vec::new(),
         gps_old: false,
         limits: Default::default(),
         routes: Routes::default(),

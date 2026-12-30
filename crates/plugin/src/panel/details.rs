@@ -301,7 +301,12 @@ impl Model {
         let normal = |id, label| btn(id, label, ButtonStyle::Normal);
         let main = |id, label| btn(id, label, ButtonStyle::Primary);
         let buttons = if let Some(sent) = sent(f) {
-            vec![sent, normal("edit", text::CHANGE)]
+            let mut b = vec![sent, normal("edit", text::CHANGE)];
+            // saved is done with; the newer wind is still worth a look
+            if newer && f.saved {
+                b.insert(0, main("again", text::FIND_AGAIN));
+            }
+            b
         } else if newer {
             vec![main("again", text::FIND_AGAIN), quiet("save", text::SAVE)]
         } else if short.is_some() {
