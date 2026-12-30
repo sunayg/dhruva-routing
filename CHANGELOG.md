@@ -17,5 +17,7 @@
   take minutes.
 - The result is a draft route for you to approve.
 - Works offline.
+- Long passages no longer fail with "Charts unchecked: busy": the charts'
+  safety mask is asked in small blocks.
 - Shows the search on the chart while a route is found.
 - Signed packages, attached to each release.

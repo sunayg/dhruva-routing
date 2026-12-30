@@ -13,7 +13,7 @@ use isochrone::hazards::{
 use routing_plugin::chart::{ChartCalls, ChartHazards, Policy};
 use routing_plugin::job::JobIo;
 use std::cell::{Cell as StdCell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 fn ll(lat: f64, lon: f64) -> LatLon {
     LatLon {
@@ -132,8 +132,10 @@ impl ChartCalls for FakeCalls {
 struct FakeIo {
     said: RefCell<Vec<String>>,
     slept_ms: StdCell<u64>,
+    /// Time the chart calls took.
+    called_ms: StdCell<u64>,
     sleeps: RefCell<Vec<u64>>,
-    /// The clock (ms slept) at each progress line.
+    /// The clock (ms slept and called) at each progress line.
     stamps: RefCell<Vec<u64>>,
     /// Cancel once this many ms have been slept.
     cancel_after_ms: StdCell<Option<u64>>,
@@ -144,10 +146,17 @@ impl FakeIo {
         FakeIo {
             said: RefCell::new(Vec::new()),
             slept_ms: StdCell::new(0),
+            called_ms: StdCell::new(0),
             sleeps: RefCell::new(Vec::new()),
             stamps: RefCell::new(Vec::new()),
             cancel_after_ms: StdCell::new(None),
         }
+    }
+    fn now_ms(&self) -> u64 {
+        self.slept_ms.get() + self.called_ms.get()
+    }
+    fn take_ms(&self, ms: u64) {
+        self.called_ms.set(self.called_ms.get() + ms);
     }
 }
 
@@ -158,11 +167,11 @@ impl JobIo for FakeIo {
             .is_some_and(|ms| self.slept_ms.get() >= ms)
     }
     fn report(&self, _fraction: Option<f32>, text: &str) {
-        self.stamps.borrow_mut().push(self.slept_ms.get());
+        self.stamps.borrow_mut().push(self.now_ms());
         self.said.borrow_mut().push(text.to_string());
     }
     fn elapsed_s(&self) -> f64 {
-        self.slept_ms.get() as f64 / 1000.0
+        self.now_ms() as f64 / 1000.0
     }
     fn sleep_ms(&self, ms: u64) {
         self.slept_ms.set(self.slept_ms.get() + ms);
@@ -176,6 +185,7 @@ fn policy() -> Policy {
         max_backoff_ms: 800,
         give_up_after_ms: 5_000,
         min_batch: 100,
+        mask_budget_ms: 60_000,
     }
 }
 
@@ -418,6 +428,7 @@ fn request(south: f64, west: f64, north: f64, east: f64, cell: f64) -> MaskReque
         east_deg: east,
         cell_deg: cell,
         options: OPTS,
+        passage: (ll(south, west), ll(north, east)),
     }
 }
 
@@ -497,15 +508,17 @@ fn the_engine_mask_hangs_from_the_north_edge_not_the_asked_south() {
         .mask(&request(50.2, -5.0, 51.0, -4.0, 0.5))
         .expect("a mask");
     assert!((m.south_deg() - 50.0).abs() < 1e-12, "{}", m.south_deg());
-    assert_eq!(m.get(0, 0), Some(Cell::Open));
+    assert_eq!(m.get(0, 1), Some(Cell::Open));
+    // the row past the asked south is never taken from an answer
+    assert_eq!(m.get(0, 0), Some(Cell::Check));
 }
 
 #[test]
 fn a_mask_across_180_is_asked_as_a_wrapping_area() {
     let calls = FakeCalls::new();
     *calls.grid.borrow_mut() = Some(Ok(grid(
-        area(10.0, 179.0, 11.0, -179.0),
-        1.0,
+        area(10.0, 179.5, 10.5, -179.5),
+        0.5,
         2,
         1,
         vec![0b00_00_10_10],
@@ -513,11 +526,11 @@ fn a_mask_across_180_is_asked_as_a_wrapping_area() {
     let io = FakeIo::new();
     let h = open(&calls, &io);
     let m = h
-        .mask(&request(10.0, 179.0, 11.0, 181.0, 1.0))
+        .mask(&request(10.0, 179.5, 10.5, 180.5, 0.5))
         .expect("a mask");
     let a = calls.asked_area.borrow().unwrap();
-    assert_eq!((a.west_deg, a.east_deg), (179.0, -179.0));
-    assert_eq!(m.west_deg(), 179.0, "the engine keeps its own longitudes");
+    assert_eq!((a.west_deg, a.east_deg), (179.5, -179.5));
+    assert_eq!(m.west_deg(), 179.5, "the engine keeps its own longitudes");
     assert_eq!(m.get(1, 0), Some(Cell::Open));
 }
 
@@ -525,17 +538,17 @@ fn a_mask_across_180_is_asked_as_a_wrapping_area() {
 fn a_mask_west_of_minus_180_is_shifted_into_range_for_the_service() {
     let calls = FakeCalls::new();
     *calls.grid.borrow_mut() = Some(Ok(grid(
-        area(10.0, 179.0, 11.0, -179.0),
-        1.0,
+        area(10.0, 179.5, 10.5, -179.5),
+        0.5,
         2,
         1,
         vec![0b10_10],
     )));
     let io = FakeIo::new();
     let h = open(&calls, &io);
-    assert!(h.mask(&request(10.0, -181.0, 11.0, -179.0, 1.0)).is_some());
+    assert!(h.mask(&request(10.0, -180.5, 10.5, -179.5, 0.5)).is_some());
     let a = calls.asked_area.borrow().unwrap();
-    assert_eq!((a.west_deg, a.east_deg), (179.0, -179.0));
+    assert_eq!((a.west_deg, a.east_deg), (179.5, -179.5));
 }
 
 #[test]
@@ -785,6 +798,7 @@ fn while_busy_no_two_progress_lines_are_more_than_a_second_apart() {
         max_backoff_ms: 2_000,
         give_up_after_ms: 20_000,
         min_batch: 100,
+        mask_budget_ms: 60_000,
     };
     let h = ChartHazards::open(&calls, &io, p).expect("opens");
     h.check_segments(&segs(500), &OPTS);
@@ -862,4 +876,556 @@ fn legs_flagged_base_map_only_are_remembered_by_their_end_points() {
     // a route over the other legs only
     assert!(!h.base_map_only_on(&pt(legs[0])));
     assert!(!h.base_map_only_on(&pt(legs[2])));
+}
+
+// ------------------------------------------------- the mask in blocks (#310)
+
+/// The service's grid for an area, by its own rules: plain `ceil` counts, a
+/// cell that sticks out of the box is `check` (0), and every other cell is
+/// what `value` says for its middle (longitude in -180…180).
+fn host_grid(
+    a: wit::MaskArea,
+    cell: f64,
+    value: &mut dyn FnMut(f64, f64) -> Result<u8, HostError>,
+) -> Result<wit::SafetyGrid, HostError> {
+    let ok = a.south_deg < a.north_deg
+        && a.south_deg >= -90.0
+        && a.north_deg <= 90.0
+        && a.west_deg.abs() <= 180.0
+        && a.east_deg.abs() <= 180.0
+        && a.west_deg != a.east_deg;
+    if !ok {
+        return Err(HostError::InvalidInput(format!("bad area {a:?}")));
+    }
+    let east_u = if a.west_deg < a.east_deg {
+        a.east_deg
+    } else {
+        a.east_deg + 360.0
+    };
+    let columns = ((east_u - a.west_deg) / cell).ceil() as u32;
+    let rows = ((a.north_deg - a.south_deg) / cell).ceil() as u32;
+    let mut cells = vec![0u8; (u64::from(columns) * u64::from(rows)).div_ceil(4) as usize];
+    for r in 0..rows {
+        for c in 0..columns {
+            let north = a.north_deg - f64::from(r) * cell;
+            let south = north - cell;
+            let west = a.west_deg + f64::from(c) * cell;
+            let east = west + cell;
+            if south < a.south_deg - 1e-12 || east > east_u + 1e-12 {
+                continue;
+            }
+            let lon = ((west + east) / 2.0 + 180.0).rem_euclid(360.0) - 180.0;
+            let v = value((south + north) / 2.0, lon)?;
+            let i = (u64::from(r) * u64::from(columns) + u64::from(c)) as usize;
+            cells[i / 4] |= v << ((i % 4) * 2);
+        }
+    }
+    Ok(grid(a, cell, columns, rows, cells))
+}
+
+const OPEN: u8 = 2;
+
+/// What the fake does with a mask call.
+type MaskReply = Result<wit::SafetyGrid, HostError>;
+
+/// A service whose mask calls are answered by `reply(call number, area,
+/// cell)`; every area asked is kept.
+struct Masks<F: Fn(usize, wit::MaskArea, f64) -> MaskReply> {
+    reply: F,
+    asked: RefCell<Vec<wit::MaskArea>>,
+    segment_calls: StdCell<usize>,
+    segments_busy: bool,
+}
+
+fn masks<F: Fn(usize, wit::MaskArea, f64) -> MaskReply>(reply: F) -> Masks<F> {
+    Masks {
+        reply,
+        asked: RefCell::new(Vec::new()),
+        segment_calls: StdCell::new(0),
+        segments_busy: false,
+    }
+}
+
+impl<F: Fn(usize, wit::MaskArea, f64) -> MaskReply> ChartCalls for Masks<F> {
+    fn check_segments(
+        &self,
+        s: &[wit::Segment],
+        _o: &wit::CheckOptions,
+    ) -> Result<Vec<wit::SegmentResult>, HostError> {
+        self.segment_calls.set(self.segment_calls.get() + 1);
+        if self.segments_busy {
+            return Err(HostError::Busy);
+        }
+        Ok(s.iter().map(|_| result(wit::SegmentClass::Clear)).collect())
+    }
+    fn safety_mask(&self, a: wit::MaskArea, cell: f64, _o: &wit::CheckOptions) -> MaskReply {
+        let n = self.asked.borrow().len();
+        self.asked.borrow_mut().push(a);
+        (self.reply)(n, a, cell)
+    }
+    fn safety_depth_m(&self) -> Result<f64, HostError> {
+        Ok(3.0)
+    }
+}
+
+fn all_open(a: wit::MaskArea, cell: f64) -> MaskReply {
+    host_grid(a, cell, &mut |_, _| Ok(OPEN))
+}
+
+/// Cells of the engine's mask that are `want`.
+fn count(m: &isochrone::mask::Mask, want: Cell) -> u64 {
+    let mut n = 0;
+    for r in 0..m.rows() {
+        for c in 0..m.columns() {
+            n += u64::from(m.get(c, r) == Some(want));
+        }
+    }
+    n
+}
+
+/// The request for a passage, with the margins `mask_request` in run.rs
+/// gives it.
+fn passage_request(from: LatLon, to: LatLon, cell: f64) -> MaskRequest {
+    let (lat0, lat1) = (from.lat_deg.min(to.lat_deg), from.lat_deg.max(to.lat_deg));
+    let (lon0, lon1) = (from.lon_deg.min(to.lon_deg), from.lon_deg.max(to.lon_deg));
+    let mid_cos = ((lat0 + lat1) / 2.0).to_radians().cos();
+    let margin = (lat1 - lat0).max((lon1 - lon0) * mid_cos).max(0.5);
+    let (south, west) = (lat0 - margin, lon0 - margin / mid_cos);
+    let cols = ((lon1 + margin / mid_cos - west) / cell).ceil();
+    let rows = ((lat1 + margin - south) / cell).ceil();
+    MaskRequest {
+        passage: (from, to),
+        ..request(
+            south,
+            west,
+            south + (rows - 0.25) * cell,
+            west + (cols - 0.25) * cell,
+            cell,
+        )
+    }
+}
+
+fn mumbai() -> MaskRequest {
+    passage_request(ll(18.9075, 72.8488), ll(16.568, 73.32), 0.05)
+}
+
+/// Tiles by `(x, y)` with the last use of each; the oldest goes first.
+#[derive(Default)]
+struct Lru {
+    tick: u64,
+    held: HashMap<(i64, i64), u64>,
+    by_use: BTreeMap<u64, (i64, i64)>,
+}
+
+impl Lru {
+    /// True if the tile is held (and now the newest).
+    fn get(&mut self, key: (i64, i64)) -> bool {
+        let Some(old) = self.held.get(&key).copied() else {
+            return false;
+        };
+        self.by_use.remove(&old);
+        self.put(key);
+        true
+    }
+    fn put(&mut self, key: (i64, i64)) {
+        self.tick += 1;
+        self.held.insert(key, self.tick);
+        self.by_use.insert(self.tick, key);
+        if self.held.len() > 2_048 {
+            let (_, oldest) = self.by_use.pop_first().unwrap();
+            self.held.remove(&oldest);
+        }
+    }
+}
+
+#[test]
+fn the_mask_of_a_long_passage_is_made_though_no_one_call_could_make_it() {
+    // As measured in #310: 2.5 ms to build a 1/12 degree tile, 8 s a call,
+    // the last 2,048 tiles held.
+    let io = FakeIo::new();
+    let lru = RefCell::new(Lru::default());
+    let calls = masks(|_, a, cell| {
+        let mut us = 0u64;
+        let got = host_grid(a, cell, &mut |lat, lon| {
+            let key = ((lon * 12.0).floor() as i64, (lat * 12.0).floor() as i64);
+            if !lru.borrow_mut().get(key) {
+                if us > 8_000_000 {
+                    return Err(HostError::Busy);
+                }
+                us += 2_500;
+                lru.borrow_mut().put(key);
+            }
+            Ok(OPEN)
+        });
+        io.take_ms(us / 1000);
+        got
+    });
+    let h = ChartHazards::open(&calls, &io, Policy::default()).unwrap();
+    let got = h.mask(&mumbai());
+    assert_eq!(h.failure(), None);
+    let m = got.expect("a mask");
+    // every cell inside the box: all but the last row and column
+    let inside = u64::from(m.columns() - 1) * u64::from(m.rows() - 1);
+    assert_eq!(count(&m, Cell::Open), inside);
+    assert!(io.now_ms() < 30_000, "{} ms", io.now_ms());
+}
+
+/// A fixed pseudo-random run (the same every time).
+struct Rng(u64);
+
+impl Rng {
+    fn unit(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn between(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * self.unit()
+    }
+    fn pick<T: Copy>(&mut self, of: &[T]) -> T {
+        of[(self.unit() * of.len() as f64) as usize % of.len()]
+    }
+}
+
+#[test]
+fn a_mask_from_blocks_is_cell_for_cell_the_mask_of_one_call() {
+    let mut rng = Rng(310);
+    let mut many_blocks = 0;
+    for case in 0..400 {
+        let cell = match case % 3 {
+            0 => rng.pick(&[0.005, 0.01, 0.05, 0.1, 0.25, 0.3]),
+            _ => rng.between(0.005, 0.3),
+        };
+        // up to about three blocks a side
+        let most = (3.0 / cell).min(150.0);
+        let (cols, rows) = (
+            rng.between(1.0, most).floor(),
+            rng.between(1.0, most).floor(),
+        );
+        // the far edges: exact, a quarter cell short, or anywhere
+        let short = |rng: &mut Rng| match (rng.unit() * 3.0) as u32 {
+            0 => 0.0,
+            1 => 0.25,
+            _ => rng.unit(),
+        };
+        let (width, height) = (
+            (cols - short(&mut rng)).max(0.3) * cell,
+            (rows - short(&mut rng)).max(0.3) * cell,
+        );
+        let west = match case % 4 {
+            0 => 180.0 - rng.between(0.0, width.min(170.0)),
+            1 => -180.0 - rng.between(0.0, width.min(170.0)),
+            2 => (rng.between(-179.0, 170.0) / cell).round() * cell,
+            _ => rng.between(-179.0, 170.0),
+        };
+        let south = match case % 5 {
+            0 => 89.9 - height,
+            1 => -89.9,
+            2 => (rng.between(-60.0, 60.0) / cell).round() * cell,
+            _ => rng.between(-60.0, 60.0),
+        };
+        let mut r = request(south, west, south + height, west + width, cell);
+        r.passage = (
+            ll(south + rng.unit() * height, west + rng.unit() * width),
+            ll(south + rng.unit() * height, west + rng.unit() * width),
+        );
+        // a value for each place, on a mesh no cell middle falls between
+        let value = move |lat: f64, lon: f64| -> Result<u8, HostError> {
+            let at = |v: f64| (v / (cell * 0.173_205) + 0.414_213).floor() as i64;
+            let h = (at(lat) as u64)
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .wrapping_add((at((lon + 180.0 + 0.001_234).rem_euclid(360.0)) as u64) << 1)
+                .wrapping_mul(0xD6E8_FEB8_6659_FD93);
+            Ok((h >> 62) as u8)
+        };
+        let io = FakeIo::new();
+        let calls = masks(|_, a, cell| {
+            let mut v = value;
+            host_grid(a, cell, &mut v)
+        });
+        let h = ChartHazards::open(&calls, &io, policy()).unwrap();
+        let got = h.mask(&r);
+        if calls.asked.borrow().len() > 1 {
+            many_blocks += 1;
+        }
+
+        // one call for the whole box, as the service would answer it
+        let norm = |lon: f64| {
+            if lon > 180.0 {
+                lon - 360.0
+            } else if lon < -180.0 {
+                lon + 360.0
+            } else {
+                lon
+            }
+        };
+        let whole = area(r.south_deg, norm(r.west_deg), r.north_deg, norm(r.east_deg));
+        let mut v = value;
+        let one = host_grid(whole, cell, &mut v).expect("a valid area");
+        let east_u = if whole.east_deg > whole.west_deg {
+            whole.east_deg
+        } else {
+            whole.east_deg + 360.0
+        };
+        let snapped = |x: f64| {
+            if (x - x.round()).abs() < 1e-9 {
+                x.round() as u32
+            } else {
+                x.ceil() as u32
+            }
+        };
+        let columns = snapped((east_u - whole.west_deg) / cell);
+        let rows = snapped((r.north_deg - r.south_deg) / cell);
+        let what = format!("case {case}: {r:?}");
+        let Some(m) = got else {
+            // nothing inside the box: nothing to ask
+            assert!(calls.asked.borrow().is_empty(), "{what}");
+            assert!(one.cells.iter().all(|&b| b == 0), "{what}");
+            continue;
+        };
+        assert_eq!((m.columns(), m.rows()), (columns, rows), "{what}");
+        assert_eq!(m.west_deg(), r.west_deg, "{what}");
+        assert_eq!(
+            m.south_deg(),
+            r.north_deg - f64::from(rows) * cell,
+            "{what}"
+        );
+        for row in 0..rows {
+            for col in 0..columns {
+                let i = (row * one.columns + col) as usize;
+                let want = match (one.cells[i / 4] >> ((i % 4) * 2)) & 3 {
+                    0 => Cell::Check,
+                    1 => Cell::Land,
+                    2 => Cell::Open,
+                    _ => Cell::OpenUncharted,
+                };
+                assert_eq!(m.get(col, rows - 1 - row), Some(want), "{what} {col},{row}");
+            }
+        }
+        assert_eq!(h.failure(), None, "{what}");
+    }
+    assert!(many_blocks > 100, "{many_blocks}");
+}
+
+#[test]
+fn when_the_time_is_used_up_the_mask_is_what_was_answered_near_the_passage() {
+    let io = FakeIo::new();
+    // every call takes 7 s: slow, but in time
+    let calls = masks(|_, a, cell| {
+        io.take_ms(7_000);
+        all_open(a, cell)
+    });
+    let h = ChartHazards::open(&calls, &io, Policy::default()).unwrap();
+    let r = mumbai();
+    let m = h.mask(&r).expect("a part of a mask");
+    assert_eq!(h.failure(), None);
+    assert!((60_000..68_000).contains(&io.now_ms()), "{}", io.now_ms());
+    assert_eq!(calls.asked.borrow().len(), 9);
+    let (open_cells, check) = (count(&m, Cell::Open), count(&m, Cell::Check));
+    assert!(open_cells > 0 && check > open_cells, "{open_cells} {check}");
+    assert_eq!(open_cells + check, u64::from(m.columns() * m.rows()));
+    // the blocks answered lie along the passage; the far corners do not
+    for p in [r.passage.0, r.passage.1] {
+        assert!(m.segment_is_open(p, p), "{p:?}");
+    }
+    assert_eq!(m.get(0, 0), Some(Cell::Check));
+    assert_eq!(m.get(m.columns() - 1, m.rows() - 1), Some(Cell::Check));
+    // the row is not left quiet: a line before every call after the first
+    // (the job has just said it then)
+    let stamps = io.stamps.borrow();
+    assert_eq!(stamps.len(), 8, "{stamps:?}");
+    // and the legs are still asked
+    assert_eq!(h.check_segments(&segs(3), &OPTS).len(), 3);
+    assert_eq!(calls.segment_calls.get(), 1);
+}
+
+#[test]
+fn a_service_always_busy_costs_the_mask_its_time_and_fails_at_the_legs() {
+    let io = FakeIo::new();
+    let mut calls = masks(|_, _, _| Err(HostError::Busy));
+    calls.segments_busy = true;
+    let p = Policy {
+        mask_budget_ms: 3_000,
+        ..policy()
+    };
+    let h = ChartHazards::open(&calls, &io, p).unwrap();
+    assert!(h.mask(&mumbai()).is_none());
+    assert_eq!(h.failure(), None);
+    assert_eq!(io.now_ms(), 3_000);
+    let first = calls.asked.borrow()[0];
+    assert!(
+        calls
+            .asked
+            .borrow()
+            .iter()
+            .all(|a| format!("{a:?}") == format!("{first:?}")),
+        "a quick busy does not split"
+    );
+    assert!(h.check_segments(&segs(500), &OPTS).is_empty());
+    assert!(h.failure().unwrap().contains("busy"));
+    assert!(io.now_ms() >= 8_000);
+}
+
+/// Cells of an asked area, by the service's count.
+fn cells_of(a: wit::MaskArea, cell: f64) -> f64 {
+    ((a.east_deg - a.west_deg) / cell).ceil() * ((a.north_deg - a.south_deg) / cell).ceil()
+}
+
+#[test]
+fn a_block_too_slow_for_one_call_is_asked_in_parts() {
+    for why in [HostError::Busy, HostError::TooLarge] {
+        let io = FakeIo::new();
+        let calls = masks(|_, a, cell| {
+            if cells_of(a, cell) > 150.0 {
+                if matches!(why, HostError::Busy) {
+                    io.take_ms(8_000);
+                }
+                return Err(why.clone());
+            }
+            all_open(a, cell)
+        });
+        let p = Policy {
+            mask_budget_ms: 3_600_000,
+            ..policy()
+        };
+        let h = ChartHazards::open(&calls, &io, p).unwrap();
+        let r = request(50.0, -5.0, 51.0, -4.0, 0.05);
+        let m = h.mask(&r).expect("a mask");
+        assert_eq!(count(&m, Cell::Open), 400, "{why:?}");
+        assert_eq!(calls.asked.borrow().len(), 5, "{why:?}: one, then four");
+        // only a busy is paused for
+        assert_eq!(io.slept_ms.get() > 0, matches!(why, HostError::Busy));
+        assert_eq!(h.failure(), None);
+    }
+}
+
+#[test]
+fn a_quick_busy_asks_the_same_block_again() {
+    let io = FakeIo::new();
+    let calls = masks(|n, a, cell| {
+        if n < 2 {
+            io.take_ms(1_900);
+            return Err(HostError::Busy);
+        }
+        all_open(a, cell)
+    });
+    let h = ChartHazards::open(&calls, &io, policy()).unwrap();
+    let m = h.mask(&request(50.0, -5.0, 51.0, -4.0, 0.05)).unwrap();
+    assert_eq!(count(&m, Cell::Open), 400);
+    let asked = calls.asked.borrow();
+    assert_eq!(asked.len(), 3);
+    assert!(
+        asked
+            .iter()
+            .all(|a| format!("{a:?}") == format!("{:?}", asked[0]))
+    );
+    assert_eq!(*io.sleeps.borrow(), [100, 200]);
+}
+
+#[test]
+fn a_call_over_the_rate_limit_asks_the_same_block_again() {
+    let io = FakeIo::new();
+    let calls = masks(|n, a, cell| {
+        if n == 0 {
+            return Err(HostError::RateLimited);
+        }
+        all_open(a, cell)
+    });
+    let h = ChartHazards::open(&calls, &io, policy()).unwrap();
+    assert!(h.mask(&request(50.0, -5.0, 51.0, -4.0, 0.05)).is_some());
+    assert_eq!(calls.asked.borrow().len(), 2);
+}
+
+#[test]
+fn a_single_cell_too_slow_stays_check_and_the_rest_are_filled() {
+    let io = FakeIo::new();
+    let calls = masks(|_, a, cell| {
+        let got = host_grid(a, cell, &mut |lat, lon| {
+            if (lat - 50.525).abs() < 0.01 && (lon + 4.475).abs() < 0.01 {
+                return Err(HostError::Busy);
+            }
+            Ok(OPEN)
+        });
+        if got.is_err() {
+            io.take_ms(8_000);
+        }
+        got
+    });
+    let p = Policy {
+        mask_budget_ms: 3_600_000,
+        ..policy()
+    };
+    let h = ChartHazards::open(&calls, &io, p).unwrap();
+    let m = h.mask(&request(50.0, -5.0, 51.0, -4.0, 0.05)).unwrap();
+    assert_eq!(count(&m, Cell::Open), 399);
+    assert_eq!(count(&m, Cell::Check), 1);
+    assert_eq!(m.cell_at(ll(50.525, -4.475)), Some((10, 10)));
+    assert_eq!(m.get(10, 10), Some(Cell::Check));
+    assert_eq!(h.failure(), None);
+}
+
+#[test]
+fn another_error_part_way_keeps_what_was_answered() {
+    let io = FakeIo::new();
+    let calls = masks(|n, a, cell| {
+        if n == 2 {
+            return Err(HostError::Failed("disk".into()));
+        }
+        all_open(a, cell)
+    });
+    let h = ChartHazards::open(&calls, &io, policy()).unwrap();
+    let m = h.mask(&mumbai()).expect("a part of a mask");
+    assert_eq!(calls.asked.borrow().len(), 3);
+    assert_eq!(count(&m, Cell::Open), 800);
+    assert_eq!(h.failure(), None);
+}
+
+#[test]
+fn one_wrong_block_means_no_mask() {
+    let io = FakeIo::new();
+    let calls = masks(|n, a, cell| {
+        let mut g = all_open(a, cell)?;
+        if n == 2 {
+            g.area.north_deg += 0.05;
+        }
+        Ok(g)
+    });
+    let h = ChartHazards::open(&calls, &io, policy()).unwrap();
+    assert!(h.mask(&mumbai()).is_none());
+    assert_eq!(calls.asked.borrow().len(), 3);
+    assert_eq!(h.failure(), None);
+}
+
+#[test]
+fn a_cancel_part_way_gives_no_mask_and_says_cancelled() {
+    let io = FakeIo::new();
+    let calls = masks(|n, a, cell| {
+        if n == 2 {
+            io.cancel_after_ms.set(Some(0));
+        }
+        all_open(a, cell)
+    });
+    let h = ChartHazards::open(&calls, &io, policy()).unwrap();
+    assert!(h.mask(&mumbai()).is_none());
+    assert!(h.was_cancelled());
+    assert_eq!(calls.asked.borrow().len(), 3);
+    assert_eq!(h.failure(), None);
+}
+
+#[test]
+fn the_same_mask_asked_twice_asks_the_service_once() {
+    let io = FakeIo::new();
+    let calls = masks(|_, a, cell| all_open(a, cell));
+    let h = ChartHazards::open(&calls, &io, policy()).unwrap();
+    let r = mumbai();
+    let first = h.mask(&r).expect("a mask");
+    let asked = calls.asked.borrow().len();
+    assert!(asked > 1);
+    assert_eq!(h.mask(&r), Some(first));
+    assert_eq!(calls.asked.borrow().len(), asked);
+    // another request is asked for
+    assert!(h.mask(&request(50.0, -5.0, 51.0, -4.0, 0.05)).is_some());
+    assert_eq!(calls.asked.borrow().len(), asked + 1);
 }

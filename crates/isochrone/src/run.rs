@@ -627,6 +627,7 @@ fn mask_request(
                 east_deg: west + (cols - 0.25) * cell,
                 cell_deg: cell,
                 options,
+                passage: (s, e),
             });
         }
         cell *= (cells / MAX_MASK_CELLS as f64).sqrt() * 1.01;

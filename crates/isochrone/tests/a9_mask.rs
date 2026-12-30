@@ -259,6 +259,16 @@ mod against_the_fake {
             east_deg: e,
             cell_deg: cell,
             options: OPTS,
+            passage: (
+                isochrone::geo::LatLon {
+                    lat_deg: s,
+                    lon_deg: w,
+                },
+                isochrone::geo::LatLon {
+                    lat_deg: n,
+                    lon_deg: e,
+                },
+            ),
         })
         .expect("mask")
     }
