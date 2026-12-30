@@ -7,8 +7,22 @@ and power boats: an isochrone search ported from OpenCPN's
 chart land and depths, with multi-leg trips, stops and via marks. The result
 is a draft route the user approves.
 
-Design: `docs/superpowers/specs/2026-12-22-routing-plugin-design.md` and
-plan `docs/superpowers/plans/2026-12-23-routing-plugin.md` in dhruva-nav.
+## Using it
+
+1. Tap a place on the chart, then **Route here**.
+2. Pick your boat (a typical one, or your polar file) and **Find route**.
+3. Read when you arrive and whether the way was checked, then **Save as
+   route**. You approve the draft before it becomes a route.
+
+You can leave now or at any day and time, set the wind by hand, and compare
+up to 6 routes of one trip. On the chart the picked route is bold, the others
+thin, each with its letter; legs whose depth could not be checked are dashed.
+A boat moves along the picked route with the time bar, and a chart button
+says when it arrives. Not for primary navigation.
+
+Design, in dhruva-nav under `docs/superpowers/`:
+`specs/2026-12-22-routing-plugin-design.md` (the search) and
+`specs/2026-12-29-simpler-routing-design.md` (the panel and the chart).
 Licence: GPL-3.0-or-later.
 
 - `crates/polar`: polar and boat files, power-boat profiles.

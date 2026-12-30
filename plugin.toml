@@ -5,8 +5,8 @@
 # result) needs no permission.
 id = "org.dhruva.routing"
 name = "Routing"
-version = "0.1.0"
-api = "0.1.0"
+version = "0.2.0"
+api = "0.2.0"
 author = "Dhruva contributors"
 licence = "GPL-3.0-or-later"
 source = "https://github.com/sunayg/dhruva-routing"
@@ -15,7 +15,7 @@ memory_mib = 256
 storage_mib = 64
 
 [permissions]
-fields_read = "Read forecasts from Weather"
+fields_read = "Read wind, current and wave forecasts"
 chart_query = "Check routes against land and depths"
 routes_read = "Take start and end from your marks"
 position = "Start the route at the boat"

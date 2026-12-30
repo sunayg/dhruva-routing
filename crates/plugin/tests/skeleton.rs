@@ -42,7 +42,7 @@ fn manifest_names_the_six_permissions_and_no_network() {
     let m = manifest();
     assert_eq!(m["id"].as_str(), Some("org.dhruva.routing"));
     assert_eq!(m["name"].as_str(), Some("Routing"));
-    assert_eq!(m["api"].as_str(), Some("0.1.0"));
+    assert_eq!(m["api"].as_str(), Some("0.2.0"));
     assert_eq!(m["licence"].as_str(), Some("GPL-3.0-or-later"));
     assert_eq!(m["memory_mib"].as_integer(), Some(256));
     assert_eq!(m["storage_mib"].as_integer(), Some(64));
@@ -71,6 +71,15 @@ fn manifest_names_the_six_permissions_and_no_network() {
 }
 
 #[test]
+fn the_reason_for_reading_fields_says_what_and_not_from_whom() {
+    let why = manifest()["permissions"]["fields_read"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(why, "Read wind, current and wave forecasts");
+}
+
+#[test]
 fn compute_is_the_only_job_and_it_reads_and_computes() {
     let kit = plugin("routing").permissions(ALL).start().unwrap();
     let jobs: Vec<_> = kit
@@ -90,14 +99,14 @@ fn wants_field_events_so_a_result_can_go_stale() {
 }
 
 #[test]
-fn a_minimal_panel_has_a_compute_button() {
+fn a_minimal_panel_has_a_find_route_button() {
     let kit = plugin("routing").permissions(ALL).start().unwrap();
     let panel = kit.panel("routing").expect("the routing panel is set");
     fn has_button(n: &dhruva_plugin_testkit::protocol::UiNode, id: &str) -> bool {
         (n.id == id && matches!(n.kind, UiKind::Button { .. }))
             || n.children.iter().any(|c| has_button(c, id))
     }
-    assert!(has_button(&panel, "compute"), "{panel:?}");
+    assert!(has_button(&panel, "find"), "{panel:?}");
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }
 
@@ -127,29 +136,7 @@ fn the_manifest_texts_the_person_reads_are_short() {
 }
 
 #[test]
-fn the_settings_page_is_offered_with_the_five_settings() {
+fn there_is_no_settings_page() {
     let kit = plugin("routing").start().unwrap();
-    let schema = kit
-        .offers()
-        .settings_schema
-        .clone()
-        .expect("a settings schema");
-    let v: serde_json::Value = serde_json::from_str(&schema).unwrap();
-    let mut names: Vec<_> = v["properties"]
-        .as_object()
-        .expect("properties")
-        .keys()
-        .cloned()
-        .collect();
-    names.sort();
-    assert_eq!(
-        names,
-        [
-            "avoid_unknown",
-            "clearance_nm",
-            "currents",
-            "min_depth_m",
-            "waves"
-        ]
-    );
+    assert!(kit.offers().settings_schema.is_none());
 }

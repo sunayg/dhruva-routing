@@ -104,6 +104,10 @@ fn describe(e: &HostError) -> String {
         HostError::Busy => text::REASON_BUSY.to_string(),
         HostError::Unavailable(t) => text::unavailable(t),
         HostError::Failed(t) => text::failed(t),
+        HostError::Offline => text::REASON_OFFLINE.to_string(),
+        HostError::TimedOut => text::REASON_TIMED_OUT.to_string(),
+        HostError::NoRoom => text::REASON_NO_ROOM.to_string(),
+        HostError::NotFound => text::REASON_NOT_FOUND.to_string(),
     }
 }
 
@@ -222,6 +226,31 @@ impl<'a> ChartHazards<'a> {
             && points
                 .windows(2)
                 .any(|w| set.contains(&leg_key(w[0], w[1])))
+    }
+
+    /// Asks about a finished route's own legs again, so that what is said
+    /// about them does not depend on how much the search asked (the memory
+    /// of the flags is bounded). One answer a leg: its class, and whether
+    /// only the world map is under it. An unanswered question is unknown,
+    /// and is kept as a failure.
+    pub fn look_again(
+        &self,
+        legs: &[Segment],
+        options: &CheckOptions,
+    ) -> Vec<(SegmentClass, bool)> {
+        self.base_map.borrow_mut().clear();
+        self.base_map_full.set(false);
+        let answers = Hazards::check_segments(self, legs, options);
+        if answers.len() != legs.len() {
+            return vec![(SegmentClass::Unknown, true); legs.len()];
+        }
+        legs.iter()
+            .zip(answers)
+            .map(|(l, a)| {
+                let ends = [l.from, l.to].map(|p| (p.lat_deg, p.lon_deg));
+                (a.class, self.base_map_only_on(&ends))
+            })
+            .collect()
     }
 
     fn note_base_map(&self, from: LatLon, to: LatLon) {

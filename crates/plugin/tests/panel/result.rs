@@ -1,0 +1,1245 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The run, the results, the details, comparing and each problem.
+
+use super::*;
+use routing_plugin::job::{BatchSpec, WindSpec};
+use routing_plugin::keep::{load_plan, save_plan};
+use routing_plugin::panel::{Miss, WindPick, round_5_min};
+use routing_plugin::way::Way;
+
+const MIN: i64 = 60_000;
+
+fn found(mut s: Summary, departure_ms: i64, hours: i64) -> Found {
+    let shift = departure_ms - s.departure_ms;
+    for p in &mut s.route {
+        p.time_ms += shift;
+    }
+    for p in &mut s.draft.points {
+        p.time_ms += shift;
+    }
+    s.departure_ms = departure_ms;
+    s.arrival_ms = Some(departure_ms + hours * H);
+    let mut spec: RunSpec = serde_json::from_str(&uniform_w_spec("")).unwrap();
+    spec.departure_ms = departure_ms;
+    spec.wind = WindSpec::Field("w1".into());
+    s.wind = forecast("w1");
+    routing_plugin::limits::Limits::default().apply(&mut spec);
+    Found::of(spec, s, &Boats::default(), T0)
+}
+
+/// `n` routes, leaving 3 h apart, each a little slower.
+fn env_of(n: i64) -> Env {
+    let mut env = ready_env();
+    let s = result_summary();
+    for i in 0..n {
+        env.routes
+            .add(found(s.clone(), T0 + i * 3 * H, 7 + i))
+            .unwrap();
+    }
+    env
+}
+
+/// One route, changed by `f`.
+fn env_one(f: impl FnOnce(&mut Found)) -> Env {
+    let mut env = ready_env();
+    let mut r = found(result_summary(), T0, 7);
+    f(&mut r);
+    env.routes.add(r).unwrap();
+    env
+}
+
+fn shown() -> Model {
+    let mut m = Model::new();
+    m.finish(true, &[], false);
+    m
+}
+
+fn page(env: &Env) -> Node {
+    shown().tree(env)
+}
+
+fn value(n: &Node, id: &str, row: &str) -> Option<Cell> {
+    row_of(n, id, row).value.clone()
+}
+
+/// Every word a page shows, cells of words too.
+fn words_on(n: &Node) -> Vec<String> {
+    let mut out = all_texts(n);
+    fn cells(n: &Node, out: &mut Vec<String>) {
+        if let UiKind::Rows(r) = &n.kind {
+            out.push(r.label.clone());
+            for row in &r.rows {
+                out.push(row.title.clone());
+                for c in row.detail.iter().chain(&row.value) {
+                    if let Cell::Text(t) = c {
+                        out.push(t.clone());
+                    }
+                }
+            }
+        }
+        n.children.iter().for_each(|c| cells(c, out));
+    }
+    cells(n, &mut out);
+    out
+}
+
+fn specs(effects: &[Effect]) -> BatchSpec {
+    match effects {
+        [Effect::Start(b)] => b.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+// -------------------------------------------------------------------- run
+
+#[test]
+fn a_run_says_finding_route_and_how_far_with_the_hosts_cancel() {
+    let mut m = Model::new();
+    let env = ready_env();
+    m.start_run(7);
+    m.run_report(None, "Loading weather…");
+    let t = m.tree(&env);
+    assert_eq!(ids(&t), ["stage", "sub", "progress"]);
+    assert_eq!(all_texts(&t)[0], "Finding route");
+    assert_eq!(all_texts(&t)[1], "Loading weather…");
+    match &find(&t, "progress").unwrap().kind {
+        UiKind::Progress(p) => {
+            assert_eq!(p.job, Some(7), "the host's Cancel is on this");
+            assert_eq!(p.fraction, None);
+        }
+        other => panic!("{other:?}"),
+    }
+    m.run_report(Some(0.5), "38 nm to go · 30 s left");
+    let t = m.tree(&env);
+    assert_eq!(all_texts(&t)[..2], ["Finding route", "50%"]);
+}
+
+#[test]
+fn progress_says_route_2_of_4() {
+    let mut m = Model::new();
+    m.start_run(1);
+    m.run_report(Some(0.3), "Finding route 2 of 4");
+    let t = m.tree(&ready_env());
+    assert_eq!(all_texts(&t)[..2], ["Finding route 2 of 4", "30%"]);
+}
+
+#[test]
+fn a_press_while_running_changes_nothing() {
+    let mut m = Model::new();
+    let env = ready_env();
+    m.start_run(1);
+    assert!(m.act(&env, "find", UiAction::Press).is_empty());
+    assert_eq!(ids(&m.tree(&env)), ["stage", "sub", "progress"]);
+}
+
+// ----------------------------------------------------------------- details
+
+#[test]
+fn one_route_shows_details_two_show_the_list() {
+    let one = page(&env_of(1));
+    assert!(
+        has(&one, "figures") && !has(&one, "routes"),
+        "{:?}",
+        ids(&one)
+    );
+    assert!(!has(&one, "back"), "nothing to go back to");
+    assert_eq!(button(&one, "clear").label, "Clear");
+    let two = page(&env_of(2));
+    assert!(
+        has(&two, "routes") && !has(&two, "figures"),
+        "{:?}",
+        ids(&two)
+    );
+}
+
+#[test]
+fn the_figures_are_arrive_time_and_distance_typed() {
+    let env = env_of(1);
+    let t = page(&env);
+    let f = find(&t, "figures").unwrap();
+    assert!(f.hints.iter().any(|h| h == &("look".into(), "big".into())));
+    let titles: Vec<_> = list(&t, "figures")
+        .rows
+        .iter()
+        .map(|r| r.title.as_str())
+        .collect();
+    assert_eq!(titles, ["Arrive", "Time", "Distance"]);
+    assert!(matches!(value(&t, "figures", "arrive"), Some(Cell::Time(a)) if a == T0 + 7 * H));
+    assert!(matches!(value(&t, "figures", "time"), Some(Cell::Text(t)) if t == "7 h"));
+    assert!(matches!(
+        value(&t, "figures", "distance"),
+        Some(Cell::Number((_, Quantity::DistanceNm)))
+    ));
+}
+
+#[test]
+fn the_check_line_comes_right_after_the_figures() {
+    for (way, start) in [
+        (Way::Clear, "Clear of land and shallow water."),
+        (Way::DepthUnknown { nm: 0.2 }, "Depth not known for 1 nm."),
+        (Way::NotChecked, "Not checked for land or depth."),
+    ] {
+        let env = env_one(|f| f.summary.way = way);
+        let t = page(&env);
+        let at = ids(&t).iter().position(|i| i == "figures").unwrap();
+        assert_eq!(ids(&t)[at + 1], "way");
+        // only a way fully checked is not a warning: quiet small print,
+        // with no sign
+        match &find(&t, "way").unwrap().kind {
+            UiKind::Text(s) if way == Way::Clear => {
+                assert!(s.text.starts_with(start), "{}", s.text);
+                assert_eq!(s.style, TextStyle::Caption);
+            }
+            UiKind::Status(s) if way != Way::Clear => {
+                assert!(s.text.starts_with(start), "{}", s.text);
+                assert!(matches!(s.level, Level::Warning));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_arrival_is_never_rounded_earlier() {
+    assert_eq!(round_5_min(T0), T0);
+    assert_eq!(round_5_min(T0 + 1), T0 + 5 * MIN);
+    assert_eq!(round_5_min(T0 + 5 * MIN - 1), T0 + 5 * MIN);
+    assert_eq!(round_5_min(-1), 0);
+    let at = T0 + 7 * H + 2 * MIN + 1;
+    let env = env_one(|f| f.summary.arrival_ms = Some(at));
+    let t = page(&env);
+    assert!(
+        matches!(value(&t, "figures", "arrive"), Some(Cell::Time(a)) if a == T0 + 7 * H + 5 * MIN)
+    );
+    assert!(matches!(value(&t, "figures", "time"), Some(Cell::Text(t)) if t == "7 h 5 min"));
+}
+
+#[test]
+fn wind_by_hand_no_wind_and_the_dark_are_said() {
+    let env = env_one(|f| {
+        f.spec.wind = WindSpec::Hand {
+            tws_kn: 12.0,
+            from_deg: 225.0,
+        }
+    });
+    let t = page(&env);
+    assert_eq!(status_text(&t, "byhand"), "Uses wind you set by hand");
+    assert_eq!(row_of(&t, "wind", "used").title, "Wind used");
+    let env = env_one(|f| f.summary.wind_looked_at = false);
+    let t = page(&env);
+    assert_eq!(status_text(&t, "nowindused"), "Wind not looked at");
+    assert!(!has(&t, "wind"));
+    let env = env_one(|f| {
+        f.summary.warnings = vec![routing_plugin::job::WarningOut {
+            code: "night-arrival".into(),
+            text: "Arrive End after dark (Wed 23:40 UTC)".into(),
+            leg: None,
+            lat_deg: None,
+            lon_deg: None,
+            time_ms: f.summary.arrival_ms,
+        }]
+    });
+    let t = page(&env);
+    assert_eq!(status_text(&t, "dark"), "Arrives in the dark");
+}
+
+#[test]
+fn a_stop_shows_when_it_is_reached_and_left() {
+    let env = env_one(|f| {
+        let mut p = f.summary.draft.points[0].clone();
+        p.kind = "stop".into();
+        p.name = Some("Cowes".into());
+        p.stay_s = Some(12 * 3600);
+        p.time_ms = T0 + 2 * H + 1;
+        f.summary.draft.points.insert(1, p);
+    });
+    let t = page(&env);
+    let r = row_of(&t, "stopsat", "s0");
+    assert_eq!(r.title, "Cowes");
+    let a = T0 + 2 * H + 5 * MIN;
+    assert_eq!(
+        detail(&t, "stopsat", "s0"),
+        format!("Arrive, <{a}>, leave, <{}>", a + 12 * H)
+    );
+}
+
+#[test]
+fn the_wind_used_is_named_with_its_age_when_found() {
+    let env = env_of(1);
+    let t = page(&env);
+    assert_eq!(detail(&t, "wind", "used"), "3 h old when found");
+    assert!(matches!(value(&t, "wind", "used"), Some(Cell::Text(n)) if n.starts_with("GFS")));
+    let strongest = row_of(&t, "wind", "strongest");
+    assert_eq!(strongest.title, "Strongest wind");
+    assert!(matches!(
+        strongest.value,
+        Some(Cell::Number((_, Quantity::SpeedKn)))
+    ));
+}
+
+#[test]
+fn hour_by_hour_is_typed_and_says_when_depth_is_unknown() {
+    let mut env = env_of(1);
+    let mut s = env.routes.picked().unwrap().summary.clone();
+    for p in &mut s.route {
+        p.depth_unchecked = false;
+    }
+    let end = s.route.len() - 1;
+    s.route[end].depth_unchecked = true;
+    env.routes = Routes::default();
+    env.routes.add(found(s, T0, 7)).unwrap();
+    let t = page(&env);
+    assert!(matches!(&find(&t, "hours").unwrap().kind, UiKind::Section(s) if s == "Hour by hour"));
+    let rows = &list(&t, "hourrows").rows;
+    assert!(!rows.is_empty() && rows.len() <= 24);
+    assert!(rows.iter().all(|r| matches!(r.detail[0], Cell::Time(_))));
+    assert!(matches!(rows[0].level, Level::Info));
+    let last = rows.last().unwrap();
+    assert!(matches!(last.level, Level::Warning));
+    assert!(
+        last.detail
+            .iter()
+            .any(|c| matches!(c, Cell::Text(t) if t == "Depth not known"))
+    );
+}
+
+#[test]
+fn save_proposes_the_picked_route_once() {
+    let mut env = env_of(2);
+    env.routes.pick('B');
+    let mut m = shown();
+    assert_eq!(button(&m.tree(&env), "save").label, "Save B as route");
+    assert_eq!(m.act(&env, "save", UiAction::Press), [Effect::Save('B')]);
+    env.routes.set_draft('B', "d1".into());
+    assert_eq!(button(&m.tree(&env), "save").label, "In drafts");
+    assert!(m.act(&env, "save", UiAction::Press).is_empty(), "once");
+}
+
+#[test]
+fn short_of_the_end_offers_change_first() {
+    let env = env_one(|f| {
+        f.summary.status = "forecast-ended".into();
+        f.summary.arrival_ms = None;
+        f.summary.short_nm = Some(6.6);
+    });
+    let t = page(&env);
+    assert_eq!(row_of(&t, "figures", "arrive").title, "Forecast ends");
+    assert_eq!(status_text(&t, "short"), "Stops 7 nm short of that place");
+    let pin = find(&t, "pin").unwrap();
+    assert_eq!(ids(pin), ["edit", "save"]);
+    assert!(matches!(button(&t, "edit").style, ButtonStyle::Primary));
+    assert_eq!(button(&t, "save").label, "Save this part");
+    let quiet = ("look".to_string(), "quiet".to_string());
+    assert!(find(&t, "save").unwrap().hints.contains(&quiet));
+}
+
+#[test]
+fn newer_wind_offers_find_again() {
+    let mut env = env_of(1);
+    let mut newer = forecast("w2");
+    newer.run_time_ms += 6 * H;
+    env.forecasts = vec![newer];
+    env.now_ms = T0 + H;
+    let mut m = shown();
+    let t = m.tree(&env);
+    assert_eq!(status_text(&t, "newer"), "There is a newer wind forecast");
+    assert_eq!(ids(find(&t, "pin").unwrap()), ["again", "save"]);
+    assert_eq!(button(&t, "again").label, "Find again");
+    assert_eq!(button(&t, "save").label, "Save");
+    match m.act(&env, "again", UiAction::Press).as_slice() {
+        [Effect::Again(b, letters)] => {
+            assert_eq!(letters, &["A"]);
+            assert_eq!(b.runs[0].wind, WindSpec::Field("w2".into()));
+            // the old leaving time went by
+            assert_eq!(b.runs[0].departure_ms, T0 + H);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_kept_route_can_be_changed_after_a_restart() {
+    let mut env = env_of(1);
+    env.boat_fix = None;
+    let mut m = shown();
+    m.act(&env, "edit", UiAction::Press);
+    assert!(m.plan().to.is_some() && m.plan().from.is_some());
+    assert!(has(&m.tree(&env), "find"));
+}
+
+// -------------------------------------------------------------------- list
+
+#[test]
+fn the_lists_cells_are_leave_arrive_time_top_wind() {
+    let env = env_of(2);
+    let t = page(&env);
+    let n = find(&t, "routes").unwrap();
+    for h in [("columns", "3"), ("heads", "Leave|Arrive|Time|Top wind")] {
+        assert!(n.hints.iter().any(|(k, v)| k == h.0 && v == h.1), "{h:?}");
+    }
+    let r = row_of(&t, "routes", "A");
+    assert_eq!(r.title, "A");
+    assert!(matches!(r.detail[0], Cell::Time(t) if t == T0));
+    assert!(matches!(r.detail[1], Cell::Time(t) if t == T0 + 7 * H));
+    assert!(matches!(&r.detail[2], Cell::Text(t) if t == "7 h"));
+    assert!(matches!(
+        r.value,
+        Some(Cell::Number((_, Quantity::SpeedKn)))
+    ));
+    assert!(r.detail.len() <= 6);
+    assert!(detail(&t, "routes", "A").contains("Quickest"));
+    assert_eq!(list(&t, "routes").selected.as_deref(), Some("A"));
+    assert_eq!(button(&t, "save").label, "Save A as route");
+    assert_eq!(button(&t, "details").label, "Details");
+}
+
+#[test]
+fn a_route_that_is_short_has_no_arrival_in_the_list() {
+    let mut env = env_of(1);
+    let mut r = found(result_summary(), T0 + H, 7);
+    r.summary.status = "forecast-ended".into();
+    r.summary.arrival_ms = None;
+    r.summary.short_nm = Some(3.0);
+    env.routes.add(r).unwrap();
+    let t = page(&env);
+    let d = detail(&t, "routes", "B");
+    assert!(d.contains("stops 3 nm short"), "{d}");
+    assert!(matches!(&row_of(&t, "routes", "B").detail[1], Cell::Text(t) if t == "–"));
+}
+
+#[test]
+fn boat_and_wind_are_named_only_where_they_differ() {
+    let env = env_of(2);
+    let t = page(&env);
+    let d = detail(&t, "routes", "A");
+    assert!(!d.contains("GFS") && !d.contains("Motor"), "{d}");
+    let mut env = env_of(1);
+    let mut r = found(result_summary(), T0 + H, 7);
+    r.boat = "Motor boat 6 kn".into();
+    r.wind = "ICON 06Z".into();
+    env.routes.add(r).unwrap();
+    let t = page(&env);
+    let d = detail(&t, "routes", "B");
+    assert!(
+        d.contains("Motor boat 6 kn") && d.contains("Wind ICON 06Z"),
+        "{d}"
+    );
+    assert!(detail(&t, "routes", "A").contains("GFS"));
+}
+
+#[test]
+fn a_row_picks_details_open_and_one_can_be_removed() {
+    let mut env = env_of(3);
+    let mut m = shown();
+    assert_eq!(
+        m.act(&env, "routes", UiAction::PickRow("C".into())),
+        [Effect::Pick('C')]
+    );
+    env.routes.pick('C');
+    m.act(&env, "details", UiAction::Press);
+    let t = m.tree(&env);
+    assert_eq!(button(&t, "back").label, "‹ Route C");
+    assert!(has(&t, "figures"));
+    assert_eq!(button(&t, "removeC").label, "Remove this route");
+    m.act(&env, "back", UiAction::Press);
+    let t = m.tree(&env);
+    assert_eq!(button(&t, "removeC").label, "Remove C");
+    assert_eq!(
+        m.act(&env, "removeC", UiAction::Press),
+        [Effect::Remove('C')]
+    );
+    env.routes.remove('C');
+    assert!(has(&m.tree(&env), "routes"));
+    assert_eq!(button(&m.tree(&env), "clear").label, "Clear all");
+    assert_eq!(m.act(&env, "clear", UiAction::Press), [Effect::Clear]);
+    assert!(has(&m.tree(&env), "find"));
+}
+
+#[test]
+fn every_result_says_not_for_primary_navigation() {
+    for env in [env_of(1), env_of(3)] {
+        let t = page(&env);
+        assert!(
+            words_on(&t)
+                .iter()
+                .any(|w| w.contains("Not for primary navigation")),
+            "{:?}",
+            words_on(&t)
+        );
+    }
+}
+
+#[test]
+fn no_result_page_says_utc() {
+    let mut envs = vec![env_of(1), env_of(3)];
+    envs.push(env_one(|f| {
+        f.summary.warnings = ["night-arrival", "night-departure", "legs-past-forecast"]
+            .iter()
+            .map(|c| routing_plugin::job::WarningOut {
+                code: c.to_string(),
+                text: "at Wed 23:40 UTC".into(),
+                leg: None,
+                lat_deg: None,
+                lon_deg: None,
+                time_ms: Some(T0 + 7 * H),
+            })
+            .collect()
+    }));
+    for env in envs {
+        let mut m = shown();
+        let mut pages = vec![m.tree(&env)];
+        m.act(&env, "compare", UiAction::Press);
+        m.act(&env, "more", UiAction::PickRow("compare".into()));
+        pages.push(m.tree(&env));
+        for t in pages {
+            for w in words_on(&t) {
+                assert!(!w.contains("UTC"), "{w}");
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------- compare
+
+#[test]
+fn comparing_offers_times_apart_and_finds_them() {
+    let mut env = env_of(1);
+    env.forecasts.push({
+        let mut f = forecast("i1");
+        f.dataset = "icon".into();
+        f.model = "ICON".into();
+        f
+    });
+    let mut m = shown();
+    m.act(&env, "more", UiAction::PickRow("compare".into()));
+    let t = m.tree(&env);
+    let every = find(&t, "every").unwrap();
+    assert!(
+        every
+            .hints
+            .iter()
+            .any(|h| h == &("look".into(), "chips".into()))
+    );
+    match &every.kind {
+        UiKind::Choice(c) => {
+            assert_eq!(c.options, ["1 h apart", "3 h", "6 h", "12 h", "1 day"]);
+            assert_eq!(c.selected, 1);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(list(&t, "times").rows.len(), 4);
+    assert_eq!(button(&t, "findmore").label, "Find 4 more");
+    m.act(&env, "every", UiAction::SetChoice(3));
+    let b = specs(&m.act(&env, "findmore", UiAction::Press));
+    let at: Vec<i64> = b.runs.iter().map(|r| r.departure_ms - T0).collect();
+    assert_eq!(at, [12 * H, 24 * H, 36 * H], "not past the end of the wind");
+    let row = &list(&t, "other").rows[0];
+    assert!(
+        row.title.starts_with("Same trip with ICON"),
+        "{}",
+        row.title
+    );
+    let b = specs(&m.act(&env, "other", UiAction::PickRow("other".into())));
+    assert_eq!(b.runs[0].wind, WindSpec::Field("i1".into()));
+    assert_eq!(b.runs[0].departure_ms, T0);
+}
+
+#[test]
+fn comparing_with_no_room_is_off() {
+    let env = env_of(6);
+    let mut m = shown();
+    m.act(&env, "compare", UiAction::Press);
+    let t = m.tree(&env);
+    assert_eq!(
+        off_of(&t, "findmore").as_deref(),
+        Some("6 routes is the most. Remove one first")
+    );
+    assert!(m.act(&env, "findmore", UiAction::Press).is_empty());
+}
+
+// ---------------------------------------------------------------- problems
+
+fn miss(status: &str, message: &str) -> Miss {
+    Miss {
+        status: status.into(),
+        message: message.into(),
+    }
+}
+
+#[test]
+fn no_way_offers_place_and_limits() {
+    let mut env = ready_env();
+    env.limits.off_land_nm = 0.3;
+    let mut m = Model::new();
+    m.act(&env, "to", named(49.9, -3.4, Some("Roscoff")));
+    m.finish(false, &[miss("blocked", "No way through")], false);
+    let t = m.tree(&env);
+    assert_eq!(
+        status_text(&t, "problem"),
+        "No way found to Roscoff. The routes tried came closer than 0.3 nm to land, or into shallow water."
+    );
+    match &find(&t, "to").unwrap().kind {
+        UiKind::Position(p) => assert_eq!(p.label, "Pick another place"),
+        other => panic!("{other:?}"),
+    }
+    m.act(&env, "limits", UiAction::Press);
+    assert!(has(&m.tree(&env), "off"), "the limits page");
+    m.finish(false, &[miss("blocked", "No way through")], false);
+    m.act(&env, "to", place(there(), None));
+    assert!(has(&m.tree(&env), "find"), "back to the plan");
+}
+
+#[test]
+fn some_not_found_is_said_over_the_routes() {
+    let env = env_of(2);
+    let mut m = Model::new();
+    m.finish(true, &[miss("blocked", "No way through")], false);
+    let t = m.tree(&env);
+    assert!(has(&t, "routes"));
+    assert_eq!(status_text(&t, "note"), "1 not found: no way through");
+}
+
+#[test]
+fn a_tap_on_a_line_of_the_chart_picks_its_row() {
+    let t = page(&env_of(2));
+    let hints = &find(&t, "routes").unwrap().hints;
+    assert!(
+        hints.iter().any(|(k, v)| k == "chart" && v == "route"),
+        "{hints:?}"
+    );
+}
+
+#[test]
+fn cancel_keeps_the_finished_ones() {
+    let env = env_of(2);
+    let mut m = Model::new();
+    m.start_run(1);
+    m.finish(true, &[], true);
+    assert!(has(&m.tree(&env), "routes"));
+    let mut m = Model::new();
+    m.finish(false, &[], true);
+    let t = m.tree(&ready_env());
+    assert_eq!(status_text(&t, "note"), "Cancelled");
+    assert!(
+        has(&t, "find") && !has(&t, "again"),
+        "the plan: {:?}",
+        ids(&t)
+    );
+}
+
+#[test]
+fn each_problem_is_one_status_and_the_buttons_that_fit() {
+    for (status, message) in [
+        ("route-unsafe", "Land or shallows near 50.12°N 4.30°W"),
+        ("charts-failed", "Charts unchecked: busy for 300 s"),
+        ("too-big", "Too big: larger step or area"),
+        ("before-forecast", "No wind at that time"),
+        ("error", "No wind forecast here"),
+    ] {
+        let mut m = Model::new();
+        m.finish(false, &[miss(status, message)], false);
+        let t = m.tree(&ready_env());
+        assert_eq!(status_text(&t, "problem"), message);
+        assert!(has(&t, "edit") && has(&t, "clear") && !has(&t, "save"));
+    }
+}
+
+#[test]
+fn a_run_cut_short_by_the_background_says_so_over_the_plan_it_left() {
+    let env = ready_env();
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    let plan = m.plan().clone();
+    m.background_stop();
+    let t = m.tree(&env);
+    assert_eq!(status_text(&t, "note"), "Stopped: app in background");
+    assert!(has(&t, "find") && !has(&t, "again"), "{:?}", ids(&t));
+    assert_eq!(m.plan(), &plan);
+}
+
+// ------------------------------------------------------------- review fixes
+
+/// The forecast the routes of `env_of` used, under another id.
+fn same_run_as_kept(id: &str) -> ForecastInfo {
+    forecast(id)
+}
+
+fn icon(id: &str) -> ForecastInfo {
+    let mut f = forecast(id);
+    f.model = "ICON".into();
+    f.dataset = "icon".into();
+    f
+}
+
+fn compare_page(env: &Env) -> Model {
+    let mut m = shown();
+    let id = if env.routes.all().len() == 1 {
+        "more"
+    } else {
+        "compare"
+    };
+    let press = if id == "more" {
+        UiAction::PickRow("compare".into())
+    } else {
+        UiAction::Press
+    };
+    m.act(env, id, press);
+    m
+}
+
+/// A real weather plugin's dataset carries the run's date.
+#[test]
+fn newer_wind_is_told_by_publisher_and_model_not_dataset() {
+    let mut env = env_one(|f| f.summary.wind.dataset = "gfs-2026122900".into());
+    let mut newer = forecast("w2");
+    newer.dataset = "gfs-2026122906".into();
+    newer.run_time_ms += 6 * H;
+    env.forecasts = vec![newer];
+    assert!(has(&page(&env), "newer"));
+    let m = compare_page(&env);
+    assert!(!has(&m.tree(&env), "other"), "not another forecast");
+}
+
+/// The store's ids start again with the app.
+#[test]
+fn comparing_uses_the_id_the_routes_wind_has_now() {
+    let mut env = env_one(|f| f.spec.wind = WindSpec::Field("fld-1".into()));
+    env.forecasts = vec![same_run_as_kept("kept-0"), icon("fld-1")];
+    let mut m = compare_page(&env);
+    let b = specs(&m.act(&env, "findmore", UiAction::Press));
+    assert!(!b.runs.is_empty());
+    for r in &b.runs {
+        assert_eq!(r.wind, WindSpec::Field("kept-0".into()));
+    }
+}
+
+#[test]
+fn a_gone_forecast_is_said_and_no_other_model_is_run() {
+    let mut env = env_one(|f| f.spec.wind = WindSpec::Field("w1".into()));
+    env.forecasts = vec![icon("w1")];
+    let mut m = compare_page(&env);
+    let t = m.tree(&env);
+    assert_eq!(status_text(&t, "gone"), "Forecast gone");
+    assert_eq!(off_of(&t, "findmore").as_deref(), Some("Forecast gone"));
+    assert!(m.act(&env, "findmore", UiAction::Press).is_empty());
+}
+
+#[test]
+fn new_runs_use_the_limits_of_now() {
+    let mut env = env_one(|_| {});
+    env.forecasts.push(icon("i1"));
+    env.limits.min_depth_m = Some(5.0);
+    env.limits.off_land_nm = 1.0;
+    let mut m = compare_page(&env);
+    m.tree(&env);
+    let mut runs = specs(&m.act(&env, "findmore", UiAction::Press)).runs;
+    runs.extend(specs(&m.act(&env, "other", UiAction::PickRow("other".into()))).runs);
+    let mut newer = forecast("w2");
+    newer.run_time_ms += 6 * H;
+    env.forecasts = vec![newer];
+    let mut m = shown();
+    match m.act(&env, "again", UiAction::Press).as_slice() {
+        [Effect::Again(b, _)] => runs.extend(b.runs.clone()),
+        other => panic!("{other:?}"),
+    }
+    for r in runs {
+        assert_eq!(r.min_depth_m, Some(5.0));
+        assert_eq!(r.clearance_m, Some(1852.0));
+    }
+}
+
+#[test]
+fn a_route_with_other_limits_says_so_in_the_list() {
+    let mut env = env_of(2);
+    assert!(!detail(&page(&env), "routes", "A").contains("Other limits"));
+    let mut b = env.routes.all()[1].clone();
+    b.spec.min_depth_m = Some(5.0);
+    env.routes.replace('B', b);
+    let t = page(&env);
+    assert!(detail(&t, "routes", "B").contains("Other limits"));
+    assert!(!detail(&t, "routes", "A").contains("Other limits"));
+}
+
+#[test]
+fn details_of_a_listed_route_say_when_it_leaves() {
+    let env = env_of(2);
+    let mut m = shown();
+    m.act(&env, "details", UiAction::Press);
+    let t = m.tree(&env);
+    let titles: Vec<_> = list(&t, "figures")
+        .rows
+        .iter()
+        .map(|r| r.title.as_str())
+        .collect();
+    assert_eq!(titles, ["Leave", "Arrive", "Time", "Distance"]);
+    assert!(matches!(value(&t, "figures", "leave"), Some(Cell::Time(a)) if a == T0));
+}
+
+#[test]
+fn runs_that_have_become_the_same_are_made_once() {
+    let mut env = env_of(2);
+    env.now_ms = T0 + 10 * H;
+    let mut newer = forecast("w2");
+    newer.run_time_ms += 6 * H;
+    env.forecasts = vec![newer];
+    let mut m = shown();
+    match m.act(&env, "again", UiAction::Press).as_slice() {
+        [Effect::Again(b, letters)] => {
+            assert_eq!(b.runs.len(), 1);
+            assert_eq!(letters, &["AB"]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_new_trip_the_person_was_not_told_of_does_not_start() {
+    let mut env = env_of(3);
+    let mut m = Model::new();
+    let end = env.routes.all()[0].spec.end;
+    m.act(&env, "to", place(end, None));
+    assert!(!has(&m.tree(&env), "newtrip"));
+    // the boat moves before the press
+    env.boat_fix = Some(Pos {
+        lat_deg: 50.0,
+        lon_deg: -4.9,
+    });
+    assert!(m.act(&env, "find", UiAction::Press).is_empty());
+    assert!(has(&m.tree(&env), "newtrip"));
+    specs(&m.act(&env, "find", UiAction::Press));
+}
+
+#[test]
+fn a_blocked_run_not_by_land_or_depth_says_only_no_way() {
+    let env = ready_env();
+    let mut m = Model::new();
+    m.act(&env, "to", named(49.9, -3.4, Some("Roscoff")));
+    m.finish(false, &[miss("no-way", "No way through")], false);
+    let t = m.tree(&env);
+    assert_eq!(status_text(&t, "problem"), "No way through to Roscoff");
+    assert!(has(&t, "to") && has(&t, "limits"));
+}
+
+#[test]
+fn what_the_run_could_not_use_is_said() {
+    let env = env_one(|f| f.summary.notes = vec!["No wave data".into()]);
+    let t = page(&env);
+    let at = ids(&t).iter().position(|i| i == "way").unwrap();
+    assert_eq!(ids(&t)[at + 1], "note0");
+    assert_eq!(status_text(&t, "note0"), "No wave data");
+    // on the details of a listed route too
+    let mut env = env_of(2);
+    let mut a = env.routes.all()[0].clone();
+    a.summary.notes = vec!["No wave data".into()];
+    env.routes.replace('A', a);
+    let mut m = shown();
+    m.act(&env, "details", UiAction::Press);
+    assert_eq!(status_text(&m.tree(&env), "note0"), "No wave data");
+}
+
+#[test]
+fn a_second_tap_on_remove_removes_nothing_more() {
+    let mut env = env_of(3);
+    let mut m = shown();
+    m.act(&env, "details", UiAction::Press);
+    assert_eq!(
+        m.act(&env, "removeA", UiAction::Press),
+        [Effect::Remove('A')]
+    );
+    env.routes.remove('A');
+    assert!(m.act(&env, "removeA", UiAction::Press).is_empty());
+    assert_eq!(env.routes.all().len(), 2);
+}
+
+#[test]
+fn the_plan_of_a_cut_run_comes_back() {
+    let mut env = ready_env();
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    open(&mut m, &env, "wind");
+    m.act(&env, "winds", UiAction::PickRow("field:w1".into()));
+    m.act(&env, "back", UiAction::Press);
+    let spec = specs(&m.act(&env, "find", UiAction::Press)).runs[0].clone();
+    let files = MemFiles::new();
+    save_plan(&files, &m.plan_to_keep(&env, &spec));
+
+    // the app starts again: the same forecast has another id
+    let mut after = Model::new();
+    after.restore_plan(load_plan(&files).unwrap(), &[icon("w1"), forecast("w9")]);
+    assert_eq!(after.plan().to, m.plan().to);
+    assert_eq!(after.plan().wind, WindPick::Field("w9".into()));
+
+    // it is gone: said, never another
+    let mut after = Model::new();
+    after.restore_plan(load_plan(&files).unwrap(), &[icon("w1")]);
+    env.forecasts = vec![icon("w1")];
+    assert_eq!(after.why_off(&env).as_deref(), Some("Forecast gone"));
+}
+
+/// After a restart the plan is empty, and Compare can still start a run.
+#[test]
+fn a_run_from_an_empty_plan_keeps_the_runs_places() {
+    let env = env_of(1);
+    let mut m = shown();
+    let spec = env.routes.all()[0].spec.clone();
+    let files = MemFiles::new();
+    save_plan(&files, &m.plan_to_keep(&env, &spec));
+    let mut after = Model::new();
+    after.restore_plan(load_plan(&files).unwrap(), &[]);
+    assert_eq!(after.plan().to, Some(spec.end));
+}
+
+// ------------------------------------------------------------------ drafts
+
+#[test]
+fn a_dismissed_draft_can_be_saved_again() {
+    let mut env = env_of(1);
+    env.routes.set_draft('A', "d1".into());
+    env.routes.draft_answered("d1", false);
+    let mut m = shown();
+    assert_eq!(button(&m.tree(&env), "save").label, "Save as route");
+    assert_eq!(m.act(&env, "save", UiAction::Press), [Effect::Save('A')]);
+}
+
+#[test]
+fn an_approved_one_says_saved() {
+    for n in [1, 2] {
+        let mut env = env_of(n);
+        env.routes.set_draft('A', "d1".into());
+        env.routes.draft_answered("d1", true);
+        let mut m = shown();
+        let t = m.tree(&env);
+        assert_eq!(button(&t, "save").label, "Saved");
+        assert!(off_of(&t, "save").is_some(), "off");
+        assert!(m.act(&env, "save", UiAction::Press).is_empty());
+    }
+}
+
+// ------------------------------------------------------------------ change
+
+/// The stops of a route, gate and all.
+fn marked_waypoints() -> Vec<routing_plugin::job::WaypointSpec> {
+    serde_json::from_str(
+        r#"[{"kind":"stop","at":{"lat_deg":50.0,"lon_deg":-4.4},"name":"Cowes","stay_h":2.0},
+            {"kind":"between","a":{"lat_deg":50.0,"lon_deg":-4.0},
+             "b":{"lat_deg":49.9,"lon_deg":-4.0},"clearance_nm":0.3,"name":"Nab – Owers"}]"#,
+    )
+    .unwrap()
+}
+
+#[test]
+fn change_takes_the_picked_routes_time_boat_and_wind() {
+    let mut env = env_of(2);
+    env.forecasts.push(icon("i1"));
+    let motor = routing_plugin::job::BoatSpec::Motor { cruise_kn: 6.0 };
+    let mut b = found(result_summary(), T0 + 5 * H, 7);
+    b.spec.boat = motor.clone();
+    b.spec.wind = WindSpec::Field("old-id".into());
+    b.spec.waypoints = marked_waypoints();
+    b.spec.end_name = Some("Roscoff".into());
+    b.summary.wind = icon("old-id");
+    b.wind_run_ms = Some(b.summary.wind.run_time_ms);
+    env.routes.add(b.clone()).unwrap();
+    env.routes.pick('C');
+    // another plan was made since
+    let mut m = Model::new();
+    m.act(&env, "to", named(49.0, -3.0, Some("Elsewhere")));
+    m.finish(true, &[], false);
+    let effects = m.act(&env, "edit", UiAction::Press);
+    assert_eq!(effects, [Effect::ChooseBoat(motor)]);
+    let p = m.plan();
+    assert_eq!(p.leave_ms, Some(T0 + 5 * H));
+    assert_eq!(p.wind, WindPick::Field("i1".into()), "the id it has now");
+    assert_eq!(p.to_name.as_deref(), Some("Roscoff"));
+    assert_eq!(p.rows.len(), 2);
+    // the same places: another way of making the same trip
+    let ComputeRequest::Ready(spec) = request_compute(p, &env) else {
+        panic!("{:?}", m.why_off(&env));
+    };
+    assert_eq!(spec.waypoints, b.spec.waypoints);
+    assert_eq!((spec.start, spec.end), (b.spec.start, b.spec.end));
+}
+
+#[test]
+fn change_keeps_now_wind_by_hand_and_says_a_gone_forecast() {
+    let mut env = env_one(|f| {
+        f.spec.left_now = true;
+        f.spec.wind = WindSpec::Hand {
+            tws_kn: 9.0,
+            from_deg: 90.0,
+        };
+    });
+    env.now_ms = T0 + H;
+    let mut m = shown();
+    m.act(&env, "edit", UiAction::Press);
+    assert_eq!(m.plan().leave_ms, None, "it left Now");
+    assert_eq!(m.plan().wind, WindPick::Hand);
+    assert_eq!((m.plan().hand_kn, m.plan().hand_from_deg), (9.0, 90.0));
+
+    let mut env = env_one(|_| {});
+    env.forecasts = vec![icon("w1")];
+    let mut m = shown();
+    m.act(&env, "edit", UiAction::Press);
+    assert_eq!(m.why_off(&env).as_deref(), Some("Forecast gone"));
+}
+
+#[test]
+fn a_route_that_left_now_is_told_from_one_with_a_picked_time() {
+    let env = ready_env();
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    let runs = specs(&m.act(&env, "find", UiAction::Press)).runs;
+    assert!(runs[0].left_now);
+    open(&mut m, &env, "leave");
+    m.act(&env, "when", UiAction::SetDateTime(T0 + H));
+    m.act(&env, "back", UiAction::Press);
+    let runs = specs(&m.act(&env, "find", UiAction::Press)).runs;
+    assert!(!runs[0].left_now);
+    // compared times are picked times
+    let mut env = env_one(|f| f.spec.left_now = true);
+    env.forecasts.push(icon("i1"));
+    let mut m = compare_page(&env);
+    let runs = specs(&m.act(&env, "findmore", UiAction::Press)).runs;
+    assert!(runs.iter().all(|r| !r.left_now), "{runs:?}");
+}
+
+#[test]
+fn two_hand_winds_can_be_told_apart() {
+    let hand = |f: &mut Found, tws_kn, from_deg| {
+        f.spec.wind = WindSpec::Hand { tws_kn, from_deg };
+        f.wind = "Set by hand".into();
+    };
+    let mut env = env_one(|f| hand(f, 12.0, 225.0));
+    let mut b = found(result_summary(), T0, 7);
+    hand(&mut b, 18.0, 45.0);
+    env.routes.add(b).unwrap();
+    let t = page(&env);
+    let (a, b) = (detail(&t, "routes", "A"), detail(&t, "routes", "B"));
+    assert!(a.contains("Wind 12 kn from 225°"), "{a}");
+    assert!(b.contains("Wind 18 kn from 045°"), "{b}");
+    // the same hand wind tells nothing apart
+    let mut env = env_one(|f| hand(f, 12.0, 225.0));
+    let mut b = found(result_summary(), T0 + H, 7);
+    hand(&mut b, 12.0, 225.0);
+    env.routes.add(b).unwrap();
+    assert!(!detail(&page(&env), "routes", "B").contains("kn from"));
+}
+
+/// A route of the plan as Find route asks for it.
+fn found_from(m: &mut Model, env: &Env) -> Found {
+    let spec = specs(&m.act(env, "find", UiAction::Press)).runs.remove(0);
+    Found::of(spec, result_summary(), &env.boats, T0)
+}
+
+/// Five miles north of `here`.
+fn sailed_on() -> Pos {
+    Pos {
+        lat_deg: 50.083,
+        lon_deg: -5.0,
+    }
+}
+
+#[test]
+fn change_gives_back_the_boat_after_sailing_on() {
+    let mut env = ready_env();
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    let route = found_from(&mut m, &env);
+    env.routes.add(route).unwrap();
+    env.boat_fix = Some(sailed_on());
+    let mut m = shown();
+    m.act(&env, "edit", UiAction::Press);
+    assert_eq!(m.plan().from, None, "From the boat, not where it was");
+}
+
+#[test]
+fn change_keeps_a_picked_from_near_the_boat_and_its_name() {
+    let mut env = ready_env();
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    // a mark a cable from the boat
+    let mark = Pos {
+        lat_deg: 50.0015,
+        lon_deg: -5.0,
+    };
+    m.act(&env, "from", place(mark, Some("Fairway")));
+    let route = found_from(&mut m, &env);
+    env.routes.add(route).unwrap();
+    // another plan was made since
+    let mut m = Model::new();
+    m.act(&env, "from", named(49.0, -3.0, Some("Elsewhere")));
+    m.finish(true, &[], false);
+    m.act(&env, "edit", UiAction::Press);
+    assert_eq!(m.plan().from, Some(mark));
+    assert_eq!(m.plan().from_name.as_deref(), Some("Fairway"));
+}
+
+/// The boat is outside the forecast's area: only the route's start has it.
+fn env_away() -> Env {
+    let mut env = env_one(|_| {});
+    env.route_winds = std::mem::take(&mut env.forecasts);
+    env.boat_fix = Some(Pos {
+        lat_deg: 40.0,
+        lon_deg: -30.0,
+    });
+    env
+}
+
+#[test]
+fn change_finds_the_wind_where_the_route_starts() {
+    let env = env_away();
+    let mut m = shown();
+    m.act(&env, "edit", UiAction::Press);
+    assert_eq!(m.plan().wind, WindPick::Field("w1".into()));
+}
+
+#[test]
+fn compare_finds_the_wind_where_the_route_starts() {
+    let env = env_away();
+    let mut m = compare_page(&env);
+    assert!(!has(&m.tree(&env), "gone"));
+    let runs = specs(&m.act(&env, "findmore", UiAction::Press)).runs;
+    assert_eq!(runs[0].wind, WindSpec::Field("w1".into()));
+}
+
+#[test]
+fn the_routes_own_field_is_used_among_alike_forecasts() {
+    // another area of the same model and run is listed first
+    let mut env = env_one(|_| {});
+    env.forecasts = vec![forecast("other"), forecast("w1")];
+    let mut m = shown();
+    m.act(&env, "edit", UiAction::Press);
+    assert_eq!(m.plan().wind, WindPick::Field("w1".into()));
+    let mut m = compare_page(&env);
+    let runs = specs(&m.act(&env, "findmore", UiAction::Press)).runs;
+    assert_eq!(runs[0].wind, WindSpec::Field("w1".into()));
+}
+
+#[test]
+fn with_new_ids_the_forecast_that_ends_as_the_used_one_is_taken() {
+    // the ids started again, and "w1" now names another model
+    let mut env = env_one(|_| {});
+    let mut short = forecast("a");
+    short.last_valid_ms -= 10 * H;
+    env.forecasts = vec![short, forecast("b"), icon("w1")];
+    let mut m = shown();
+    m.act(&env, "edit", UiAction::Press);
+    assert_eq!(m.plan().wind, WindPick::Field("b".into()));
+}
+
+#[test]
+fn a_saved_route_with_newer_wind_still_offers_find_again() {
+    let mut env = env_of(1);
+    env.routes.set_draft('A', "d1".into());
+    env.routes.draft_answered("d1", true);
+    let mut newer = forecast("w2");
+    newer.run_time_ms += 6 * H;
+    env.forecasts = vec![newer];
+    let mut m = shown();
+    let t = m.tree(&env);
+    assert_eq!(status_text(&t, "newer"), "There is a newer wind forecast");
+    assert_eq!(ids(find(&t, "pin").unwrap()), ["again", "save", "edit"]);
+    assert_eq!(button(&t, "save").label, "Saved");
+    assert!(matches!(
+        m.act(&env, "again", UiAction::Press).as_slice(),
+        [Effect::Again(..)]
+    ));
+}
+
+#[test]
+fn a_bad_end_says_which_and_offers_another_place_for_it() {
+    let env = ready_env();
+    let said = "The boat is closer than 0.1 nm to land, or in shallow water";
+    for (status, button) in [("bad-start", "from"), ("bad-end", "to")] {
+        let mut m = Model::new();
+        m.act(&env, "to", named(49.9, -3.4, Some("Roscoff")));
+        m.finish(false, &[miss(status, said)], false);
+        let t = m.tree(&env);
+        assert_eq!(status_text(&t, "problem"), said);
+        match &find(&t, button).unwrap().kind {
+            UiKind::Position(p) => assert_eq!(p.label, "Pick another place"),
+            other => panic!("{other:?}"),
+        }
+        assert!(has(&t, "limits") && has(&t, "edit"));
+        m.act(&env, button, named(50.1, -4.5, Some("Fowey")));
+        assert!(has(&m.tree(&env), "find"), "back to the plan");
+        let (at, name) = if button == "from" {
+            (m.plan().from, m.plan().from_name.as_deref())
+        } else {
+            (m.plan().to, m.plan().to_name.as_deref())
+        };
+        assert_eq!((at.unwrap().lat_deg, name), (50.1, Some("Fowey")));
+    }
+}
+
+#[test]
+fn a_bad_stop_is_moved_from_the_problem() {
+    let env = ready_env();
+    let mut m = Model::new();
+    m.act(&env, "to", named(49.9, -3.4, None));
+    m.act(&env, "addStop", named(50.0, -4.0, None));
+    m.act(&env, "back", UiAction::Press);
+    m.finish(false, &[miss("bad-stop-0", "Stop 1 is by land")], false);
+    let t = m.tree(&env);
+    assert!(has(&t, "stopAt") && has(&t, "limits"));
+    m.act(&env, "stopAt", named(50.2, -4.1, Some("Fowey")));
+    assert_eq!(m.plan().rows[0].at.lat_deg, 50.2);
+    assert_eq!(m.plan().rows[0].at_name.as_deref(), Some("Fowey"));
+    assert!(has(&m.tree(&env), "find"));
+}
+
+#[test]
+fn a_bad_end_among_found_routes_keeps_its_name() {
+    let mut m = Model::new();
+    let env = env_of(2);
+    m.finish(true, &[miss("bad-end", "Roscoff is by land")], false);
+    assert_eq!(
+        status_text(&m.tree(&env), "note"),
+        "1 not found: Roscoff is by land"
+    );
+}
+
+#[test]
+fn a_part_route_in_the_list_saves_as_quietly_as_on_its_page() {
+    let mut env = env_of(2);
+    let mut a = env.routes.all()[0].clone();
+    a.summary.status = "forecast-ended".into();
+    a.summary.arrival_ms = None;
+    a.summary.short_nm = Some(3.0);
+    env.routes.replace('A', a);
+    env.routes.pick('A');
+    let mut m = shown();
+    let t = m.tree(&env);
+    assert_eq!(button(&t, "save").label, "Save this part");
+    let quiet = ("look".to_string(), "quiet".to_string());
+    assert!(find(&t, "save").unwrap().hints.contains(&quiet));
+    assert_eq!(m.act(&env, "save", UiAction::Press), [Effect::Save('A')]);
+}
+
+#[test]
+fn a_long_forecast_name_is_short_and_its_source_is_still_said() {
+    let source = "DWD ICON 0.25° · DWD, CC BY 4.0 · via example.org";
+    let mut env = env_of(1);
+    let mut w = forecast("w1");
+    w.model = source.into();
+    let mut spec = env.routes.all()[0].spec.clone();
+    spec.wind = WindSpec::Field("w1".into());
+    let mut s = env.routes.all()[0].summary.clone();
+    s.wind = w.clone();
+    let r = Found::of(spec, s, &Boats::default(), T0);
+    assert_eq!(r.wind, "DWD ICON 0.25° 21Z");
+    env.routes = Routes::default();
+    env.routes.add(r).unwrap();
+    env.forecasts = vec![w];
+    let t = page(&env);
+    assert!(
+        words_on(&t).contains(&source.to_string()),
+        "the route's page"
+    );
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    open(&mut m, &env, "wind");
+    let t = m.tree(&env);
+    assert_eq!(list(&t, "winds").rows[0].title, "DWD ICON 0.25° 21Z");
+    assert!(words_on(&t).contains(&source.to_string()), "the wind page");
+}

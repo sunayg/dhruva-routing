@@ -117,7 +117,11 @@ fn seed(kit: &mut Kit, dataset: &str, run_time_ms: i64) -> String {
 }
 
 fn compute(kit: &mut Kit, job: u64, spec: &str) -> Result<Summary, CallError> {
-    kit.job(job, "compute", &[("spec", Value::Text(spec.to_string()))])?;
+    kit.job(
+        job,
+        "compute",
+        &[("spec", Value::Text(format!(r#"{{"runs":[{spec}]}}"#)))],
+    )?;
     Ok(serde_json::from_str(&text(kit.command("test-summary", &[]).unwrap())).unwrap())
 }
 
@@ -189,7 +193,7 @@ fn compute_in_wasm_says_its_stages_in_order() {
     assert_eq!(said[0], "Loading weather…");
     assert_eq!(said[1], "Checking charts…");
     assert!(
-        said[2].ends_with(" nm to go") && said[2].contains(" UTC · "),
+        said[2].ends_with(" nm to go") && !said[2].contains("UTC"),
         "{said:?}"
     );
     // the last line is the one nearest the end
@@ -201,14 +205,10 @@ fn a_new_forecast_run_makes_the_result_stale_and_compute_again_clears_it() {
     let mut r = rig("stale", None);
     let id = seed(&mut r.kit, "gfs-00", RUN_MS);
     assert_eq!(status(&mut r.kit), "none");
-    assert!(has_node(&r.kit, "compute"), "the plan");
+    assert!(has_node(&r.kit, "find"), "the plan");
     compute(&mut r.kit, 1, &uniform_w_spec("")).unwrap();
     assert_eq!(status(&mut r.kit), "fresh");
-    assert!(
-        panel_text(&r.kit).starts_with("Arrive "),
-        "{}",
-        panel_text(&r.kit)
-    );
+    assert!(has_node(&r.kit, "figures"), "{}", panel_text(&r.kit));
 
     // a field it did not read changes nothing
     r.kit.field_replaced("some-other-field").unwrap();
@@ -216,11 +216,6 @@ fn a_new_forecast_run_makes_the_result_stale_and_compute_again_clears_it() {
 
     r.kit.field_replaced(&id).unwrap();
     assert_eq!(status(&mut r.kit), "stale");
-    assert!(
-        panel_text(&r.kit).contains("Forecast updated: compute again"),
-        "{}",
-        panel_text(&r.kit)
-    );
 
     compute(&mut r.kit, 2, &uniform_w_spec("")).unwrap();
     assert_eq!(status(&mut r.kit), "fresh");
@@ -248,7 +243,7 @@ fn the_panel_press_and_events_ask_the_charts_nothing() {
         dir,
     };
     r.kit
-        .ui("routing", "compute", dhruva_plugin_testkit::UiAction::Press)
+        .ui("routing", "find", dhruva_plugin_testkit::UiAction::Press)
         .unwrap();
     r.kit.field_replaced("x").unwrap();
     r.kit.chart_time_now().unwrap();
@@ -278,7 +273,11 @@ fn without_chart_query_the_job_says_so_and_there_is_no_result() {
 fn with_no_forecast_the_job_says_what_is_needed() {
     let mut r = rig("nowind", None);
     let e = compute(&mut r.kit, 1, &uniform_w_spec("")).unwrap_err();
-    assert!(e.to_string().contains("No wind forecast here"), "{e}");
+    assert!(
+        e.to_string()
+            .contains("No wind forecast here: download or open one"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -292,7 +291,7 @@ fn two_forecasts_are_both_offered_and_the_newest_run_wins() {
     assert_eq!(s.wind.dataset, "gfs-06");
     // and the person's own choice wins over the newest
     let older = s.forecasts[1].field_id.clone();
-    let spec = uniform_w_spec(&format!(r#","wind_field":"{older}""#));
+    let spec = uniform_w_spec(&format!(r#","wind":{{"field":"{older}"}}"#));
     let s2 = compute(&mut r.kit, 2, &spec).unwrap();
     assert_eq!(s2.wind.field_id, older);
 }
@@ -339,4 +338,25 @@ fn a_cancelled_run_is_not_a_result_and_leaves_the_state_as_it_was() {
     r.kit.cancel_job(5);
     compute(&mut r.kit, 5, &uniform_w_spec("")).unwrap();
     assert_eq!(status(&mut r.kit), "stale");
+}
+
+#[test]
+fn search_lines_go_when_the_run_ends() {
+    let mut r = rig("lines", None);
+    // an error: there is no wind yet
+    compute(&mut r.kit, 1, &uniform_w_spec("")).unwrap_err();
+    assert!(r.kit.layer("isochrones").is_none());
+    seed(&mut r.kit, "gfs-00", RUN_MS);
+    let s = compute(&mut r.kit, 2, &uniform_w_spec("")).unwrap();
+    assert_eq!(s.status, "reached", "{}", s.message);
+    assert!(
+        r.kit.layer_replacements("isochrones") >= 1,
+        "they were drawn"
+    );
+    assert!(r.kit.layer("isochrones").is_none(), "and are gone");
+    assert!(r.kit.layer("route").is_some(), "the route stays");
+    r.kit.cancel_job(3);
+    let s = compute(&mut r.kit, 3, &uniform_w_spec("")).unwrap();
+    assert_eq!(s.status, "cancelled");
+    assert!(r.kit.layer("isochrones").is_none());
 }

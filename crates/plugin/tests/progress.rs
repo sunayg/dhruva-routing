@@ -8,8 +8,9 @@ use isochrone::geo::LatLon;
 use isochrone::result::{Control, Isochrone, Progress, Ring};
 use routing_plugin::job::JobIo;
 use routing_plugin::progress::{
-    CHECKING_CHARTS, LOADING_WEATHER, Reporter, clock_text, left_text, progress_line, time_left_s,
+    CHECKING_CHARTS, LOADING_WEATHER, Reporter, day_name, left_text, progress_line, time_left_s,
 };
+use routing_plugin::text::SEARCHING_CLOSER;
 use std::cell::{Cell, RefCell};
 use trip::TripControl;
 
@@ -73,30 +74,19 @@ fn step(n: u32, time_ms: i64, nm_to_go: f64) -> Progress {
 const FRI_0000: i64 = 1_798_761_600_000;
 
 #[test]
-fn clock_text_is_weekday_hour_minute_utc() {
-    assert_eq!(clock_text(FRI_0000), "Fri 00:00 UTC");
-    assert_eq!(
-        clock_text(FRI_0000 + 5 * 86_400_000 + 14 * 3_600_000),
-        "Wed 14:00 UTC"
-    );
-    assert_eq!(clock_text(FRI_0000 + 59 * 60_000 + 59_999), "Fri 00:59 UTC");
-    // before 1970 still gives a weekday
-    assert_eq!(clock_text(-86_400_000), "Wed 00:00 UTC");
+fn day_name_is_the_utc_weekday() {
+    assert_eq!(day_name(FRI_0000), "Fri");
+    assert_eq!(day_name(FRI_0000 + 5 * 86_400_000 + 14 * 3_600_000), "Wed");
+    assert_eq!(day_name(-86_400_000), "Wed");
 }
 
 #[test]
-fn progress_line_reads_time_then_nm_to_go() {
+fn progress_line_reads_nm_to_go_and_no_time() {
+    assert_eq!(progress_line(182.4, None), "182 nm to go");
+    assert_eq!(progress_line(7.26, None), "7.3 nm to go");
     assert_eq!(
-        progress_line(FRI_0000, 182.4, None),
-        "Fri 00:00 UTC · 182 nm to go"
-    );
-    assert_eq!(
-        progress_line(FRI_0000, 7.26, None),
-        "Fri 00:00 UTC · 7.3 nm to go"
-    );
-    assert_eq!(
-        progress_line(FRI_0000, 182.4, Some(130.0)),
-        "Fri 00:00 UTC · 182 nm to go · 2 min left"
+        progress_line(182.4, Some(130.0)),
+        "182 nm to go · 2 min left"
     );
 }
 
@@ -143,11 +133,7 @@ fn stage_lines_come_before_the_first_isochrone() {
     r.progress(&step(1, FRI_0000, 95.0));
     assert_eq!(
         io.texts(),
-        [
-            "Loading weather…",
-            "Checking charts…",
-            "Fri 00:00 UTC · 95 nm to go"
-        ]
+        ["Loading weather…", "Checking charts…", "95 nm to go"]
     );
     // a stage line has no fraction; a step has one
     assert_eq!(io.said.borrow()[0].0, None);
@@ -173,7 +159,7 @@ fn past_ten_seconds_the_line_adds_time_left() {
     r.progress(&step(4, FRI_0000 + 4 * 3_600_000, 60.0));
     let t = io.texts();
     assert!(!t[0].contains("left"), "{t:?}");
-    assert_eq!(t[1], "Fri 04:00 UTC · 60 nm to go · 30 s left");
+    assert_eq!(t[1], "60 nm to go · 30 s left");
 }
 
 #[test]
@@ -210,7 +196,7 @@ fn with_via_points_the_fraction_and_distance_run_over_the_whole_trip() {
     r.leg_started(0, 2, FRI_0000);
     r.progress(&step(1, FRI_0000, 30.0));
     // halfway along leg 1: 30 + 40 nm to go of 100
-    assert_eq!(io.texts()[0], "Fri 00:00 UTC · 70 nm to go");
+    assert_eq!(io.texts()[0], "70 nm to go");
     let f1 = io.said.borrow()[0].0.unwrap();
     assert!((f1 - 0.30).abs() < 1e-6, "{f1}");
     r.leg_started(1, 2, FRI_0000 + 3_600_000);
@@ -325,4 +311,77 @@ fn a_front_shown_twice_in_a_step_is_one_front() {
     io.elapsed_s.set(2.0);
     r.isochrone(&front(0));
     assert_eq!(io.layers.borrow()[1].1, 1);
+}
+
+fn front_at(time_ms: i64) -> Isochrone {
+    Isochrone {
+        time_ms,
+        delta_s: 3600.0,
+        rings: vec![Ring {
+            inverted: false,
+            parent: None,
+            points: vec![
+                LatLon {
+                    lat_deg: 50.0,
+                    lon_deg: -5.0,
+                },
+                LatLon {
+                    lat_deg: 50.1,
+                    lon_deg: -5.0,
+                },
+            ],
+            nodes: vec![0, 1],
+        }],
+    }
+}
+
+#[test]
+fn a_leg_run_again_takes_its_first_fronts_off_the_chart() {
+    let h = 3_600_000;
+    let io = FakeIo::new();
+    let mut r = Reporter::with_legs(&io, &[50.0, 50.0]);
+    r.leg_started(0, 2, FRI_0000);
+    r.isochrone(&front_at(FRI_0000));
+    r.leg_started(1, 2, FRI_0000 + h);
+    r.isochrone(&front_at(FRI_0000 + h));
+    r.isochrone(&front_at(FRI_0000 + 2 * h));
+    r.leg_again(1);
+    r.isochrone(&front_at(FRI_0000 + h));
+    io.elapsed_s.set(5.0);
+    r.finish();
+    // one front of the first leg and one of the second
+    assert_eq!(io.layers.borrow().last().unwrap().1, 2);
+}
+
+/// The second run takes minutes: the panel says so, in a line with no
+/// fraction (a line with one shows only as a percentage).
+#[test]
+fn a_leg_run_again_says_it_is_searching_closer_to_land() {
+    let io = FakeIo::new();
+    let mut r = Reporter::with_legs(&io, &[50.0, 50.0]);
+    let p = |step| Progress {
+        step,
+        time_ms: FRI_0000,
+        nm_to_go: 20.0,
+        fraction: 0.6,
+        candidates: 0,
+    };
+    r.leg_started(0, 2, FRI_0000);
+    r.progress(&p(1));
+    r.leg_again(0);
+    r.progress(&p(1));
+    io.elapsed_s.set(1.0);
+    r.progress(&p(2));
+    {
+        let said = io.said.borrow();
+        for line in &said[1..] {
+            assert_eq!(line, &(None, SEARCHING_CLOSER.to_string()));
+        }
+        assert!(said.len() > 1);
+    }
+    // the next leg is an ordinary run again
+    r.leg_started(1, 2, FRI_0000);
+    r.progress(&p(1));
+    let said = io.said.borrow();
+    assert!(said.last().unwrap().0.is_some());
 }

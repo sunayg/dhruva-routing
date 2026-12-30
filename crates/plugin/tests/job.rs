@@ -12,8 +12,8 @@ use isochrone::geo::LatLon;
 use isochrone::hazards::SegmentClass;
 use isochrone::result::Warning;
 use routing_plugin::job::{
-    BUDGET_BYTES, Summary, describe_trip_warning, describe_warning, engine_budget_bytes,
-    longest_passage_ms, run_compute,
+    BUDGET_BYTES, BatchDone, Summary, describe_trip_warning, describe_warning, engine_budget_bytes,
+    longest_passage_ms, read_ahead_ms, run_batch, run_compute,
 };
 use serde_json::json;
 
@@ -50,7 +50,7 @@ fn the_stage_lines_come_first_then_time_and_distance() {
     assert_eq!(t[0], "Loading weather…");
     assert_eq!(t[1], "Checking charts…");
     assert!(
-        t[2].contains(" UTC · ") && t[2].ends_with(" nm to go"),
+        t[2].ends_with(" nm to go") && !t[2].contains("UTC"),
         "{t:?}"
     );
     // the stage lines have no fraction, the steps do
@@ -89,13 +89,56 @@ fn the_run_reports_which_fields_it_read() {
     assert_eq!(d.used, ["w1"]);
 }
 
+#[test]
+fn no_wind_at_all_says_needs_wind_not_land() {
+    let h = FakeHost::uniform_w();
+    let spec = uniform_w_spec(r#","wind":{"hand":{"tws_kn":0.0,"from_deg":225.0}}"#);
+    let s = run(&h, &spec).unwrap();
+    assert_eq!(
+        (s.status.as_str(), s.message.as_str()),
+        ("needs-wind", "Needs wind")
+    );
+}
+
+#[test]
+fn no_wind_with_the_step_that_follows_the_water_says_needs_wind_too() {
+    let h = FakeHost::uniform_w();
+    let spec = uniform_w_spec(r#","wind":{"hand":{"tws_kn":0.0,"from_deg":225.0}}"#)
+        .replace(r#""delta_time_s":3600"#, r#""delta_time_s":null"#);
+    let s = run(&h, &spec).unwrap();
+    assert_eq!(s.status, "needs-wind", "{}", s.message);
+}
+
+#[test]
+fn a_run_shut_in_by_land_says_so() {
+    let mut h = FakeHost::uniform_w();
+    let mut walls = vec![common_cov()];
+    for r in [
+        rect(-5.05, 50.02, -4.95, 50.05),
+        rect(-5.05, 49.95, -4.95, 49.98),
+        rect(-4.98, 49.95, -4.95, 50.05),
+        rect(-5.05, 49.95, -5.02, 50.05),
+    ] {
+        walls.push(
+            json!({"type":"Feature","properties":{"kind":"land","chart":"enc"},
+                          "geometry": r}),
+        );
+    }
+    h.charts = Some(
+        ChartSet::from_geojson(&json!({"type":"FeatureCollection","features":walls}).to_string())
+            .unwrap(),
+    );
+    let s = run(&h, &uniform_w_spec("")).unwrap();
+    assert_eq!(s.status, "blocked", "{}", s.message);
+}
+
 /// The chip of a job that ended shows what `run-job` returned (#216).
 #[test]
 fn the_job_answers_with_one_short_line_for_the_person() {
     let mut s = run(&FakeHost::uniform_w(), &uniform_w_spec("")).unwrap();
     let line = s.answer().unwrap();
     assert!(
-        line.starts_with("Arrive ") && line.ends_with(" UTC"),
+        line.starts_with("Route found, ") && line.ends_with(" nm"),
         "{line}"
     );
     // No route to offer is the reason, in the caution colour (an error).
@@ -123,7 +166,7 @@ fn no_wind_forecast_is_a_plain_sentence_and_no_chart_call_is_made() {
     let mut h = FakeHost::uniform_w();
     h.fields.clear();
     let e = run(&h, &uniform_w_spec("")).unwrap_err();
-    assert_eq!(e, "No wind forecast here");
+    assert_eq!(e, "No wind forecast here: download or open one");
     assert_eq!(h.chart_calls.get(), 0);
 }
 
@@ -406,13 +449,14 @@ fn a_cancel_on_a_later_leg_is_cancelled_with_no_route() {
 fn a_departure_before_the_forecast_says_so_not_every_heading_blocked() {
     let h = FakeHost::uniform_w();
     let first = h.fields[0].meta.valid_times_ms[0];
-    let s = run(&h, &spec_at(first - 5 * 3_600_000, "")).unwrap();
+    // none covers the leaving time: said before anything is run
+    let e = run(&h, &spec_at(first - 5 * 3_600_000, "")).unwrap_err();
+    assert_eq!(e, "No wind at that time");
+    // a forecast the person picked says when it starts
+    let picked = r#","wind":{"field":"w1"}"#;
+    let s = run(&h, &spec_at(first - 5 * 3_600_000, picked)).unwrap();
     assert_eq!(s.status, "before-forecast", "{}", s.message);
-    assert!(
-        s.message.starts_with("Forecast starts ") && s.message.ends_with(" UTC"),
-        "{}",
-        s.message
-    );
+    assert_eq!(s.message, "No wind at that time");
     assert!(!s.message.contains("every heading"), "{}", s.message);
     assert!(s.route.is_empty());
 }
@@ -467,6 +511,7 @@ fn giant_forecast(h: &mut FakeHost) {
             valid_times_ms: times.clone(),
             source: "Big model".into(),
         },
+        shown: false,
         area: Bbox {
             south_deg: 10.0,
             west_deg: -50.0,
@@ -498,7 +543,7 @@ fn a_forecast_too_big_for_the_budget_is_too_big_before_anything_is_read() {
     giant_forecast(&mut h);
     let spec = r#"{"start":{"lat_deg":30.0,"lon_deg":-30.0},
         "end":{"lat_deg":35.0,"lon_deg":-10.0},
-        "departure_ms":1798761600000,"polar":"cruiser-35ft.pol",
+        "departure_ms":1798761600000,"boat":{"file":"cruiser-35ft.pol"},
         "delta_time_s":3600,"currents":true,"waves":true}"#;
     let s = run(&h, spec).unwrap();
     assert_eq!(s.status, "too-big", "{}", s.message);
@@ -561,7 +606,7 @@ fn the_summary_has_the_figures_the_panel_shows() {
         s.distance_nm,
         s.total_nm
     );
-    assert!(s.message.starts_with("Arrive "), "{}", s.message);
+    assert!(s.message.starts_with("Route found, "), "{}", s.message);
 }
 
 #[test]
@@ -673,4 +718,259 @@ fn the_request_settings_reach_the_engines_config() {
     let c = config_for(&plain, boat());
     assert!(!c.currents && !c.hazard.avoid_unknown);
     assert_eq!(c.hazard.min_depth_m, 0.0);
+}
+
+// ------------------------------------------------------- several in one job
+
+fn batch(specs: &[String]) -> String {
+    format!(r#"{{"runs":[{}]}}"#, specs.join(","))
+}
+
+fn hourly(n: i64) -> Vec<String> {
+    (0..n).map(|i| spec_at(T0 + i * 3_600_000, "")).collect()
+}
+
+fn run_many(host: &FakeHost, spec: &str) -> (BatchDone, Vec<usize>) {
+    let mut seen = Vec::new();
+    let d = run_batch(host, spec, &mut |i, _| seen.push(i)).unwrap();
+    (d, seen)
+}
+
+fn places(d: &BatchDone) -> Vec<usize> {
+    d.done.iter().map(|(i, _)| *i).collect()
+}
+
+#[test]
+fn one_run_is_the_same_as_before() {
+    let one = run(&FakeHost::uniform_w(), &uniform_w_spec("")).unwrap();
+    let h = FakeHost::uniform_w();
+    let (d, seen) = run_many(&h, &batch(&hourly(1)));
+    assert_eq!(seen, [0]);
+    assert_eq!(d.done[0].1.summary, one);
+    assert!(d.failed.is_empty() && !d.cancelled);
+}
+
+#[test]
+fn four_runs_give_four_routes_in_order_and_progress_never_goes_back() {
+    let h = FakeHost::uniform_w();
+    let (d, seen) = run_many(&h, &batch(&hourly(4)));
+    assert_eq!(seen, [0, 1, 2, 3]);
+    assert_eq!(places(&d), [0, 1, 2, 3]);
+    for (i, done) in &d.done {
+        assert_eq!(done.summary.departure_ms, T0 + *i as i64 * 3_600_000);
+    }
+    let said = h.said.borrow();
+    let at: Vec<f32> = said.iter().filter_map(|(f, _)| *f).collect();
+    assert!(at.windows(2).all(|w| w[0] <= w[1]), "{at:?}");
+    assert!(*at.last().unwrap() > 0.9);
+    assert!(
+        said.iter().any(|(_, t)| t == "Finding route 2 of 4"),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn cancel_in_the_third_keeps_two() {
+    let h = FakeHost::uniform_w();
+    h.cancel_at_fraction.set(Some(0.55));
+    let (d, _) = run_many(&h, &batch(&hourly(4)));
+    assert!(d.cancelled);
+    assert_eq!(places(&d), [0, 1]);
+}
+
+#[test]
+fn too_big_in_the_third_keeps_the_others() {
+    let mut h = FakeHost::uniform_w();
+    giant_forecast(&mut h);
+    // the giant one is the newer: the small routes name theirs
+    let mut specs: Vec<String> = (0..4)
+        .map(|i| spec_at(T0 + i * 3_600_000, r#","wind":{"field":"w1"}"#))
+        .collect();
+    specs[2] = r#"{"start":{"lat_deg":30.0,"lon_deg":-30.0},
+        "end":{"lat_deg":35.0,"lon_deg":-10.0},
+        "departure_ms":1798761600000,"boat":{"file":"cruiser-35ft.pol"},
+        "delta_time_s":3600,"currents":true,"waves":true}"#
+        .to_string();
+    let (d, _) = run_many(&h, &batch(&specs));
+    assert_eq!(places(&d), [0, 1, 3]);
+    assert_eq!(d.failed, [(2, "Too big: larger step or area".to_string())]);
+}
+
+#[test]
+fn no_runs_or_seven_are_refused() {
+    let h = FakeHost::uniform_w();
+    for n in [0, 7] {
+        assert!(
+            run_batch(&h, &batch(&hourly(n)), &mut |_, _| {}).is_err(),
+            "{n}"
+        );
+    }
+    assert_eq!(h.chart_calls.get(), 0);
+}
+
+// ------------------------------------------------------- wind by hand, and none
+
+/// 60 nm of open water, due east.
+fn sixty_nm(boat: &str, wind: &str) -> String {
+    format!(
+        r#"{{"start":{{"lat_deg":50.0,"lon_deg":-5.0}},
+            "end":{{"lat_deg":49.989615385,"lon_deg":-3.445548393}},
+            "departure_ms":{T0},"delta_time_s":3600,"boat":{boat},"wind":{wind}}}"#
+    )
+}
+
+const MOTOR: &str = r#"{"motor":{"cruise_kn":6.0}}"#;
+const SAIL: &str = r#"{"file":"cruiser-35ft.pol"}"#;
+const HAND: &str = r#"{"hand":{"tws_kn":15.0,"from_deg":225.0}}"#;
+
+#[test]
+fn a_motor_boat_goes_without_wind_at_its_speed() {
+    let mut h = FakeHost::uniform_w();
+    h.fields.clear();
+    let s = run(&h, &sixty_nm(MOTOR, r#""none""#)).unwrap();
+    assert_eq!(s.status, "reached", "{}", s.message);
+    let hours = (s.arrival_ms.unwrap() - T0) as f64 / 3_600_000.0;
+    assert!((hours - 10.0).abs() < 0.084, "{hours} h");
+    assert!(!s.wind_looked_at);
+    assert_eq!(h.reads.get(), 0);
+}
+
+#[test]
+fn a_sailing_boat_without_wind_is_refused() {
+    let h = FakeHost::uniform_w();
+    let e = run(&h, &sixty_nm(SAIL, r#""none""#)).unwrap_err();
+    assert_eq!(e, "Needs wind");
+    assert_eq!(h.chart_calls.get(), 0);
+}
+
+#[test]
+fn a_hand_wind_needs_no_forecast_and_never_ends() {
+    let mut h = FakeHost::uniform_w();
+    h.fields.clear();
+    let s = run(&h, &sixty_nm(SAIL, HAND)).unwrap();
+    assert_eq!(s.status, "reached", "{}", s.message);
+    assert!(s.wind_looked_at);
+    assert_eq!(s.wind.model, "Set by hand");
+    // six days at half a knot: far past any forecast
+    let slow = r#"{"motor":{"cruise_kn":0.41}}"#;
+    let s = run(&h, &sixty_nm(slow, HAND).replace("3600,", "21600,")).unwrap();
+    assert_eq!(s.status, "reached", "{}", s.message);
+    assert!(s.arrival_ms.unwrap() - T0 > 6 * 24 * 3_600_000);
+}
+
+#[test]
+fn bad_numbers_are_refused() {
+    let h = FakeHost::uniform_w();
+    for (boat, wind) in [
+        (SAIL, r#"{"hand":{"tws_kn":-1.0,"from_deg":0.0}}"#),
+        (SAIL, r#"{"hand":{"tws_kn":101.0,"from_deg":0.0}}"#),
+        (SAIL, r#"{"hand":{"tws_kn":10.0,"from_deg":361.0}}"#),
+        (r#"{"motor":{"cruise_kn":0.0}}"#, r#""none""#),
+        (r#"{"motor":{"cruise_kn":1000.0}}"#, r#""none""#),
+    ] {
+        let e = run(&h, &sixty_nm(boat, wind)).unwrap_err();
+        assert!(e.starts_with("Bad request"), "{boat} {wind}: {e}");
+    }
+    assert_eq!(h.chart_calls.get(), 0);
+}
+
+#[test]
+fn a_typical_boat_sails_without_a_file() {
+    let h = FakeHost::uniform_w();
+    let spec = uniform_w_spec("");
+    let mut v: serde_json::Value = serde_json::from_str(&spec).unwrap();
+    v["boat"] = serde_json::json!({"typical": "sail-35"});
+    let s = run(&h, &v.to_string()).unwrap();
+    assert_eq!(s.status, "reached", "{}", s.message);
+    v["boat"] = serde_json::json!({"typical": "sail-99"});
+    assert_eq!(run(&h, &v.to_string()).unwrap_err(), "Pick your boat");
+}
+
+#[test]
+fn land_found_by_the_second_look_is_no_route() {
+    let h = FakeHost::uniform_w();
+    run(&h, &uniform_w_spec("")).unwrap();
+    // the last chart question of the same run
+    let last = h.segment_calls.replace(0);
+    h.land_on_call.set(Some(last));
+    let s = run(&h, &uniform_w_spec("")).unwrap();
+    assert_eq!(s.status, "route-unsafe", "{}", s.message);
+    assert!(s.route.is_empty());
+}
+
+/// The plugin cannot know the person's zone, so words hold no time of day
+/// (#219): the app shows the times it is sent.
+#[test]
+fn no_answer_or_note_holds_a_clock_time_or_utc() {
+    let timeless = |t: &str| {
+        let clock = t
+            .as_bytes()
+            .windows(5)
+            .any(|w| w[2] == b':' && [w[0], w[1], w[3], w[4]].iter().all(u8::is_ascii_digit));
+        assert!(!t.contains("UTC") && !clock, "{t}");
+    };
+    // one that arrives: how long and how far
+    let arrives = run(&FakeHost::uniform_w(), &uniform_w_spec("")).unwrap();
+    let draft = routing_plugin::drafts::route_draft(&arrives).unwrap();
+    let min = (routing_plugin::panel::round_5_min(arrives.arrival_ms.unwrap()) - T0) / 60_000;
+    let long = routing_plugin::text::duration(min);
+    assert_eq!(
+        arrives.message,
+        format!("Route found, {long}, {:.0} nm", arrives.distance_nm)
+    );
+    assert_eq!(
+        draft.note,
+        format!("{long} · {}", routing_plugin::text::way_line(&arrives.way))
+    );
+    // one the forecast cuts short, and one that leaves before it starts
+    let mut h = FakeHost::uniform_w();
+    let times = vec![T0 - 3_600_000, T0 + 3 * 3_600_000];
+    h.fields[0].meta.valid_times_ms = times.clone();
+    h.sets[0].1.valid_times_ms = times;
+    let short = run(&h, &uniform_w_spec("")).unwrap();
+    assert_eq!(short.status, "forecast-ended");
+    let cut = routing_plugin::drafts::route_draft(&short).unwrap();
+    let early = spec_at(T0 - 5 * 3_600_000, r#","wind":{"field":"w1"}"#);
+    let early = run(&h, &early).unwrap();
+    assert_eq!(early.status, "before-forecast");
+    for s in [&arrives, &short, &early] {
+        timeless(&s.message);
+        s.warnings.iter().for_each(|w| timeless(&w.text));
+        s.notes.iter().for_each(|n| timeless(n));
+    }
+    timeless(&draft.note);
+    timeless(&cut.note);
+    // the dark arrivals and departures, and legs past the forecast
+    use routing_plugin::job::describe_trip_warning;
+    use trip::TripWarning;
+    for w in [
+        TripWarning::NightArrival {
+            name: "Cowes".into(),
+            time_ms: T0,
+        },
+        TripWarning::NightDeparture {
+            name: "Cowes".into(),
+            time_ms: T0,
+        },
+        TripWarning::LegsPastForecast {
+            first_leg: 1,
+            last_leg: 2,
+            forecast_ends_ms: T0,
+        },
+    ] {
+        timeless(&describe_trip_warning(&w).text);
+    }
+}
+
+/// The wind is read far enough for the longer of the two runs' steps.
+#[test]
+fn the_wind_is_read_far_enough_for_the_second_run() {
+    let h = 3_600_000;
+    let water = Step::FollowWater {
+        min_s: 300.0,
+        max_s: 10800.0,
+    };
+    let fixed = Step::Fixed(3600.0);
+    assert_eq!(read_ahead_ms(&fixed, Some(&water), 1000, 1), 3000 * h);
+    assert_eq!(read_ahead_ms(&fixed, None, 1000, 2), 2000 * h);
 }

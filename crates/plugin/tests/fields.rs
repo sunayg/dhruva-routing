@@ -13,7 +13,7 @@ use isochrone::weather::{Coverage, GridWeather, Weather};
 use isochrone::wgrid::{Grid, Quantity};
 use routing_plugin::fields::{
     FieldSource, FieldWeather, Limits, Want, WeatherProblem, grid_set_from_wgrid, pick_wind,
-    read_area, wgrid_from_grid_set, wind_choices,
+    read_area, uniform_wind, wgrid_from_grid_set, wind_choices,
 };
 use std::cell::RefCell;
 
@@ -35,6 +35,14 @@ fn bbox(s: f64, w: f64, n: f64, e: f64) -> Bbox {
         north_deg: n,
         east_deg: e,
     }
+}
+
+/// A time every one of `f` is for.
+fn leave(f: &[FieldInfo]) -> i64 {
+    f.iter()
+        .filter_map(|f| f.meta.valid_times_ms.first().copied())
+        .max()
+        .unwrap_or(T0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -63,6 +71,7 @@ fn info(
         area,
         columns: 3,
         rows: 2,
+        shown: false,
     }
 }
 
@@ -169,13 +178,13 @@ fn a_grid_set_with_the_wrong_number_of_values_is_an_error_not_a_panic() {
 // ---------------------------------------------------------------- which forecast
 
 #[test]
-fn the_newest_run_that_covers_the_start_wins() {
+fn the_newest_run_that_covers_the_start_wins_whatever_the_order() {
     let f = [
         wind10("a", "gfs-06", T0, brittany()),
-        wind10("b", "gfs-12", T0 + 6 * H, brittany()),
-        wind10("c", "gfs-00", T0 - 6 * H, brittany()),
+        wind10("b", "gfs-12", T0 + H, brittany()),
+        wind10("c", "gfs-00", T0 - H, brittany()),
     ];
-    let c = wind_choices(&f, ll(50.0, -5.0));
+    let c = wind_choices(&f, ll(50.0, -5.0), T0 + 2 * H);
     let ids: Vec<_> = c.iter().map(|c| c.field_id.as_str()).collect();
     assert_eq!(ids, ["b", "a", "c"], "newest first, all listed");
     assert_eq!(pick_wind(&c, None).unwrap().field_id, "b");
@@ -187,7 +196,7 @@ fn a_field_that_does_not_cover_the_start_is_not_a_choice() {
         wind10("far", "gfs-12", T0 + 6 * H, bbox(10.0, -10.0, 20.0, 0.0)),
         wind10("near", "gfs-06", T0, brittany()),
     ];
-    let c = wind_choices(&f, ll(50.0, -5.0));
+    let c = wind_choices(&f, ll(50.0, -5.0), leave(&f));
     assert_eq!(c.len(), 1);
     assert_eq!(c[0].field_id, "near");
 }
@@ -208,14 +217,14 @@ fn only_wind_at_ten_metres_counts() {
         &[T0],
         brittany(),
     );
-    assert!(wind_choices(&[high, surf, gust], ll(50.0, -5.0)).is_empty());
+    assert!(wind_choices(&[high, surf, gust], ll(50.0, -5.0), T0).is_empty());
 }
 
 #[test]
 fn the_eastern_part_of_a_split_field_is_not_read_for_now() {
     let mut east = wind10("east", "gfs", T0, bbox(45.0, -180.0, 55.0, -170.0));
     east.meta.part = 1;
-    assert!(wind_choices(&[east], ll(50.0, -175.0)).is_empty());
+    assert!(wind_choices(&[east], ll(50.0, -175.0), T0).is_empty());
 }
 
 #[test]
@@ -224,7 +233,7 @@ fn two_publishers_are_both_listed_with_model_and_run() {
     other.publisher = "org.example.other".into();
     other.meta.source = "ECMWF IFS 0.25°".into();
     let f = [wind10("w", "gfs-06", T0, brittany()), other];
-    let c = wind_choices(&f, ll(50.0, -5.0));
+    let c = wind_choices(&f, ll(50.0, -5.0), leave(&f));
     assert_eq!(c.len(), 2, "no silent winner: the panel shows both");
     assert_eq!(c[1].publisher, "org.example.other");
     assert_eq!(c[1].source, "ECMWF IFS 0.25°");
@@ -233,28 +242,28 @@ fn two_publishers_are_both_listed_with_model_and_run() {
 }
 
 #[test]
-fn an_explicit_choice_beats_the_newest() {
+fn a_pinned_choice_still_wins() {
     let f = [
-        wind10("new", "gfs-12", T0 + 6 * H, brittany()),
-        wind10("old", "gfs-00", T0 - 6 * H, brittany()),
+        wind10("first", "gfs-12", T0 + 6 * H, brittany()),
+        wind10("second", "gfs-00", T0 - 6 * H, brittany()),
     ];
-    let c = wind_choices(&f, ll(50.0, -5.0));
-    assert_eq!(pick_wind(&c, Some("old")).unwrap().field_id, "old");
+    let c = wind_choices(&f, ll(50.0, -5.0), leave(&f));
+    assert_eq!(pick_wind(&c, Some("second")).unwrap().field_id, "second");
 }
 
 #[test]
 fn a_choice_that_is_gone_is_a_problem_and_not_a_silent_fallback() {
     let f = [wind10("new", "gfs-12", T0, brittany())];
-    let c = wind_choices(&f, ll(50.0, -5.0));
+    let c = wind_choices(&f, ll(50.0, -5.0), leave(&f));
     let e = pick_wind(&c, Some("old")).unwrap_err();
     assert!(matches!(e, WeatherProblem::ChoiceGone(_)), "{e:?}");
 }
 
 #[test]
 fn no_wind_over_the_start_says_what_the_design_says() {
-    let c = wind_choices(&[], ll(50.0, -5.0));
+    let c = wind_choices(&[], ll(50.0, -5.0), T0);
     let e = pick_wind(&c, None).unwrap_err();
-    assert_eq!(e.to_string(), "No wind forecast here");
+    assert_eq!(e.to_string(), "No wind forecast here: download or open one");
 }
 
 // ---------------------------------------------------------------- area
@@ -654,15 +663,16 @@ fn a_failed_read_is_a_plain_problem() {
 
 #[test]
 fn a_forecast_that_starts_after_the_departure_is_still_read() {
-    // `covers` then says Before and the run says why
+    // the person's own pick: `covers` then says Before and the run says why
     let src = wind_source();
+    let id = src.fields[0].id.clone();
     let w = FieldWeather::load(
         &src,
         ll(50.2, -4.5),
         ll(50.6, -3.5),
         T0 - 5 * H,
         NO_EXTRAS,
-        None,
+        Some(&id),
     )
     .unwrap();
     assert_eq!(w.covers(T0 - 5 * H, false), Coverage::Before);
@@ -951,4 +961,64 @@ fn a_grid_set_is_turned_into_the_engine_grid_by_value_with_the_same_numbers() {
     let a = wgrid_from_grid_set(&set, Quantity::Wind).unwrap();
     let b = grid_from_set(set, Quantity::Wind).unwrap();
     assert_eq!(a, b);
+}
+
+#[test]
+fn the_new_host_errors_are_said_in_plain_words() {
+    for (e, want) in [
+        (HostError::Offline, "no internet"),
+        (HostError::TimedOut, "took too long"),
+        (HostError::NoRoom, "no room"),
+        (HostError::NotFound, "no such file"),
+    ] {
+        let f = wind10("w", "gfs", T0, brittany());
+        let mut src = FakeSource::new(vec![f], Vec::new());
+        src.fail = Some(e);
+        let got = FieldWeather::load(
+            &src,
+            ll(50.0, -5.0),
+            ll(50.0, -4.0),
+            T0,
+            Want {
+                currents: false,
+                waves: false,
+            },
+            None,
+        );
+        let text = got.err().expect("a problem").to_string();
+        assert!(text.contains(want), "{text}");
+    }
+}
+
+// ---------------------------------------------------------------- wind by hand
+
+fn hand(tws_kn: f64, from_deg: f64) -> GridWeather {
+    let area = bbox(45.0, -10.0, 55.0, 0.0);
+    GridWeather::new(uniform_wind(area, T0, T0 + 144 * H, tws_kn, from_deg)).unwrap()
+}
+
+#[test]
+fn hand_wind_is_the_same_everywhere_and_always() {
+    let w = hand(15.0, 225.0);
+    // from the south-west: it blows to the north-east
+    let want = 15.0 * 1852.0 / 3600.0 * std::f64::consts::FRAC_1_SQRT_2;
+    for (at, t) in [
+        (ll(45.0, -10.0), T0),
+        (ll(50.0, -5.0), T0 + 71 * H + 17),
+        (ll(55.0, 0.0), T0 + 144 * H),
+    ] {
+        let (u, v) = w.wind(at, t).expect("inside");
+        assert!(
+            (u - want).abs() < 0.01 && (v - want).abs() < 0.01,
+            "{u} {v}"
+        );
+    }
+}
+
+#[test]
+fn hand_wind_from_350_and_10_does_not_turn_the_wrong_way() {
+    // both blow southwards, one a little east, one a little west
+    let (u350, v350) = hand(10.0, 350.0).wind(ll(50.0, -5.0), T0).unwrap();
+    let (u10, v10) = hand(10.0, 10.0).wind(ll(50.0, -5.0), T0).unwrap();
+    assert!(u350 > 0.0 && u10 < 0.0 && v350 < 0.0 && v10 < 0.0);
 }

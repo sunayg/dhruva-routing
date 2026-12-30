@@ -3,14 +3,20 @@
 //! timed layer (replaced at most once a second), the route (unchecked legs
 //! dashed in `caution`), the marks and gates.
 
+mod common;
+
+use common::*;
+use dhruva_plugin_sdk::prelude::timed_layers::TimedFeature;
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::{LatLon, gc_distance_nm};
 use isochrone::result::{Isochrone, Ring};
-use routing_plugin::job::RoutePt;
-use routing_plugin::layers::{IsoLayer, Mark, Throttle, limit_features, route_features};
+use routing_plugin::job::{RoutePt, Summary, run_compute};
+use routing_plugin::layers::{
+    IsoLayer, Mark, Throttle, limit_features, routes_buttons, routes_features,
+};
+use routing_plugin::routes::{Found, Routes};
 
 const H: i64 = 3_600_000;
-const T0: i64 = 1_798_761_600_000;
 
 fn ll(lat: f64, lon: f64) -> LatLon {
     LatLon {
@@ -140,11 +146,11 @@ fn a_front_with_many_rings_is_many_features_with_the_same_range() {
     assert_eq!(f[0].from_ms, f[1].from_ms);
 }
 
-// ------------------------------------------------------------------- route
+// ------------------------------------------------------------------ routes
 
 fn pt(i: i64, unchecked: bool) -> RoutePt {
     RoutePt {
-        lat_deg: 50.0 + i as f64 * 0.01,
+        lat_deg: 50.0 + i as f64 * 0.1,
         lon_deg: -5.0,
         time_ms: T0 + i * H,
         depth_unchecked: unchecked,
@@ -155,36 +161,284 @@ fn pt(i: i64, unchecked: bool) -> RoutePt {
     }
 }
 
-#[test]
-fn the_route_is_a_primary_line_and_unknown_depth_legs_are_dashed_caution() {
-    // legs into points 3 and 4 are unchecked
-    let r: Vec<_> = (0..7).map(|i| pt(i, i == 3 || i == 4)).collect();
-    let f = route_features(&r);
-    assert_eq!(f.len(), 3, "ok, unchecked, ok");
-    let kinds: Vec<_> = f
-        .iter()
-        .map(|x| match (&x.role, &x.geometry) {
-            (ColourRole::Primary, Geometry::Polyline(p)) => {
-                assert!(matches!(p.style, LineStyle::Solid));
-                ("primary", p.points.len())
-            }
-            (ColourRole::Caution, Geometry::Polyline(p)) => {
-                assert!(matches!(p.style, LineStyle::Dash));
-                ("caution", p.points.len())
-            }
-            other => panic!("{other:?}"),
+fn base() -> Summary {
+    let h = FakeHost::uniform_w();
+    run_compute(&h, &uniform_w_spec("")).unwrap().summary
+}
+
+/// A route that arrives, along `route`, found at `T0`.
+fn found(base: &Summary, route: Vec<RoutePt>) -> Found {
+    let mut s = base.clone();
+    s.status = "reached".into();
+    s.departure_ms = route[0].time_ms;
+    s.arrival_ms = route.last().map(|p| p.time_ms);
+    s.short_nm = None;
+    s.route = route;
+    Found {
+        letter: ' ',
+        spec: serde_json::from_str(&uniform_w_spec("")).unwrap(),
+        summary: s,
+        boat: "Sailing boat 35 ft".into(),
+        wind: "ICON 06Z".into(),
+        wind_run_ms: Some(T0),
+        found_ms: T0,
+        draft: None,
+        saved: false,
+    }
+}
+
+/// Routes with these legs unchecked (by the point they lead into).
+fn routes(unchecked: &[&[i64]]) -> Routes {
+    let base = base();
+    let mut r = Routes::default();
+    for u in unchecked {
+        let line = (0..7).map(|i| pt(i, u.contains(&i))).collect();
+        r.add(found(&base, line)).unwrap();
+    }
+    r
+}
+
+struct Line {
+    id: Option<String>,
+    role: ColourRole,
+    dash: bool,
+    width_mm: f32,
+    lats: Vec<f64>,
+}
+
+fn lines(f: &[TimedFeature]) -> Vec<Line> {
+    f.iter()
+        .filter_map(|t| match &t.feature.geometry {
+            Geometry::Polyline(p) => Some(Line {
+                id: t.feature.id.clone(),
+                role: t.feature.role,
+                dash: matches!(p.style, LineStyle::Dash),
+                width_mm: p.width_mm,
+                lats: p.points.iter().map(|q| q.lat_deg).collect(),
+            }),
+            _ => None,
         })
-        .collect();
-    // the lines share their joints, so the route has no gap
-    assert_eq!(kinds, [("primary", 3), ("caution", 3), ("primary", 3)]);
+        .collect()
+}
+
+/// The lines of one route: its own id and those made from it.
+fn of(f: &[TimedFeature], letter: char) -> Vec<Line> {
+    lines(f)
+        .into_iter()
+        .filter(|l| l.id.as_deref().is_some_and(|i| i.starts_with(letter)))
+        .collect()
+}
+
+fn letters(f: &[TimedFeature]) -> Vec<String> {
+    f.iter()
+        .filter_map(|t| match &t.feature.geometry {
+            Geometry::Text(t) => Some(t.text.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
-fn a_fully_checked_route_is_one_line_and_an_empty_one_is_none() {
-    let r: Vec<_> = (0..5).map(|i| pt(i, false)).collect();
-    assert_eq!(route_features(&r).len(), 1);
-    assert!(route_features(&[]).is_empty());
-    assert!(route_features(&[pt(0, false)]).is_empty());
+fn the_picked_route_is_bold_and_the_rest_thin_with_letters() {
+    let mut r = routes(&[&[], &[], &[]]);
+    r.pick('B');
+    let f = routes_features(&r);
+    let width = |l: char| of(&f, l)[0].width_mm;
+    assert!(width('B') > width('A') && width('A') == width('C'));
+    assert_eq!(of(&f, 'A')[0].id.as_deref(), Some("A"), "a row's id");
+    assert!(matches!(of(&f, 'A')[0].role, ColourRole::Primary));
+    // the picked one is drawn over the others
+    assert_eq!(lines(&f).last().unwrap().id.as_deref(), Some("B"));
+    let mut said = letters(&f);
+    said.sort();
+    assert_eq!(said, ["A", "B", "C"]);
+    // the letters do not sit on one another, though the routes do
+    let at: Vec<f64> = f
+        .iter()
+        .filter_map(|t| match &t.feature.geometry {
+            Geometry::Text(t) => Some(t.at.lat_deg),
+            _ => None,
+        })
+        .collect();
+    assert!((at[0] - at[1]).abs() > 0.01, "{at:?}");
+    // one route needs no letter, and no routes draw nothing
+    assert!(letters(&routes_features(&routes(&[&[]]))).is_empty());
+    assert!(routes_features(&Routes::default()).is_empty());
+    // the lines are there at any time the person looks at, also before
+    let line = f.iter().find(|t| t.feature.id.as_deref() == Some("A"));
+    let line = line.unwrap();
+    assert!(line.from_ms < T0 && line.to_ms > T0 + 1000 * H);
+}
+
+#[test]
+fn unchecked_legs_stay_dashed_on_every_route() {
+    // legs into points 3 and 4 of A, and into point 1 of B, are unchecked
+    let mut r = routes(&[&[3, 4], &[1], &[]]);
+    for picked in ['A', 'B', 'C'] {
+        r.pick(picked);
+        let f = routes_features(&r);
+        for (letter, unchecked) in [('A', vec![3, 4]), ('B', vec![1]), ('C', vec![])] {
+            let all = of(&f, letter);
+            // a tap anywhere picks the route: one line, its own id, whole
+            assert_eq!(all[0].id, Some(letter.to_string()));
+            assert_eq!(all[0].lats.len(), 7);
+            for i in 1..7 {
+                let leg = [pt(i - 1, false).lat_deg, pt(i, false).lat_deg];
+                let over = |l: &Line| l.lats.windows(2).any(|w| w == leg);
+                let solid = all.iter().any(|l| !l.dash && over(l));
+                let dashed = all
+                    .iter()
+                    .any(|l| l.dash && matches!(l.role, ColourRole::Caution) && over(l));
+                if unchecked.contains(&i) {
+                    assert!(dashed && !solid, "{letter} leg {i}");
+                } else {
+                    assert!(solid, "{letter} leg {i}");
+                }
+            }
+        }
+        // no two features share an id
+        let mut ids: Vec<_> = f.iter().filter_map(|t| t.feature.id.clone()).collect();
+        let n = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), n, "{ids:?}");
+    }
+}
+
+/// The boat drawn at `t`.
+fn boat_at(f: &[TimedFeature], t: i64) -> Option<LatLon> {
+    let mut at = f
+        .iter()
+        .filter(|x| x.from_ms <= t && t <= x.to_ms)
+        .filter_map(|x| match &x.feature.geometry {
+            Geometry::Point(p) => Some(ll(p.at.lat_deg, p.at.lon_deg)),
+            _ => None,
+        });
+    let first = at.next();
+    assert!(at.next().is_none(), "one boat");
+    first
+}
+
+#[test]
+fn the_boat_is_where_the_route_is_at_that_time() {
+    let base = base();
+    let mut r = Routes::default();
+    // two long fast legs: 6 nm in an hour, then 30 nm in two
+    let route = vec![
+        pt(0, false),
+        RoutePt {
+            time_ms: T0 + H,
+            ..pt(1, false)
+        },
+        RoutePt {
+            time_ms: T0 + 3 * H,
+            ..pt(6, false)
+        },
+    ];
+    r.add(found(&base, route.clone())).unwrap();
+    // another route has no boat of its own
+    r.add(found(&base, (0..3).map(|i| pt(i, false)).collect()))
+        .unwrap();
+    let f = routes_features(&r);
+    let near = |t: i64, lat: f64| {
+        let at = boat_at(&f, t).unwrap_or_else(|| panic!("no boat at {t}"));
+        let d = gc_distance_nm(at, ll(lat, -5.0));
+        assert!(d <= 0.1, "{t}: {d} nm from {lat}");
+    };
+    near(T0, 50.0);
+    near(T0 + H / 2, 50.05);
+    near(T0 + 2 * H, 50.35);
+    near(T0 + 3 * H, 50.6);
+    for i in 0..=300 {
+        near(T0 + H + i * 2 * H / 300, 50.1 + 0.5 * i as f64 / 300.0);
+    }
+    assert!(boat_at(&f, T0 - 1).is_none(), "not left yet");
+    assert!(boat_at(&f, T0 + 3 * H + 1).is_none(), "arrived");
+    // it goes with the picked route
+    r.pick('B');
+    let f = routes_features(&r);
+    assert!(boat_at(&f, T0 + H + H / 2).is_some());
+    assert!(boat_at(&f, T0 + 2 * H + 1).is_none());
+}
+
+#[test]
+fn the_button_is_a_typed_time_and_fits() {
+    let text = |b: &ChartButton| -> usize {
+        b.label
+            .iter()
+            .map(|c| match c {
+                Cell::Text(t) => t.chars().count(),
+                _ => 0,
+            })
+            .sum()
+    };
+    assert!(routes_buttons(&Routes::default()).is_empty());
+    for n in 1..=6 {
+        let mut r = routes(&vec![&[][..]; n]);
+        r.pick(if n > 1 { 'B' } else { 'A' });
+        let b = routes_buttons(&r);
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].id, "routes");
+        assert_eq!(b[0].opens.as_deref(), Some("routing"));
+        assert!(!b[0].outside_only);
+        assert!(
+            b[0].label.len() <= 4 && text(&b[0]) <= 40,
+            "{:?}",
+            b[0].label
+        );
+        match (n, b[0].label.as_slice()) {
+            (1, [Cell::Text(t), Cell::Time(at)]) => {
+                assert_eq!(t, "Arrive");
+                assert_eq!(*at, T0 + 6 * H);
+            }
+            (_, [Cell::Text(t), Cell::Time(at)]) => {
+                assert_eq!(t, &format!("{n} routes, B arrives"));
+                assert_eq!(*at, T0 + 6 * H);
+            }
+            (_, other) => panic!("{other:?}"),
+        }
+    }
+    // a route that stops short arrives nowhere, and says so
+    let base = base();
+    let mut short = found(&base, (0..7).map(|i| pt(i, false)).collect());
+    short.summary.status = "forecast-ended".into();
+    short.summary.arrival_ms = None;
+    let mut r = Routes::default();
+    r.add(short.clone()).unwrap();
+    let b = routes_buttons(&r);
+    assert!(matches!(b[0].label.as_slice(), [Cell::Text(t)] if t == "Route, part way"));
+    assert!(matches!(b[0].level, Level::Warning));
+    r.add(short).unwrap();
+    let b = routes_buttons(&r);
+    assert!(matches!(b[0].label.as_slice(), [Cell::Text(t)] if t == "2 routes, A part way"));
+}
+
+#[test]
+fn six_long_routes_fit_the_layer_limits() {
+    let base = base();
+    let mut r = Routes::default();
+    // 12,000 points and 6,000 nm each, every other leg unchecked
+    for _ in 0..6 {
+        let line = (0..12_000)
+            .map(|i| RoutePt {
+                lat_deg: -50.0 + i as f64 / 120.0,
+                time_ms: T0 + i * H / 12,
+                ..pt(i, i % 2 == 0)
+            })
+            .collect();
+        r.add(found(&base, line)).unwrap();
+    }
+    let f = routes_features(&r);
+    assert!(f.len() < 100_000, "{}", f.len());
+    let mut bytes = 0;
+    for t in &f {
+        bytes += 64;
+        if let Geometry::Polyline(p) = &t.feature.geometry {
+            assert!(p.points.len() <= 10_000, "{}", p.points.len());
+            bytes += p.points.len() * 18;
+        }
+    }
+    assert!(bytes < 16 << 20, "{bytes}");
 }
 
 // ------------------------------------------------------------ marks, gates

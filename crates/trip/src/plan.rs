@@ -11,14 +11,21 @@ use crate::{
     Draft, GateFailure, Leave, LegResult, PointKind, Settings, Side, Trip, TripControl,
     TripOutcome, TripPoint, TripStatus, TripWarning, Waypoint,
 };
-use isochrone::config::BoatModel;
+use isochrone::config::{BoatModel, Config};
 use isochrone::geo::{LatLon, gc_distance_nm};
-use isochrone::hazards::{CheckOptions, Hazards};
+use isochrone::hazards::{CheckOptions, Hazards, MaskRequest, Segment, SegmentCheck, SegmentClass};
+use isochrone::mask::Mask;
 use isochrone::propagate::Counts;
-use isochrone::result::{Control, Error, Finish, Isochrone, Progress, RoutePoint, Warning, Work};
+use isochrone::result::{
+    BlockReason, Control, Error, Finish, Isochrone, Outcome, Partial, Progress, RoutePoint,
+    Warning, Work,
+};
 use isochrone::run::{End, Request, fuel_warning, route};
 use isochrone::weather::{Coverage, Weather};
+use std::cell::Cell;
 
+/// Less wind than this is none, m/s.
+pub const CALM_MPS: f64 = 0.05;
 /// The most waypoints a trip may have (a bound on the loops).
 pub const MAX_WAYPOINTS: usize = 64;
 /// The longest stay at a stop that is believed: a year, seconds.
@@ -28,12 +35,13 @@ const DRAFT_TOLERANCE_NM: f64 = 0.1;
 /// Bytes a finished leg's route point is counted at.
 const ROUTE_POINT_BYTES: u64 = 160;
 
-/// Hands the engine the caller's control.
-struct Pass<'a>(&'a mut dyn TripControl);
+/// Hands the engine the caller's control, and stops a second run that has
+/// used up its chart calls.
+struct Pass<'a>(&'a mut dyn TripControl, Option<&'a Capped<'a>>);
 
 impl Control for Pass<'_> {
     fn cancelled(&mut self) -> bool {
-        self.0.cancelled()
+        self.0.cancelled() || self.1.is_some_and(|c| c.spent.get())
     }
     fn progress(&mut self, p: &Progress) {
         self.0.progress(p);
@@ -41,6 +49,108 @@ impl Control for Pass<'_> {
     fn isochrone(&mut self, iso: &Isochrone) {
         self.0.isochrone(iso);
     }
+}
+
+/// The charts, for a limited number of calls. After the last one every
+/// question goes unanswered, which the engine takes as refused: nothing is
+/// ever passed as clear.
+struct Capped<'a> {
+    inner: &'a dyn Hazards,
+    left: Cell<u32>,
+    spent: Cell<bool>,
+}
+
+impl Capped<'_> {
+    fn take(&self) -> bool {
+        match self.left.get().checked_sub(1) {
+            Some(n) => self.left.set(n),
+            None => self.spent.set(true),
+        }
+        !self.spent.get()
+    }
+}
+
+impl Hazards for Capped<'_> {
+    fn active(&self) -> bool {
+        self.inner.active()
+    }
+    fn check_segments(&self, segments: &[Segment], options: &CheckOptions) -> Vec<SegmentCheck> {
+        if !self.take() {
+            return Vec::new();
+        }
+        self.inner.check_segments(segments, options)
+    }
+    fn mask(&self, request: &MaskRequest) -> Option<Mask> {
+        if !self.take() {
+            return None;
+        }
+        self.inner.mask(request)
+    }
+    fn safety_depth_m(&self) -> Option<f64> {
+        self.inner.safety_depth_m()
+    }
+}
+
+/// The engine says the end is reached when the front holds it, even if no
+/// leg to it is clear: the route then stops at a point near by. Unless the
+/// straight leg from there to the end passes the run's own checks, the end
+/// was not reached, and it is the same as a leg no point could leave.
+fn shut_off(o: &mut Outcome, end: LatLon, config: &Config, hazards: &dyn Hazards) {
+    if !matches!(o.finish, Finish::Reached)
+        || !o.warnings.contains(&Warning::ArrivalEstimated)
+        || !hazards.active()
+    {
+        return;
+    }
+    let Some(last) = o.route.last() else {
+        return;
+    };
+    // the depth the engine used: the chart's, or the setting if deeper
+    let set = config.hazard.min_depth_m;
+    let set = if set.is_nan() { f64::INFINITY } else { set };
+    let options = CheckOptions {
+        min_depth_m: set.max(hazards.safety_depth_m().unwrap_or(0.0)),
+        clearance_m: config.hazard.clearance_m,
+    };
+    let chord = Segment {
+        from: last.at,
+        to: end,
+    };
+    let answer = hazards.check_segments(&[chord], &options);
+    let clear = match answer[..] {
+        [a] => match a.class {
+            SegmentClass::Clear => true,
+            SegmentClass::Unknown => !config.hazard.avoid_unknown,
+            SegmentClass::Shallow | SegmentClass::Land => false,
+        },
+        _ => false,
+    };
+    if clear {
+        return;
+    }
+    o.finish = Finish::Blocked {
+        step: o.isochrones.len().saturating_sub(1) as u32,
+        reasons: o.counts.clone(),
+        reason: BlockReason::NoPointCouldMove,
+    };
+    o.arrival_ms = None;
+    o.warnings.retain(|w| *w != Warning::ArrivalEstimated);
+}
+
+/// What a run's result holds while another is made, bytes.
+fn held_by(o: &Outcome) -> u64 {
+    o.isochrones
+        .iter()
+        .map(isochrone_bytes)
+        .sum::<u64>()
+        .saturating_add(o.route.len() as u64 * ROUTE_POINT_BYTES)
+}
+
+fn add_work(to: &mut Work, w: Work) {
+    to.isochrones += w.isochrones;
+    to.candidates += w.candidates;
+    to.points_merged += w.points_merged;
+    to.peak_bytes = to.peak_bytes.max(w.peak_bytes);
 }
 
 fn finite(p: LatLon) -> bool {
@@ -134,6 +244,16 @@ fn not_after(weather: &dyn Weather, with_current: bool, hint: i64, hi: i64) -> i
         back = back.saturating_mul(2);
     }
     hint
+}
+
+fn no_point_could_move(f: &Finish) -> bool {
+    matches!(
+        f,
+        Finish::Blocked {
+            reason: BlockReason::NoPointCouldMove,
+            ..
+        }
+    )
 }
 
 /// Cuts a leg's route where it first crosses its gate.
@@ -495,7 +615,72 @@ pub fn plan(
             req.budget_bytes = settings.budget_bytes.saturating_sub(stage_held);
             req.max_points = settings.max_points;
             req.max_steps = settings.max_steps;
-            let o = match route(&req, weather, wrapped, &mut Pass(ctl)) {
+            // In a harbour an hour's step can miss the mouth, and one that
+            // opens away from the destination is left only by going back.
+            // If no point could move, the leg is run once more with the
+            // retry step and any diverted course; the checks are the same.
+            // Only then: the retry step asks the charts far more.
+            let mut tried = Work::default();
+            let mut run = route(&req, weather, wrapped, &mut Pass(ctl, None));
+            // a leg to a place (not to a gate line) must be able to get there
+            if let (Ok(o), None) = (&mut run, gate) {
+                shut_off(o, target, &req.config, wrapped);
+            }
+            // Not for a sailing boat in a flat calm: the polar is read
+            // below its lightest wind, and it would creep off with none.
+            // That holds for shorter steps too, so neither is tried.
+            let becalmed = matches!(req.config.boat, BoatModel::Sail(_))
+                && weather
+                    .wind(pos, t_ms)
+                    .is_some_and(|(u, v)| u * u + v * v < CALM_MPS * CALM_MPS);
+            let step = settings.retry_step.unwrap_or(req.config.step);
+            if let Ok(first) = &mut run
+                && no_point_could_move(&first.finish)
+                && (req.config.max_diverted_course_deg < 180.0 || step != req.config.step)
+                && !becalmed
+            {
+                // the first result is kept, so what it holds is not free
+                first.isochrones = thin_all(&first.isochrones);
+                req.budget_bytes = req.budget_bytes.saturating_sub(held_by(first));
+                req.config.step = step;
+                req.config.max_diverted_course_deg = 180.0;
+                ctl.leg_again(k);
+                let capped = Capped {
+                    inner: wrapped,
+                    left: Cell::new(settings.retry_max_chart_calls),
+                    spent: Cell::new(false),
+                };
+                let second = route(&req, weather, &capped, &mut Pass(ctl, Some(&capped)));
+                // The second result counts only if it gets to the end: one
+                // that was given up, did not fit or got stuck says less than
+                // the first. A cancel is the person's, and stands.
+                if ctl.cancelled() {
+                    let (isochrones, work) = match second {
+                        Ok(o) => (o.isochrones, o.work),
+                        Err(Error::Cancelled(p)) => (p.isochrones, p.work),
+                        Err(_) => (Vec::new(), Work::default()),
+                    };
+                    run = Err(Error::Cancelled(Box::new(Partial { isochrones, work })));
+                } else {
+                    match second {
+                        Ok(mut o) => {
+                            if gate.is_none() {
+                                shut_off(&mut o, target, &req.config, wrapped);
+                            }
+                            if !capped.spent.get() && matches!(o.finish, Finish::Reached) {
+                                tried = first.work;
+                                run = Ok(o);
+                            } else {
+                                tried = o.work;
+                            }
+                        }
+                        Err(Error::TooBig { partial, .. }) => tried = partial.work,
+                        Err(Error::Cancelled(p)) => tried = p.work,
+                        Err(Error::Unsupported(_)) => {}
+                    }
+                }
+            }
+            let o = match run {
                 Ok(o) => o,
                 Err(Error::Cancelled(p)) => {
                     out.status = TripStatus::Cancelled { leg: k };
@@ -552,10 +737,8 @@ pub fn plan(
                     .filter(|w| !matches!(w, Warning::FuelBelowReserve { .. })),
             );
             counts.add(&o.counts);
-            work.isochrones += o.work.isochrones;
-            work.candidates += o.work.candidates;
-            work.points_merged += o.work.points_merged;
-            work.peak_bytes = work.peak_bytes.max(o.work.peak_bytes);
+            add_work(&mut work, tried);
+            add_work(&mut work, o.work);
             finish = o.finish;
             arrival = stage_arrival;
         }
@@ -763,4 +946,55 @@ pub fn plan(
         out.draft.note = crate::thin::draft_note(trip, &out.points, Some(&entry));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use isochrone::result::Ring;
+
+    #[test]
+    fn a_kept_result_counts_its_fronts_and_route() {
+        let at = LatLon {
+            lat_deg: 0.0,
+            lon_deg: 0.0,
+        };
+        let iso = Isochrone {
+            time_ms: 0,
+            delta_s: 60.0,
+            rings: vec![Ring {
+                inverted: false,
+                parent: None,
+                points: vec![at; 10],
+                nodes: vec![0; 10],
+            }],
+        };
+        let point = RoutePoint {
+            node: None,
+            depth: 0,
+            time_ms: 0,
+            at,
+            leg: None,
+            fuel_used_l: None,
+            tacked: false,
+            jibed: false,
+            sail_plan_changed: false,
+            depth_unchecked: false,
+            data_mask: 0,
+        };
+        let o = Outcome {
+            finish: Finish::Reached,
+            isochrones: vec![iso.clone(), iso.clone()],
+            route: vec![point; 3],
+            arrival_ms: None,
+            warnings: Vec::new(),
+            counts: Counts::default(),
+            work: Work::default(),
+            route_check: None,
+        };
+        assert_eq!(
+            held_by(&o),
+            2 * isochrone_bytes(&iso) + 3 * ROUTE_POINT_BYTES
+        );
+    }
 }

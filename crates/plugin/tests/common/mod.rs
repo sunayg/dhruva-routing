@@ -47,7 +47,7 @@ pub fn spec_at(departure_ms: i64, extra: &str) -> String {
         r#"{{"start":{{"lat_deg":50.0,"lon_deg":-5.0}},
             "end":{{"lat_deg":49.989615385,"lon_deg":-3.445548393}},
             "departure_ms":{departure_ms},
-            "polar":"cruiser-35ft.pol","delta_time_s":3600{extra}}}"#
+            "boat":{{"file":"cruiser-35ft.pol"}},"delta_time_s":3600{extra}}}"#
     )
 }
 
@@ -68,6 +68,7 @@ pub fn wind_field(id: &str, g: &Grid, run_time_ms: i64) -> (FieldInfo, GridSet) 
         area: set.grids[0].area,
         columns: g.columns,
         rows: g.rows,
+        shown: false,
     };
     (info, set)
 }
@@ -95,6 +96,10 @@ fn herr(e: KHostError) -> HostError {
         KHostError::Busy => HostError::Busy,
         KHostError::Unavailable(t) => HostError::Unavailable(t),
         KHostError::Failed(t) => HostError::Failed(t),
+        KHostError::Offline => HostError::Offline,
+        KHostError::TimedOut => HostError::TimedOut,
+        KHostError::NoRoom => HostError::NoRoom,
+        KHostError::NotFound => HostError::NotFound,
     }
 }
 
@@ -118,6 +123,15 @@ pub struct FakeHost {
     pub cancel: Cell<bool>,
     pub elapsed_s: Cell<f64>,
     pub chart_calls: Cell<u32>,
+    pub segment_calls: Cell<u32>,
+    /// The leg check with this number (from 1) says land.
+    pub land_on_call: Cell<Option<u32>>,
+    /// From the second time this very segment is asked: land, or (with
+    /// true) no answer. The first time is as charted.
+    pub turns_bad: Cell<Option<(wit::Segment, bool)>>,
+    pub turns_bad_asked: Cell<u32>,
+    /// The depth the last leg check asked for.
+    pub asked_depth_m: Cell<f64>,
     pub reads: Cell<u32>,
     /// `(elapsed, features)` of each isochrone layer shown.
     pub layers: RefCell<Vec<(f64, usize)>>,
@@ -139,6 +153,11 @@ impl FakeHost {
             cancel: Cell::new(false),
             elapsed_s: Cell::new(0.0),
             chart_calls: Cell::new(0),
+            segment_calls: Cell::new(0),
+            land_on_call: Cell::new(None),
+            turns_bad: Cell::new(None),
+            turns_bad_asked: Cell::new(0),
+            asked_depth_m: Cell::new(f64::NAN),
             reads: Cell::new(0),
             layers: RefCell::new(Vec::new()),
         }
@@ -214,6 +233,9 @@ impl ChartCalls for FakeHost {
             return Err(HostError::Busy);
         }
         let cs = self.charts()?;
+        self.segment_calls.set(self.segment_calls.get() + 1);
+        let land = self.land_on_call.get() == Some(self.segment_calls.get());
+        self.asked_depth_m.set(options.min_depth_m);
         let segs: Vec<kq::Segment> = segments
             .iter()
             .map(|s| kq::Segment {
@@ -226,9 +248,27 @@ impl ChartCalls for FakeHost {
             clearance_m: options.clearance_m,
         };
         let r = cs.check_segments(&segs, o).map_err(herr)?;
+        let mut bad = vec![false; segments.len()];
+        if let Some((b, silent)) = self.turns_bad.get() {
+            let same =
+                |p: WitLatLon, q: WitLatLon| (p.lat_deg, p.lon_deg) == (q.lat_deg, q.lon_deg);
+            for (i, s) in segments.iter().enumerate() {
+                if same(s.from, b.from) && same(s.to, b.to) {
+                    self.turns_bad_asked.set(self.turns_bad_asked.get() + 1);
+                    if self.turns_bad_asked.get() > 1 {
+                        if silent {
+                            return Err(HostError::Failed("chart gone".into()));
+                        }
+                        bad[i] = true;
+                    }
+                }
+            }
+        }
         Ok(r.into_iter()
-            .map(|r| wit::SegmentResult {
+            .zip(bad)
+            .map(|(r, bad)| wit::SegmentResult {
                 class: match r.class {
+                    _ if land || bad => wit::SegmentClass::Land,
                     kq::SegmentClass::Land => wit::SegmentClass::Land,
                     kq::SegmentClass::Shallow => wit::SegmentClass::Shallow,
                     kq::SegmentClass::Unknown => wit::SegmentClass::Unknown,
@@ -303,7 +343,7 @@ impl ChartCalls for FakeHost {
 /// `read-grid` as the interface says: the source points inside `area` plus
 /// one more beyond each edge, the steps from the one at or before `from` to
 /// the one at or after `to`.
-fn cut(set: &GridSet, area: Bbox, from_ms: i64, to_ms: i64) -> GridSet {
+pub fn cut(set: &GridSet, area: Bbox, from_ms: i64, to_ms: i64) -> GridSet {
     let g0 = &set.grids[0];
     let (cols, rows) = (g0.columns as usize, g0.rows as usize);
     let dlon = (g0.area.east_deg - g0.area.west_deg) / (cols - 1) as f64;

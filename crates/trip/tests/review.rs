@@ -475,18 +475,7 @@ fn a_u_turn_with_the_wind_for_the_wrong_way_still_rounds_on_the_chosen_side() {
         for out_deg in [150.0, 170.0, 180.0, 190.0, 210.0] {
             let (out, mark) = u_turn_wrong_wind(side, out_deg);
             let label = format!("{side:?} out {out_deg}: {:?}", out.status);
-            if (side, out_deg) == (Side::Port, 190.0) {
-                // still hemmed in at the second isochrone: the points the
-                // start's children step from have fewer than 3 children
-                // too (the classic rule stands for them), the wind being
-                // against the leg inside the circle
-                assert!(
-                    matches!(out.status, TripStatus::Blocked { leg: 1, .. }),
-                    "{label}"
-                );
-            } else {
-                assert_eq!(out.status, TripStatus::Complete, "{label}");
-            }
+            assert_eq!(out.status, TripStatus::Complete, "{label}");
             let leg = &out.legs[0];
             assert!(leg.arrival_ms.is_some(), "{label}");
             let pts: Vec<LatLon> = leg.route.iter().map(|p| p.at).collect();

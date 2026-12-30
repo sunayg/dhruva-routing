@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The plugin: glue between the host API and the rest of the crate.
 //!
-//! Chart calls are made through [`WasmHost`], which only the Compute job
-//! builds: an event, a panel press or a quick command never asks the charts.
+//! A run's chart calls are made through [`WasmHost`], which only the job
+//! builds. Outside a run one thing asks the charts: whether a place of the
+//! plan is on land ([`on_land`]), one short check a new place.
 
 use crate::chart::ChartCalls;
 use crate::drafts::route_draft;
-use crate::fields::{FieldSource, wind_choices};
+use crate::fields::{FieldSource, all_winds, wind_choices, winds_at};
 use crate::gps;
-use crate::job::{ForecastInfo, Host, JobIo, Pos, run_compute};
-use crate::keep::{self, Boats, Files, Last};
-use crate::layers::{self as lay, limit_features, route_features};
+use crate::job::{BatchSpec, Done, ForecastInfo, Host, JobIo, Pos, RunSpec, run_batch};
+use crate::keep::{self, Boats, Files};
+use crate::layers::{self as lay, limit_features, routes_buttons, routes_features};
+use crate::limits::Limits;
 use crate::offers;
-use crate::panel::{Effect, Env, Model};
-use crate::settings::Settings;
+use crate::panel::{Effect, Env, Miss, Model};
+use crate::routes::{Found, Routes};
 use crate::state::ResultState;
 use crate::text;
+use crate::wind_store::{WindStore, Winds};
 use dhruva_plugin_sdk::dhruva::plugin::chart_query as wit;
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::LatLon as GeoLatLon;
@@ -34,8 +37,17 @@ thread_local! {
     static STATE: RefCell<ResultState> = RefCell::new(ResultState::new());
     /// What the panel shows.
     static MODEL: RefCell<Model> = RefCell::new(Model::new());
+    /// The plugin's own copy of the wind.
+    static WIND: RefCell<WindStore<'static>> = RefCell::new(WindStore::load(&StorageFiles));
     /// The boats kept in the folder.
     static BOATS: RefCell<Boats> = RefCell::new(Boats::default());
+    /// The routes of the trip.
+    static ROUTES: RefCell<Routes> = RefCell::new(Routes::default());
+    /// The routes as the chart has them now, so they are sent only when
+    /// they change.
+    static DRAWN: RefCell<Option<Routes>> = const { RefCell::new(None) };
+    /// Which places the charts said are on land, so each is asked once.
+    static LAND: RefCell<Vec<(Pos, bool)>> = const { RefCell::new(Vec::new()) };
 }
 
 #[cfg(feature = "test-probe")]
@@ -82,6 +94,54 @@ fn pos_of(p: LatLon) -> Pos {
     }
 }
 
+/// The field store as the host gives it.
+struct LiveFields;
+
+impl FieldSource for LiveFields {
+    fn list_fields(&self) -> Result<Vec<fields::FieldInfo>, HostError> {
+        patiently(fields::list_fields)
+    }
+
+    fn read_grid(
+        &self,
+        field_id: &str,
+        area: fields::Bbox,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<fields::GridSet, HostError> {
+        fields::read_grid(field_id, area, from_ms, to_ms)
+    }
+}
+
+/// Time a call spends copying: what is left waits for the next call.
+const COPY_MS: u128 = 500;
+
+/// Copies the forecasts that wait into the folder, one after the other while
+/// the call has time; a full disk only means they are not kept.
+fn keep_wind() {
+    let now = now_ms();
+    WIND.with(|w| {
+        let mut w = w.borrow_mut();
+        w.prune(now);
+        let started = Instant::now();
+        loop {
+            match w.keep_next(&LiveFields, now) {
+                Ok(true) if started.elapsed().as_millis() < COPY_MS => {}
+                Ok(_) => break,
+                Err(e) => {
+                    warn(format!("Cannot keep the wind: {e}"));
+                    break;
+                }
+            }
+        }
+    });
+}
+
+/// The forecasts on this device: the store's and the copies.
+fn list_winds() -> Result<Vec<fields::FieldInfo>, HostError> {
+    WIND.with(|w| Winds::new(&LiveFields, w, now_ms()).list_fields())
+}
+
 /// What the panel needs now: the boat, the boats kept and the forecasts
 /// that cover the start. Best effort: a refusal is "none".
 fn env() -> Env {
@@ -97,25 +157,93 @@ fn env() -> Env {
     let start = MODEL
         .with(|m| m.borrow().plan().from)
         .or(boat_fix)
+        // with neither, where the route shown began: its wind still matters
+        .or_else(|| ROUTES.with(|r| r.borrow().picked().map(|f| f.spec.start)))
         .map(|p| GeoLatLon {
             lat_deg: p.lat_deg,
             lon_deg: p.lon_deg,
         });
-    let forecasts: Vec<ForecastInfo> = match (start, patiently(fields::list_fields)) {
-        (Some(at), Ok(list)) => wind_choices(&list, at)
+    let leave = MODEL.with(|m| m.borrow().plan().leave_ms).unwrap_or(now);
+    let (mut forecasts, mut other_times) = (Vec::new(), Vec::new());
+    let mut route_winds = Vec::new();
+    let began = ROUTES.with(|r| r.borrow().picked().map(|f| f.spec.start));
+    if let (Some(at), Ok(list)) = (start, list_winds()) {
+        forecasts = wind_choices(&list, at, leave)
             .iter()
             .map(ForecastInfo::from)
-            .collect(),
-        _ => Vec::new(),
-    };
+            .collect::<Vec<_>>();
+        other_times = winds_at(&list, at)
+            .iter()
+            .map(ForecastInfo::from)
+            .filter(|f| forecasts.iter().all(|x| x.field_id != f.field_id))
+            .collect();
+        if let Some(p) = began {
+            let at = GeoLatLon {
+                lat_deg: p.lat_deg,
+                lon_deg: p.lon_deg,
+            };
+            route_winds = winds_at(&list, at).iter().map(ForecastInfo::from).collect();
+        }
+    }
     Env {
         boat_fix,
         now_ms: now,
         boats: BOATS.with(|b| b.borrow().clone()),
         forecasts,
+        other_times,
+        route_winds,
         gps_old: boat.old,
-        settings: Settings::parse(&settings::get()),
+        limits: Limits::load(&StorageFiles, Some(&settings::get())),
+        routes: ROUTES.with(|r| r.borrow().clone()),
+        on_land: MODEL
+            .with(|m| m.borrow().plan().places())
+            .into_iter()
+            .filter(|p| on_land(*p))
+            .collect(),
     }
+}
+
+/// Places remembered; past it the oldest is asked again.
+const LAND_CACHE: usize = 64;
+
+/// Do the charts say this place is on land? Only a detailed chart is
+/// believed: the world map alone is too coarse near a shore, and a run
+/// there says for itself what is wrong. No answer is not a yes.
+fn on_land(at: Pos) -> bool {
+    if let Some(known) = LAND.with(|l| {
+        l.borrow()
+            .iter()
+            .find(|(p, _)| *p == at)
+            .map(|(_, land)| *land)
+    }) {
+        return known;
+    }
+    let place = LatLon {
+        lat_deg: at.lat_deg,
+        lon_deg: at.lon_deg,
+    };
+    let here = wit::Segment {
+        from: place,
+        to: place,
+    };
+    let options = wit::CheckOptions {
+        min_depth_m: 0.0,
+        clearance_m: 0.0,
+    };
+    let Ok(answer) = chart_query::check_segments(&[here], options) else {
+        return false;
+    };
+    let land = answer
+        .first()
+        .is_some_and(|a| a.class == wit::SegmentClass::Land && !a.base_map_only);
+    LAND.with(|l| {
+        let mut l = l.borrow_mut();
+        if l.len() >= LAND_CACHE {
+            l.remove(0);
+        }
+        l.push((at, land));
+    });
+    land
 }
 
 fn set_panel(env: &Env) {
@@ -142,47 +270,76 @@ fn set_layer(id: &str, features: Vec<Feature>) {
 
 /// The circles and gates, as soon as they are set.
 fn show_limits() {
-    let marks = MODEL.with(|m| m.borrow().marks());
+    let marks = ROUTES.with(|r| MODEL.with(|m| m.borrow().marks(&r.borrow())));
     set_layer(lay::LIMITS, limit_features(&marks));
 }
 
-/// The route of the last result, on the chart.
-fn show_route() {
-    let features = MODEL.with(|m| {
-        m.borrow()
-            .last_result()
-            .map(|s| route_features(&s.route))
-            .unwrap_or_default()
-    });
-    set_layer(lay::ROUTE, features);
+/// The routes of the trip on the chart, and the button that names when
+/// the picked one arrives.
+fn show_routes() {
+    let routes = ROUTES.with(|r| r.borrow().clone());
+    if DRAWN.with(|d| d.borrow().as_ref() == Some(&routes)) {
+        return;
+    }
+    let features = routes_features(&routes);
+    let sent = if features.is_empty() {
+        patiently(|| layers::remove_layer(lay::ROUTE))
+    } else {
+        let data = timed_layers::TimedLayerData {
+            layer: lay::ROUTE.to_string(),
+            features,
+        };
+        patiently(|| timed_layers::set_timed_layer(&data))
+    };
+    let buttons = routes_buttons(&routes);
+    let set = patiently(|| ui::set_chart_buttons(&buttons));
+    if let Err(e) = sent.as_ref().and(set.as_ref()) {
+        warn(format!("Cannot show the routes: {e:?}"));
+        return;
+    }
+    DRAWN.with(|d| *d.borrow_mut() = Some(routes));
+}
+
+/// The routes and their button go from the chart.
+fn hide_routes() {
+    let _ = patiently(|| layers::remove_layer(lay::ROUTE));
+    let _ = patiently(|| ui::set_chart_buttons(&[]));
+    DRAWN.with(|d| *d.borrow_mut() = None);
 }
 
 /// The panel says what the state is, the layers follow.
 fn show_all() {
-    let env = env();
-    STATE.with(|s| {
-        MODEL.with(|m| {
-            m.borrow_mut()
-                .set_stale(s.borrow().freshness() == crate::state::Freshness::Stale)
-        })
-    });
-    set_panel(&env);
+    set_panel(&env());
     show_limits();
 }
 
 /// Compute: starts the job. The job runs after this press returns; a
 /// refusal is a short line on the panel.
-fn start_compute(spec: &crate::job::RunSpec) {
-    let Ok(json) = serde_json::to_string(spec) else {
+/// `again` names the routes this job's runs take the place of.
+fn start_compute(batch: &BatchSpec, again: &[String]) {
+    let Ok(json) = serde_json::to_string(batch) else {
         return;
     };
-    let args = [("spec".to_string(), Value::Text(json))];
+    let mut args = vec![("spec".to_string(), Value::Text(json))];
+    if !again.is_empty() {
+        let letters = again.join(",");
+        args.push(("again".to_string(), Value::Text(letters)));
+    }
     if let Err(e) = jobs::start(offers::JOB_COMPUTE, &args) {
         let busy = matches!(e, HostError::Busy);
         if !busy {
             warn(format!("Cannot start the job: {e:?}"));
         }
         MODEL.with(|m| m.borrow_mut().start_refused(busy));
+        return;
+    }
+    // The person was told a new trip clears the routes of the one before.
+    let new_trip = ROUTES.with(|r| {
+        let r = r.borrow();
+        batch.runs.first().is_some_and(|s| !r.same_trip(s))
+    });
+    if new_trip {
+        clear_all();
     }
 }
 
@@ -223,8 +380,12 @@ fn pick_boat() {
 }
 
 /// Save as route: a draft the person approves. Nothing is activated.
-fn save_route() {
-    let Some(d) = MODEL.with(|m| m.borrow().last_result().and_then(route_draft)) else {
+fn save_route(letter: char) {
+    let found = ROUTES.with(|r| {
+        let r = r.borrow();
+        r.all().iter().find(|f| f.letter == letter).cloned()
+    });
+    let Some(d) = found.and_then(|f| route_draft(&f.summary)) else {
         return;
     };
     let points: Vec<route_drafts::RoutePoint> = d
@@ -241,10 +402,7 @@ fn save_route() {
         })
         .collect();
     match route_drafts::propose_route(&d.name, &points, Some(&d.note)) {
-        Ok(_) => {
-            MODEL.with(|m| m.borrow_mut().mark_drafted());
-            keep_last();
-        }
+        Ok(id) => ROUTES.with(|r| r.borrow_mut().set_draft(letter, id)),
         Err(e) => {
             warn(format!("Cannot save the route: {e:?}"));
             MODEL.with(|m| {
@@ -255,28 +413,18 @@ fn save_route() {
     }
 }
 
-/// Keeps the last result (and whether it is in drafts) in the folder.
-fn keep_last() {
-    let last = MODEL.with(|m| {
-        let m = m.borrow();
-        m.last_result().map(|s| Last {
-            saved_ms: now_ms(),
-            drafted: m.is_drafted(),
-            summary: s.clone(),
-        })
-    });
-    if let Some(l) = last
-        && let Err(e) = l.save(&StorageFiles)
-    {
+/// Keeps the routes of the trip in the folder.
+fn keep_routes() {
+    if let Err(e) = ROUTES.with(|r| r.borrow().save(&StorageFiles)) {
         warn(format!("Cannot keep the result: {e}"));
     }
 }
 
 fn clear_all() {
-    for id in [lay::ISOCHRONES, lay::ROUTE] {
-        let _ = layers::remove_layer(id);
-    }
-    let _ = StorageFiles.remove("last.json");
+    let _ = patiently(|| layers::remove_layer(lay::ISOCHRONES));
+    hide_routes();
+    ROUTES.with(|r| r.borrow_mut().clear());
+    keep_routes();
     MODEL.with(|m| m.borrow_mut().forget_result());
     STATE.with(|s| *s.borrow_mut() = ResultState::new());
 }
@@ -350,7 +498,7 @@ impl ChartCalls for WasmHost {
 
 impl FieldSource for WasmHost {
     fn list_fields(&self) -> Result<Vec<fields::FieldInfo>, HostError> {
-        patiently(fields::list_fields)
+        list_winds()
     }
 
     fn read_grid(
@@ -360,7 +508,9 @@ impl FieldSource for WasmHost {
         from_ms: i64,
         to_ms: i64,
     ) -> Result<fields::GridSet, HostError> {
-        fields::read_grid(field_id, area, from_ms, to_ms)
+        WIND.with(|w| {
+            Winds::new(&LiveFields, w, now_ms()).read_grid(field_id, area, from_ms, to_ms)
+        })
     }
 }
 
@@ -377,23 +527,78 @@ fn text_arg<'a>(args: &'a [Arg], name: &str) -> Result<&'a str, String> {
     }
 }
 
+/// A run of the job ended: if it can be offered it is kept, in the place
+/// of the routes `replaces` if it was found again. `several`: it is one of a
+/// comparison, so the route shown stays. A cancelled or failed run leaves
+/// the routes as they were.
+fn route_ended(spec: Option<&RunSpec>, done: &Done, replaces: Option<&str>, several: bool) {
+    #[cfg(feature = "test-probe")]
+    LAST_SUMMARY.with(|s| {
+        *s.borrow_mut() = serde_json::to_string(&done.summary).unwrap_or_default();
+    });
+    if !done.summary.is_offered() {
+        return;
+    }
+    STATE.with(|s| s.borrow_mut().finished(done.used.clone()));
+    if let Some(spec) = spec {
+        let found =
+            BOATS.with(|b| Found::of(spec.clone(), done.summary.clone(), &b.borrow(), now_ms()));
+        ROUTES.with(|r| {
+            let mut r = r.borrow_mut();
+            let picked = r.picked().map(|f| f.letter);
+            match replaces {
+                Some(l) if r.same_trip(&found.spec) => r.replace_group(l, found),
+                _ => {
+                    r.keep(found);
+                    if let Some(l) = picked.filter(|_| several) {
+                        r.pick(l);
+                    }
+                }
+            }
+        });
+        keep_routes();
+    }
+}
+
+/// "Route here" on a tapped place: it is where to go, and the panel opens.
+fn route_here(command: &str, action: UiAction) {
+    let UiAction::SetPosition(place) = action else {
+        return;
+    };
+    if command != offers::COMMAND_ROUTE_HERE {
+        return;
+    }
+    MODEL.with(|m| m.borrow_mut().route_here(place.at, place.name));
+    if let Err(e) = patiently(|| ui::open_panel(offers::PANEL)) {
+        warn(format!("Cannot open the panel: {e:?}"));
+    }
+    // a run's panel is the run's to draw
+    if !MODEL.with(|m| m.borrow().is_running()) {
+        set_panel(&env());
+        show_limits();
+    }
+}
+
 struct Routing;
 
 impl Guest for Routing {
     fn init(_ctx: InitContext) -> Result<Offers, String> {
         let files = StorageFiles;
         BOATS.with(|b| *b.borrow_mut() = Boats::load(&files));
-        // The last result is still there after a restart, with its age.
-        let restored = Last::load(&files);
-        if let Some(l) = restored {
-            MODEL.with(|m| {
-                let mut m = m.borrow_mut();
-                m.finish(l.summary, Some((now_ms() - l.saved_ms).max(0)));
-                if l.drafted {
-                    m.mark_drafted();
-                }
-            });
-            show_route();
+        // The routes are still there after a restart, with their age.
+        ROUTES.with(|r| *r.borrow_mut() = Routes::load(&files));
+        // what an older version kept
+        let _ = files.remove("last.json");
+        if ROUTES.with(|r| r.borrow().picked().is_some()) {
+            MODEL.with(|m| m.borrow_mut().show_routes());
+            show_routes();
+        }
+        // The plan of a run that never ended is still wanted.
+        if let Some(saved) = keep::load_plan(&files) {
+            let winds: Vec<ForecastInfo> = list_winds()
+                .map(|l| all_winds(&l).iter().map(ForecastInfo::from).collect())
+                .unwrap_or_default();
+            MODEL.with(|m| m.borrow_mut().restore_plan(saved, &winds));
         }
         // A run mark left behind: the run was cut short, the app was in the
         // background (the plugin cannot tell it from other stops).
@@ -401,26 +606,69 @@ impl Guest for Routing {
             keep::clear_running(&files);
             MODEL.with(|m| m.borrow_mut().background_stop());
         }
+        keep_wind();
         show_all();
         Ok(offers::offers())
     }
 
-    fn on_event(_e: Event) {}
+    // A draft was approved, dismissed or ran out.
+    fn on_event(e: Event) {
+        let Event::DraftResult(d) = e else {
+            return;
+        };
+        if ROUTES.with(|r| r.borrow_mut().draft_answered(&d.draft, d.approved)) {
+            keep_routes();
+            set_panel(&env());
+        }
+    }
 
-    fn on_ui(_panel: String, node: String, action: UiAction) {
-        let mut env = env();
+    fn on_ui(panel: String, node: String, action: UiAction) {
+        // what came before the plugin started, or did not fit a call
+        keep_wind();
+        if panel == offers::PLACE_PANEL {
+            route_here(&node, action);
+            return;
+        }
+        let env = env();
         let effects = MODEL.with(|m| m.borrow_mut().act(&env, &node, action));
         for e in effects {
             match e {
-                Effect::Start(spec) => start_compute(&spec),
+                Effect::Start(batch) => start_compute(&batch, &[]),
+                Effect::Again(batch, letters) => start_compute(&batch, &letters),
+                Effect::Pick(l) => {
+                    ROUTES.with(|r| r.borrow_mut().pick(l));
+                    keep_routes();
+                    show_routes();
+                }
+                Effect::Remove(l) => {
+                    ROUTES.with(|r| r.borrow_mut().remove(l));
+                    keep_routes();
+                    show_routes();
+                    if ROUTES.with(|r| r.borrow().all().is_empty()) {
+                        MODEL.with(|m| m.borrow_mut().forget_result());
+                    }
+                }
                 Effect::PickBoat => pick_boat(),
-                Effect::ChooseBoat(i) => BOATS.with(|b| b.borrow_mut().choose(&StorageFiles, i)),
-                Effect::Save => save_route(),
-                Effect::Clear => clear_all(),
+                Effect::ChooseBoat(b) => {
+                    let chosen = BOATS.with(|x| x.borrow_mut().choose_spec(&StorageFiles, b));
+                    if let Err(e) = chosen {
+                        MODEL.with(|m| m.borrow_mut().set_note(Level::Warning, &e));
+                    }
+                }
+                Effect::SaveLimits(l) => {
+                    if let Err(e) = l.save(&StorageFiles) {
+                        warn(format!("Cannot keep the limits: {e}"));
+                    }
+                }
+                Effect::Save(l) => save_route(l),
+                Effect::Clear => {
+                    keep::drop_plan(&StorageFiles);
+                    clear_all();
+                }
             }
         }
-        env.boats = BOATS.with(|b| b.borrow().clone());
-        set_panel(&env);
+        // as things are after the press: the boat, the places, the wind
+        set_panel(&self::env());
         show_limits();
     }
 
@@ -454,35 +702,73 @@ impl Guest for Routing {
                 MODEL.with(|m| m.borrow_mut().start_run(job));
                 // the last run's lines go; the new isochrones come
                 let _ = patiently(|| layers::remove_layer(lay::ISOCHRONES));
-                let _ = patiently(|| layers::remove_layer(lay::ROUTE));
+                hide_routes();
                 set_panel(&Env::bare(now_ms()));
-                let result = run_compute(&host, spec);
-                keep::clear_running(&StorageFiles);
-                match result {
-                    Ok(done) => {
-                        #[cfg(feature = "test-probe")]
-                        LAST_SUMMARY.with(|s| {
-                            *s.borrow_mut() =
-                                serde_json::to_string(&done.summary).unwrap_or_default();
-                        });
-                        let offered = done.summary.is_offered();
-                        MODEL.with(|m| m.borrow_mut().finish(done.summary.clone(), None));
-                        // Only a result is kept; a cancelled or failed run
-                        // leaves the last result as it was.
-                        if offered {
-                            STATE.with(|s| s.borrow_mut().finished(done.used.clone()));
-                            keep_last();
-                            show_route();
-                        }
-                        show_all();
-                        done.summary.answer().map(Value::Text)
-                    }
-                    Err(e) => {
-                        MODEL.with(|m| m.borrow_mut().fail(&e));
-                        show_all();
-                        Err(e)
-                    }
+                let runs =
+                    serde_json::from_str::<BatchSpec>(spec).map_or_else(|_| Vec::new(), |b| b.runs);
+                if let Some(first) = runs.first() {
+                    let env = env();
+                    let plan = MODEL.with(|m| m.borrow_mut().plan_to_keep(&env, first));
+                    keep::save_plan(&StorageFiles, &plan);
                 }
+                let again: Vec<&str> = text_arg(&args, "again")
+                    .map(|a| a.split(',').collect())
+                    .unwrap_or_default();
+                // the one line the job answers with
+                let mut said: Option<Result<String, String>> = None;
+                let mut statuses = Vec::new();
+                let result = run_batch(&host, spec, &mut |i, done| {
+                    said = Some(done.summary.answer());
+                    statuses.push((i, done.summary.status.clone()));
+                    route_ended(runs.get(i), done, again.get(i).copied(), runs.len() > 1);
+                });
+                keep::clear_running(&StorageFiles);
+                keep::drop_plan(&StorageFiles);
+                // the search lines were for the run, however it ended
+                let _ = patiently(|| layers::remove_layer(lay::ISOCHRONES));
+                let (mut misses, mut cancelled) = (Vec::new(), false);
+                let answer = match result {
+                    Ok(batch) => {
+                        cancelled = batch.cancelled;
+                        misses = batch
+                            .failed
+                            .iter()
+                            .map(|(i, why)| Miss {
+                                status: statuses
+                                    .iter()
+                                    .find(|(j, _)| j == i)
+                                    .map_or_else(|| "error".to_string(), |(_, s)| s.clone()),
+                                message: why.clone(),
+                            })
+                            .collect();
+                        match said {
+                            _ if runs.len() > 1 && !batch.done.is_empty() => {
+                                Ok(text::routes_found(batch.done.len()))
+                            }
+                            Some(a) if a.is_ok() || batch.done.is_empty() => a,
+                            _ => Err(batch
+                                .failed
+                                .first()
+                                .map_or_else(|| text::CANCELLED.to_string(), |(_, w)| w.clone())),
+                        }
+                    }
+                    Err(e) => Err(e),
+                };
+                // a run with no summary at all shows why
+                if let Err(why) = &answer
+                    && misses.is_empty()
+                    && !cancelled
+                {
+                    misses.push(Miss {
+                        status: "error".to_string(),
+                        message: why.clone(),
+                    });
+                }
+                let have = ROUTES.with(|r| !r.borrow().all().is_empty());
+                MODEL.with(|m| m.borrow_mut().finish(have, &misses, cancelled));
+                show_routes();
+                show_all();
+                answer.map(Value::Text)
             }
             #[cfg(feature = "test-probe")]
             offers::JOB_TEST_GOLDEN => test_golden(&args),
@@ -504,7 +790,10 @@ impl TimeGuest for Routing {
         let changed = match e {
             TimeEvent::FieldReplaced(id) => STATE.with(|s| s.borrow_mut().field_replaced(&id)),
             TimeEvent::FieldDropped(id) => STATE.with(|s| s.borrow_mut().field_dropped(&id)),
-            TimeEvent::FieldsChanged => true,
+            TimeEvent::FieldsChanged => {
+                keep_wind();
+                true
+            }
             _ => false,
         };
         if changed {
@@ -553,7 +842,7 @@ fn test_seed(args: &[Arg]) -> Result<Value, String> {
         part: 0,
         run_time_ms,
         valid_times_ms: set.valid_times_ms.clone(),
-        source: "GFS test".to_string(),
+        source: text_arg(args, "source").unwrap_or("GFS test").to_string(),
     };
     fields::publish(&meta, &set.grids)
         .map(Value::Text)

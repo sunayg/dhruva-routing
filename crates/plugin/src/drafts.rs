@@ -7,7 +7,7 @@
 //! course change over 10°, one every 6 h, and every stop and via mark).
 
 use crate::job::Summary;
-use crate::progress::clock_text;
+use crate::panel::round_5_min;
 use crate::text;
 
 /// The longest note the host takes, characters.
@@ -67,19 +67,19 @@ pub fn route_draft(s: &Summary) -> Option<DraftRoute> {
         // the route stops where the forecast ends: not the end it was asked for
         p.name.get_or_insert_with(|| text::FORECAST_END.to_string());
     }
-    let leave = clock_text(s.departure_ms);
-    let last = clock_text(s.draft.points[s.draft.points.len() - 1].time_ms);
-    let mut note = if short {
-        // never an arrival time for a route that does not arrive
-        text::draft_note_short(&leave, s.short_nm.map(|n| n.round() as i64))
+    let note = if short {
+        // never how long it takes for a route that does not arrive
+        text::draft_note_short(s.short_nm)
     } else {
-        text::draft_note(&leave, &last)
+        let end_ms = s.draft.points[s.draft.points.len() - 1].time_ms;
+        text::duration((round_5_min(end_ms) - s.departure_ms + 30_000) / 60_000)
     };
-    if s.unchecked_legs > 0 {
-        note.push_str(" · ");
-        note.push_str(&text::depth_unknown_legs(s.unchecked_legs));
-    }
-    let note: String = note.chars().take(MAX_NOTE_CHARS).collect();
+    // the check line is never the part that is cut
+    let way = text::way_line(&s.way);
+    let room = MAX_NOTE_CHARS.saturating_sub(way.chars().count() + 3);
+    let mut note: String = note.chars().take(room).collect();
+    note.push_str(" · ");
+    note.push_str(&way);
     Some(DraftRoute {
         name: s.draft.name.clone(),
         note,

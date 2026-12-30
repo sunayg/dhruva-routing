@@ -5,8 +5,11 @@
 mod common;
 
 use common::*;
+use dhruva_plugin_sdk::dhruva::plugin::chart_query::Segment as WitSegment;
+use dhruva_plugin_sdk::dhruva::plugin::types::LatLon as WitLatLon;
 use routing_plugin::drafts::{MAX_NOTE_CHARS, route_draft};
 use routing_plugin::job::run_compute;
+use routing_plugin::way::Way;
 
 fn stop_summary() -> routing_plugin::job::Summary {
     let h = FakeHost::uniform_w();
@@ -35,12 +38,12 @@ fn stops_are_named_with_their_stay_and_every_point_has_a_time() {
 }
 
 #[test]
-fn the_draft_has_a_name_and_a_short_note_with_the_times() {
+fn the_draft_has_a_name_and_a_short_note() {
     let s = stop_summary();
     let d = route_draft(&s).unwrap();
-    assert!(d.name.starts_with("Weather route to "), "{}", d.name);
-    assert!(d.note.starts_with("Leave "), "{}", d.note);
-    assert!(d.note.contains(" · arrive "), "{}", d.note);
+    assert_eq!(d.name, "Weather route to End, 3 legs");
+    assert!(d.note.starts_with(char::is_numeric), "{}", d.note);
+    assert!(d.note.contains(" min · "), "{}", d.note);
     assert!(d.note.chars().count() <= MAX_NOTE_CHARS);
 }
 
@@ -79,8 +82,7 @@ fn short_summary() -> routing_plugin::job::Summary {
 fn a_route_cut_by_the_forecast_says_it_stops_short_and_not_that_it_arrives() {
     let s = short_summary();
     let d = route_draft(&s).expect("what there is can be saved");
-    assert!(d.note.starts_with("Leave "), "{}", d.note);
-    assert!(d.note.contains(" nm short"), "{}", d.note);
+    assert!(d.note.contains(" nm short · "), "{}", d.note);
     assert!(
         !d.note.contains("arrive"),
         "no arrival time for a route that does not arrive: {}",
@@ -106,43 +108,87 @@ fn a_route_cut_by_the_forecast_says_it_stops_short_and_not_that_it_arrives() {
 }
 
 #[test]
-fn a_route_with_unchecked_legs_says_depth_unknown_in_the_note() {
-    let mut s = stop_summary();
-    s.unchecked_legs = 31;
-    let d = route_draft(&s).unwrap();
-    assert!(d.note.ends_with("31 legs depth unknown"), "{}", d.note);
-    assert!(d.note.contains(" · arrive "), "{}", d.note);
-    s.unchecked_legs = 1;
-    assert!(
-        route_draft(&s)
-            .unwrap()
-            .note
-            .ends_with("1 leg depth unknown")
-    );
-    s.unchecked_legs = 0;
-    let note = route_draft(&s).unwrap().note;
-    assert!(!note.contains("depth"), "{note}");
-    // a short route with unchecked legs says both
-    let mut short = short_summary();
-    short.unchecked_legs = 4;
-    let note = route_draft(&short).unwrap().note;
-    assert!(
-        note.contains("nm short") && note.ends_with("4 legs depth unknown"),
-        "{note}"
-    );
-}
-
-#[test]
 fn the_ends_name_is_in_the_drafts_name_instead_of_end() {
     let h = FakeHost::uniform_w();
     let s = run_compute(&h, &uniform_w_spec(r#","end_name":"Cowes""#))
         .unwrap()
         .summary;
     let d = route_draft(&s).unwrap();
-    assert!(d.name.starts_with("Weather route to Cowes "), "{}", d.name);
+    assert_eq!(d.name, "Weather route to Cowes");
     assert_eq!(d.points.last().unwrap().name.as_deref(), Some("Cowes"));
     // without one it is still "End"
     let s = run_compute(&h, &uniform_w_spec("")).unwrap().summary;
     let d = route_draft(&s).unwrap();
-    assert!(d.name.starts_with("Weather route to End "), "{}", d.name);
+    assert_eq!(d.name, "Weather route to End");
+}
+
+#[test]
+fn the_draft_note_says_the_same_about_the_way() {
+    let mut s = stop_summary();
+    for way in [Way::Clear, Way::DepthUnknown { nm: 4.2 }, Way::NotChecked] {
+        s.way = way;
+        let d = route_draft(&s).expect("a draft");
+        let line = routing_plugin::text::way_line(&way);
+        assert!(d.note.ends_with(&line), "{}", d.note);
+        assert!(
+            d.note.ends_with("Not for primary navigation."),
+            "{}",
+            d.note
+        );
+        assert!(d.note.chars().count() <= MAX_NOTE_CHARS);
+    }
+}
+
+/// The list, the draft and the job say one figure (dhruva-nav #275).
+#[test]
+fn how_far_short_is_rounded_the_same_everywhere() {
+    let mut s = short_summary();
+    s.short_nm = Some(3.4);
+    let d = route_draft(&s).unwrap();
+    assert!(d.note.starts_with("4 nm short · "), "{}", d.note);
+    assert_eq!(
+        routing_plugin::text::stops_short_of(3.4),
+        "stops 4 nm short"
+    );
+}
+
+// The draft's own legs are checked before a route is said or offered: a
+// draft leg joins points that are not neighbours on the route.
+
+fn draft_leg_turns_bad(silent: bool) -> routing_plugin::job::Summary {
+    let h = FakeHost::uniform_w();
+    let s = run_compute(&h, &uniform_w_spec("")).unwrap().summary;
+    let route: Vec<(f64, f64)> = s.route.iter().map(|p| (p.lat_deg, p.lon_deg)).collect();
+    // a chord of the draft that is not a leg of the route
+    let chord = s
+        .draft
+        .points
+        .windows(2)
+        .map(|w| [(w[0].lat_deg, w[0].lon_deg), (w[1].lat_deg, w[1].lon_deg)])
+        .find(|c| !route.windows(2).any(|r| r == c))
+        .expect("a thinned chord");
+    let [from, to] = chord.map(|(lat_deg, lon_deg)| WitLatLon { lat_deg, lon_deg });
+    let h = FakeHost::uniform_w();
+    h.turns_bad.set(Some((WitSegment { from, to }, silent)));
+    let s = run_compute(&h, &uniform_w_spec("")).unwrap().summary;
+    assert!(
+        h.turns_bad_asked.get() > 1,
+        "the draft leg was not asked again"
+    );
+    s
+}
+
+#[test]
+fn a_draft_leg_over_land_offers_no_route_and_no_draft() {
+    let s = draft_leg_turns_bad(false);
+    assert_eq!(s.status, "route-unsafe", "{}", s.message);
+    assert!(!s.is_offered());
+    assert!(route_draft(&s).is_none());
+}
+
+#[test]
+fn a_draft_leg_the_charts_do_not_answer_offers_nothing() {
+    let s = draft_leg_turns_bad(true);
+    assert_eq!(s.status, "charts-failed", "{}", s.message);
+    assert!(route_draft(&s).is_none());
 }

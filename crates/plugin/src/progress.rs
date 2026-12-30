@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the job says while it runs (design §7.4): two stage lines before
 //! the first isochrone ("Loading weather…", "Checking charts…"), then
-//! "<time> · <n> nm to go", and once the run has passed 10 s a time-left
-//! estimate, rounded.
-//!
-//! Times are in UTC and say so: the plugin does not know the user's time
-//! zone (gap G18).
+//! "<n> nm to go", and once the run has passed 10 s a time-left estimate,
+//! rounded. No time of day: the plugin does not know the user's zone.
 
 use crate::job::JobIo;
 use crate::layers::{IsoLayer, Throttle};
@@ -29,17 +26,6 @@ pub fn day_name(ms: i64) -> &'static str {
     DAYS[(ms.div_euclid(DAY_MS) + 3).rem_euclid(7) as usize]
 }
 
-/// "Wed 14:00 UTC".
-pub fn clock_text(ms: i64) -> String {
-    let rem = ms.rem_euclid(DAY_MS);
-    let day = day_name(ms);
-    format!(
-        "{day} {:02}:{:02} UTC",
-        rem / 3_600_000,
-        rem % 3_600_000 / 60_000
-    )
-}
-
 fn nm_text(nm: f64) -> String {
     if nm < 10.0 {
         format!("{nm:.1}")
@@ -48,13 +34,9 @@ fn nm_text(nm: f64) -> String {
     }
 }
 
-/// "Wed 14:00 UTC · 182 nm to go", with " · 2 min left" if known.
-pub fn progress_line(time_ms: i64, nm_to_go: f64, left_s: Option<f64>) -> String {
-    let mut s = format!(
-        "{} · {}",
-        clock_text(time_ms),
-        text::to_go(&nm_text(nm_to_go))
-    );
+/// "182 nm to go", with " · 2 min left" if known.
+pub fn progress_line(nm_to_go: f64, left_s: Option<f64>) -> String {
+    let mut s = text::to_go(&nm_text(nm_to_go));
     if let Some(left) = left_s {
         s.push_str(" · ");
         s.push_str(&left_text(left));
@@ -116,6 +98,8 @@ pub struct Reporter<'a> {
     leg_nm: Vec<f64>,
     total_nm: f64,
     leg: usize,
+    /// This leg is being run again, with short steps: it takes far longer.
+    again: bool,
     /// Steps of the legs finished, and the last step seen in this one.
     steps_before: u32,
     last_leg_step: u32,
@@ -123,6 +107,8 @@ pub struct Reporter<'a> {
     last_said_s: f64,
     /// The fronts of the run so far, and when the layer may next change.
     iso: IsoLayer,
+    /// How many fronts there were when this leg started.
+    leg_fronts: usize,
     layer_gate: Throttle,
     /// A front came that the layer does not show yet.
     layer_stale: bool,
@@ -141,11 +127,13 @@ impl<'a> Reporter<'a> {
             leg_nm: leg_nm.to_vec(),
             total_nm: leg_nm.iter().sum(),
             leg: 0,
+            again: false,
             steps_before: 0,
             last_leg_step: 0,
             last_step: None,
             last_said_s: 0.0,
             iso: IsoLayer::new(),
+            leg_fronts: 0,
             layer_gate: Throttle::new(LAYER_GAP_S),
             layer_stale: false,
         }
@@ -202,6 +190,12 @@ impl Control for Reporter<'_> {
         }
         self.last_step = Some(step);
         self.last_said_s = now;
+        if self.again {
+            // no fraction: it starts over, and the panel shows the words
+            // only for a line without one
+            self.io.report(None, text::SEARCHING_CLOSER);
+            return;
+        }
         let after_nm: f64 = self.leg_nm.iter().skip(self.leg + 1).sum();
         let to_go = p.nm_to_go + after_nm;
         let left = time_left_s(now, step, self.total_nm, to_go);
@@ -212,8 +206,7 @@ impl Control for Reporter<'_> {
                 .is_finite()
                 .then(|| p.fraction.clamp(0.0, 1.0) as f32)
         };
-        self.io
-            .report(fraction, &progress_line(p.time_ms, to_go, left));
+        self.io.report(fraction, &progress_line(to_go, left));
     }
 }
 
@@ -223,6 +216,18 @@ impl TripControl for Reporter<'_> {
             self.steps_before += self.last_leg_step;
         }
         self.leg = leg;
+        self.again = false;
         self.last_leg_step = 0;
+        self.leg_fronts = self.iso.len();
+    }
+
+    fn leg_again(&mut self, _leg: usize) {
+        self.again = true;
+        // said at once: the first front of the second run can be slow
+        self.io.report(None, text::SEARCHING_CLOSER);
+        self.last_step = None;
+        self.last_leg_step = 0;
+        self.iso.truncate(self.leg_fronts);
+        self.layer_stale = true;
     }
 }

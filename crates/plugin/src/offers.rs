@@ -10,6 +10,10 @@ use dhruva_plugin_sdk::prelude::*;
 pub const PANEL: &str = "routing";
 /// The routing run (a job: it reads fields, asks the charts and computes).
 pub const JOB_COMPUTE: &str = "compute";
+/// The button on a tapped place.
+pub const COMMAND_ROUTE_HERE: &str = "route-here";
+/// The name a press on a tapped place arrives under.
+pub const PLACE_PANEL: &str = "chart-place";
 /// The result's state: `none`, `fresh` or `stale`.
 pub const COMMAND_STATUS: &str = "status";
 /// Test only: publish a `.wgrid` wind as the plugin's own field.
@@ -38,6 +42,7 @@ pub fn offers() -> Offers {
         panels: vec![PanelInfo {
             id: PANEL.to_string(),
             title: text::PANEL_TITLE.to_string(),
+            menu: true,
         }],
         commands: vec![
             CommandInfo {
@@ -46,6 +51,13 @@ pub fn offers() -> Offers {
                 effect: EffectClass::Computes,
                 is_job: true,
                 takes_position: false,
+            },
+            CommandInfo {
+                name: COMMAND_ROUTE_HERE.to_string(),
+                title: text::ROUTE_HERE.to_string(),
+                effect: EffectClass::Reads,
+                is_job: false,
+                takes_position: true,
             },
             // The result's state ("none", "fresh" or "stale"), for tests
             // and for the panel.
@@ -57,9 +69,10 @@ pub fn offers() -> Offers {
                 takes_position: false,
             },
         ],
-        settings_schema: Some(crate::settings::schema()),
-        // Told when a field the run read is replaced or dropped.
-        wants: vec![EventKind::FieldsChanged],
+        settings_schema: None,
+        // Told when a field the run read is replaced or dropped, and what
+        // became of a draft.
+        wants: vec![EventKind::FieldsChanged, EventKind::DraftResult],
     };
     // Test commands live in the `test-probe` component only.
     #[cfg(feature = "test-probe")]

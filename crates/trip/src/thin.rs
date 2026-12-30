@@ -4,7 +4,7 @@
 //! Thinning: the isochrones of finished legs, and the draft route.
 
 use crate::gate::{Frame, norm};
-use crate::sun::{civil_from_days, day_of};
+use crate::sun::day_of;
 use crate::{Draft, DraftKind, DraftPoint, LegResult, PointKind, Trip, TripPoint};
 use isochrone::geo::{LatLon, gc_bearing_deg, gc_distance_nm};
 use isochrone::hazards::{CheckOptions, Hazards, Segment, SegmentClass};
@@ -176,8 +176,9 @@ fn stray(p: &[ThinPoint], a: usize, b: usize) -> (f64, usize) {
 /// between the kept points strays more than `tolerance_nm` from the points
 /// dropped (so a slow drift cannot cut a corner), and every chord is then
 /// checked with the hazards (circles included); one that touches land or
-/// shallows gets the dropped point that strays most added back, until it is
-/// clear or has no points left to add. Never gives a chord the hazards
+/// shallows, or is worse than the worst of the legs it replaces (uncharted
+/// over charted), gets the dropped point that strays most added back, until
+/// it passes or has no points left to add. Never gives a chord the hazards
 /// refuse unless the route's own segment was refused.
 pub fn thin_route_checked(
     p: &[ThinPoint],
@@ -209,6 +210,19 @@ pub fn thin_route_checked(
             );
             // a wrong-length answer is not trusted: keep the points
             split = r.len() != 1 || r[0].class.rank() >= SegmentClass::Shallow.rank();
+            // nor a chord worse than every leg it replaces
+            if !split && r[0].class.rank() > 0 {
+                let legs: Vec<Segment> = p[a..=b]
+                    .windows(2)
+                    .map(|w| Segment {
+                        from: w[0].at,
+                        to: w[1].at,
+                    })
+                    .collect();
+                let had = hazards.check_segments(&legs, options);
+                let worst = had.iter().map(|c| c.class.rank()).max();
+                split = had.len() != legs.len() || worst < Some(r[0].class.rank());
+            }
         }
         if split {
             set.insert(k);
@@ -222,9 +236,6 @@ pub fn thin_route_checked(
 // ---------------------------------------------------------------- text ----
 
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
 
 /// "Wed 07:00 UTC".
 pub fn format_time(t_ms: i64) -> String {
@@ -236,11 +247,6 @@ pub fn format_time(t_ms: i64) -> String {
         minutes / 60,
         minutes % 60
     )
-}
-
-fn format_date(t_ms: i64) -> String {
-    let (_, m, d) = civil_from_days(day_of(t_ms));
-    format!("{d} {}", MONTHS[(m.clamp(1, 12) - 1) as usize])
 }
 
 /// "12 h", "1 h 30 min", "45 min".
@@ -272,11 +278,11 @@ pub fn build_draft(
     tolerance_nm: f64,
 ) -> Draft {
     let end_name = trip.end_name.clone().unwrap_or_else(|| "End".to_string());
-    let date = format_date(trip.departure_ms);
+    // no date: a plugin does not know the person's day
     let name = if total_legs <= 1 {
-        format!("Weather route to {end_name} {date}")
+        format!("Weather route to {end_name}")
     } else {
-        format!("Weather route to {end_name}, {total_legs} legs, {date}")
+        format!("Weather route to {end_name}, {total_legs} legs")
     };
 
     // the joined route; each leg's first point is the last of the one before

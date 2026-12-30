@@ -530,11 +530,8 @@ fn thinned_route_keeps_stops_and_vias() {
         2
     );
     assert!(d.note.chars().count() <= 300);
-    assert!(
-        d.name.contains("Ponta") && d.name.contains("4 legs"),
-        "{}",
-        d.name
-    );
+    // no date: a plugin does not know the person's day
+    assert_eq!(d.name, "Weather route to Ponta, 4 legs");
     // times never go backwards
     assert!(d.points.windows(2).all(|p| p[0].time_ms <= p[1].time_ms));
     // no kept point is more than 6 h from the one before (a stay counts)
