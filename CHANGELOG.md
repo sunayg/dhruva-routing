@@ -10,6 +10,7 @@
 - Keeps its own copy of the forecast, so it works with the weather plugin
   switched off.
 - Stops, and marks passed to port or starboard.
+- From, To and each stop are marked on the chart as soon as they are picked.
 - Checked against chart land and depths. Legs with unchecked depth are dashed.
 - Names the boat, stop or destination that is too close to land or in shallow
   water.

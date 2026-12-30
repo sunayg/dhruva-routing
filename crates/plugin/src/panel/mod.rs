@@ -27,13 +27,14 @@ use crate::job::{
     BatchSpec, BoatSpec, ForecastInfo, Pos, RunSpec, SideSpec, Summary, WaypointSpec, WindSpec,
 };
 use crate::keep::Boats;
-use crate::layers::Mark;
+use crate::layers::{Mark, Place};
 use crate::limits::Limits;
 use crate::routes::{Found, MAX_ROUTES, Routes};
 use crate::text;
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::LatLon as GeoLatLon;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 86_400_000;
@@ -894,15 +895,29 @@ impl Model {
 
     // ------------------------------------------------------------ marks
 
+    /// The route looked at, whose places the chart shows and not the
+    /// plan's: the plan may have changed since, or be empty after a restart.
+    fn shown_route<'a>(&self, routes: &'a Routes) -> Option<&'a Found> {
+        match &self.view {
+            View::Results | View::Details(_) | View::Compare => routes.picked(),
+            _ => None,
+        }
+    }
+
+    /// The stops of the route looked at, or of the plan.
+    fn shown_rows(&self, routes: &Routes) -> Cow<'_, [Row]> {
+        match self.shown_route(routes) {
+            Some(f) => Cow::Owned(f.spec.waypoints.iter().map(row_from).collect()),
+            None => Cow::Borrowed(&self.plan.rows),
+        }
+    }
+
     /// The circles and gate lines to draw. Before a run: those the person
-    /// has set. After: the circles, and the gates the run made.
+    /// has set. After: the route's circles, and the gates the run made.
     pub fn marks(&self, routes: &Routes) -> Vec<Mark> {
         let mut out = Vec::new();
-        let done = match &self.view {
-            View::Results | View::Details(_) | View::Compare => routes.picked().map(|f| &f.summary),
-            _ => None,
-        };
-        for r in &self.plan.rows {
+        let done = self.shown_route(routes).map(|f| &f.summary);
+        for r in self.shown_rows(routes).iter() {
             match (r.kind, r.b) {
                 (StopKind::Port | StopKind::Starboard, _) => out.push(Mark::Circle {
                     at: geo(r.at),
@@ -927,6 +942,37 @@ impl Model {
                         lon_deg: g.b_lon_deg,
                     },
                 });
+            }
+        }
+        out
+    }
+
+    /// The places to mark: From, To and each stop but the gates. A start at
+    /// the boat is marked only for a route found: the boat has moved on.
+    pub fn places(&self, env: &Env) -> Vec<Place> {
+        let (from, to) = match self.shown_route(&env.routes) {
+            Some(f) => (Some(f.spec.start), Some(f.spec.end)),
+            None => (self.plan.from, self.plan.to),
+        };
+        let place = |id: String, at: Pos, symbol, label: String| Place {
+            id,
+            at: geo(at),
+            symbol,
+            label,
+        };
+        let mut out = Vec::new();
+        if let Some(at) = from {
+            let label = text::FROM.to_string();
+            out.push(place("from".into(), at, PluginSymbol::Dot, label));
+        }
+        if let Some(at) = to {
+            let label = text::TO.to_string();
+            out.push(place("to".into(), at, PluginSymbol::Flag, label));
+        }
+        for (i, r) in self.shown_rows(&env.routes).iter().enumerate() {
+            if r.kind != StopKind::Gate {
+                let name = r.name(i).chars().take(MAX_NAME_CHARS).collect();
+                out.push(place(format!("stop{i}"), r.at, PluginSymbol::Dot, name));
             }
         }
         out

@@ -11,7 +11,7 @@ use crate::fields::{FieldSource, all_winds, wind_choices, winds_at};
 use crate::gps;
 use crate::job::{BatchSpec, Done, ForecastInfo, Host, JobIo, Pos, RunSpec, run_batch};
 use crate::keep::{self, Boats, Files};
-use crate::layers::{self as lay, limit_features, routes_buttons, routes_features};
+use crate::layers::{self as lay, limit_features, place_features, routes_buttons, routes_features};
 use crate::limits::Limits;
 use crate::offers;
 use crate::panel::{Effect, Env, Miss, Model};
@@ -268,10 +268,16 @@ fn set_layer(id: &str, features: Vec<Feature>) {
     }
 }
 
-/// The circles and gates, as soon as they are set.
-fn show_limits() {
-    let marks = ROUTES.with(|r| MODEL.with(|m| m.borrow().marks(&r.borrow())));
-    set_layer(lay::LIMITS, limit_features(&marks));
+/// The places, circles and gates, as soon as they are set.
+fn show_limits(env: &Env) {
+    let features = MODEL.with(|m| {
+        let m = m.borrow();
+        let mut features = limit_features(&m.marks(&env.routes));
+        // on top of the circles
+        features.extend(place_features(&m.places(env)));
+        features
+    });
+    set_layer(lay::LIMITS, features);
 }
 
 /// The routes of the trip on the chart, and the button that names when
@@ -309,8 +315,9 @@ fn hide_routes() {
 
 /// The panel says what the state is, the layers follow.
 fn show_all() {
-    set_panel(&env());
-    show_limits();
+    let env = env();
+    set_panel(&env);
+    show_limits(&env);
 }
 
 /// Compute: starts the job. The job runs after this press returns; a
@@ -574,8 +581,9 @@ fn route_here(command: &str, action: UiAction) {
     }
     // a run's panel is the run's to draw
     if !MODEL.with(|m| m.borrow().is_running()) {
-        set_panel(&env());
-        show_limits();
+        let env = env();
+        set_panel(&env);
+        show_limits(&env);
     }
 }
 
@@ -668,8 +676,9 @@ impl Guest for Routing {
             }
         }
         // as things are after the press: the boat, the places, the wind
-        set_panel(&self::env());
-        show_limits();
+        let env = self::env();
+        set_panel(&env);
+        show_limits(&env);
     }
 
     fn run_command(name: String, args: Vec<Arg>) -> Result<Value, String> {
@@ -711,6 +720,8 @@ impl Guest for Routing {
                     let plan = MODEL.with(|m| m.borrow_mut().plan_to_keep(&env, first));
                     keep::save_plan(&StorageFiles, &plan);
                 }
+                // while it runs the marks are the plan's
+                show_limits(&env());
                 let again: Vec<&str> = text_arg(&args, "again")
                     .map(|a| a.split(',').collect())
                     .unwrap_or_default();

@@ -9,6 +9,7 @@ mod common;
 mod boat;
 mod leave;
 mod limits;
+mod marks;
 mod pages;
 mod plan;
 mod result;

@@ -382,8 +382,8 @@ fn a_run_sets_the_run_panel_the_isochrones_then_the_result_and_the_route() {
             .iter()
             .all(|f| matches!(f.role, ColourRole::Primary | ColourRole::Caution))
     );
-    // the stop is on the chart's limits? (a stop has no circle) none drawn
-    assert!(kit.layer("limits").is_none() || kit.layer("limits").unwrap().features.is_empty());
+    // the route's own places are marked (the run had a stop at Cowes)
+    assert_eq!(marks(&kit), ["From", "To", "Cowes"]);
     // the panel now shows the result
     assert_eq!(figure_titles(&kit), ["Arrive", "Time", "Distance"]);
     assert!(texts(&kit).contains(&"Save as route".to_string()));
@@ -460,7 +460,7 @@ fn a_mark_to_round_draws_its_circle_as_soon_as_it_is_set() {
     )
     .unwrap();
     press(&mut kit, "back");
-    assert!(kit.layer("limits").is_none());
+    assert_eq!(marks(&kit), ["Point 1"]);
     pick(&mut kit, "stops", "stop0");
     pick(&mut kit, "kind", "port");
     let l = kit.layer("limits").expect("the circle");
@@ -839,6 +839,82 @@ fn every_page_is_taken_by_the_app_with_no_warning() {
         fine(&kit);
         press(&mut kit, "back");
     }
+}
+
+// ---------------------------------------------------- places on the chart
+
+/// The names of the places marked on the chart, in order.
+fn marks(kit: &Kit) -> Vec<String> {
+    kit.layer("limits")
+        .map(|l| {
+            l.features
+                .iter()
+                .filter_map(|f| match &f.geometry {
+                    Geometry::Point { label, .. } => label.clone(),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn set_place(kit: &mut Kit, id: &str, lat_deg: f64, lon_deg: f64, name: Option<&str>) {
+    kit.ui(
+        "routing",
+        id,
+        UiAction::SetPosition(PickedPlace {
+            at: at(lat_deg, lon_deg),
+            name: name.map(str::to_string),
+        }),
+    )
+    .unwrap();
+}
+
+#[test]
+fn each_picked_place_is_marked_at_once() {
+    let d = dir("kp-marks");
+    let mut kit = builder(&d.0).start().unwrap();
+    assert!(marks(&kit).is_empty());
+    kit.press_place("route-here", at(49.99, -3.4), Some("Cowes"))
+        .unwrap();
+    assert_eq!(marks(&kit), ["To"]);
+    set_place(&mut kit, "from", 50.0, -5.0, None);
+    assert_eq!(marks(&kit), ["From", "To"]);
+    set_place(&mut kit, "addStop", 50.0, -4.2, Some("Pier"));
+    assert_eq!(marks(&kit), ["From", "To", "Pier"]);
+    press(&mut kit, "rm");
+    assert_eq!(marks(&kit), ["From", "To"]);
+    press(&mut kit, "useboat");
+    assert_eq!(marks(&kit), ["To"]);
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn the_marks_follow_the_route_the_restart_and_clear() {
+    let d = dir("kp-marks-run");
+    {
+        let mut kit = ready(&d);
+        leave_at(&mut kit, T0);
+        press(&mut kit, "find");
+        // from the route's own places: it started at the boat
+        assert_eq!(marks(&kit), ["From", "To"]);
+    }
+    let mut kit = builder(&d.0).start().unwrap();
+    assert_eq!(marks(&kit), ["From", "To"]);
+    // after a restart nothing is planned
+    press(&mut kit, "clear");
+    assert!(kit.layer("limits").is_none(), "{:?}", marks(&kit));
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn clear_leaves_the_marks_of_the_plan() {
+    let d = dir("kp-marks-clear");
+    let mut kit = ready(&d);
+    leave_at(&mut kit, T0);
+    press(&mut kit, "find");
+    press(&mut kit, "clear");
+    assert_eq!(marks(&kit), ["To"]);
 }
 
 // ------------------------------------------------------- a tapped place
