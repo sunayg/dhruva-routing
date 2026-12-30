@@ -659,13 +659,22 @@ fn boat_from(host: &dyn Host, boat: &BoatSpec) -> Result<BoatModel, String> {
     sail(polar)
 }
 
+/// The shortest and longest step when the step follows the water (design
+/// §3.3), seconds.
+const MIN_STEP_S: f64 = 300.0;
+const MAX_STEP_S: f64 = 3.0 * 3600.0;
+
 /// The settings of a run: Dhruva's own new-route defaults, then what the
 /// request says.
 pub fn config_for(spec: &RunSpec, boat: BoatModel) -> Config {
     let mut cfg = Config::new_route_defaults(boat);
-    if let Some(s) = spec.delta_time_s {
-        cfg.step = Step::Fixed(s);
-    }
+    cfg.step = match spec.delta_time_s {
+        Some(s) => Step::Fixed(s),
+        None => Step::FollowWater {
+            min_s: MIN_STEP_S,
+            max_s: MAX_STEP_S,
+        },
+    };
     cfg.currents = spec.currents;
     if let Some(d) = spec.min_depth_m {
         cfg.hazard.min_depth_m = d;
