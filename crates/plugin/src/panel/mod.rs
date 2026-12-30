@@ -660,6 +660,12 @@ fn back(title: &str) -> Node {
     quiet("back", &text::back(title))
 }
 
+/// A button that saves the picked route. The hint lets the app save at once
+/// when it is pressed; an older app ignores it and asks.
+fn save_btn(label: &str, style: ButtonStyle) -> Node {
+    btn("save", label, style).hint("saves", "route")
+}
+
 /// In the place of Save: sent to drafts, or approved there.
 fn sent(f: &Found) -> Option<Node> {
     if f.saved {

@@ -132,9 +132,9 @@ impl Model {
             // a route that stops short is saved quietly, as on its own page
             let save = sent(f).unwrap_or_else(|| {
                 if short_of(&f.summary).is_some() {
-                    quiet("save", text::SAVE_PART)
+                    save_btn(text::SAVE_PART, ButtonStyle::Normal).hint("look", "quiet")
                 } else {
-                    btn("save", &text::save_letter(f.letter), ButtonStyle::Primary)
+                    save_btn(&text::save_letter(f.letter), ButtonStyle::Primary)
                 }
             });
             let details = btn("details", text::DETAILS, ButtonStyle::Normal);

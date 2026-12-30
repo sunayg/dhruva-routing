@@ -385,6 +385,91 @@ fn the_trip_time_is_the_real_one_not_the_rounded_arrivals() {
     assert!(matches!(&d[2], Cell::Text(t) if t == "33 min"));
 }
 
+/// Every button of a tree.
+fn buttons<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
+    if matches!(n.kind, UiKind::Button(_)) {
+        out.push(n);
+    }
+    n.children.iter().for_each(|c| buttons(c, out));
+}
+
+#[test]
+fn every_save_button_says_so_and_no_other_does() {
+    let short = |f: &mut Found| {
+        f.summary.status = "forecast-ended".into();
+        f.summary.arrival_ms = None;
+        f.summary.short_nm = Some(3.0);
+    };
+    let newer = |mut env: Env| {
+        let mut w = forecast("w2");
+        w.run_time_ms += 6 * H;
+        env.forecasts = vec![w];
+        env.now_ms = T0 + H;
+        env
+    };
+    let drafted = |mut env: Env| {
+        env.routes.set_draft('A', "d1".into());
+        env
+    };
+    let saved = |mut env: Env| {
+        env.routes.set_draft('A', "d1".into());
+        env.routes.draft_answered("d1", true);
+        env
+    };
+    let mut two_short = env_of(2);
+    let mut r = found(result_summary(), T0, 7);
+    short(&mut r);
+    two_short.routes.replace('A', r);
+    // each state, and whether it offers Save
+    let states = [
+        ("one", env_of(1), false, true),
+        ("one short", env_one(short), false, true),
+        ("one newer", newer(env_of(1)), false, true),
+        ("one short newer", newer(env_one(short)), false, true),
+        ("one in drafts", drafted(env_of(1)), false, false),
+        ("one saved", saved(env_of(1)), false, false),
+        ("saved newer", newer(saved(env_of(1))), false, false),
+        ("list", env_of(2), false, true),
+        ("list short", two_short, false, true),
+        ("list newer", newer(env_of(2)), false, true),
+        ("list in drafts", drafted(env_of(2)), false, false),
+        ("list saved", saved(env_of(2)), false, false),
+        ("details of many", env_of(2), true, true),
+        ("details newer", newer(env_of(2)), true, true),
+    ];
+    for (name, env, details, offers) in states {
+        let mut m = shown();
+        if details {
+            m.act(&env, "details", UiAction::Press);
+        }
+        let tree = m.tree(&env);
+        let mut all = Vec::new();
+        buttons(&tree, &mut all);
+        let mut saves = 0;
+        for b in all {
+            let UiKind::Button(ref u) = b.kind else {
+                unreachable!()
+            };
+            let hinted = b.hints.contains(&("saves".into(), "route".into()));
+            let mut m = shown();
+            if details {
+                m.act(&env, "details", UiAction::Press);
+            }
+            let does = matches!(
+                m.act(&env, &b.id, UiAction::Press).as_slice(),
+                [Effect::Save(_)]
+            );
+            assert_eq!(hinted, does, "{name}: {}", u.label);
+            if hinted {
+                saves += 1;
+                assert_eq!(u.label.split(' ').next(), Some("Save"), "{name}");
+                assert_eq!(b.off, None, "{name}");
+            }
+        }
+        assert_eq!(saves, usize::from(offers), "{name}");
+    }
+}
+
 // -------------------------------------------------------------------- list
 
 #[test]
@@ -933,6 +1018,22 @@ fn an_approved_one_says_saved() {
         assert_eq!(button(&t, "save").label, "Saved");
         assert!(off_of(&t, "save").is_some(), "off");
         assert!(m.act(&env, "save", UiAction::Press).is_empty());
+    }
+}
+
+#[test]
+fn an_undone_save_can_be_saved_again() {
+    for n in [1, 2] {
+        let mut env = env_of(n);
+        env.routes.set_draft('A', "d1".into());
+        env.routes.draft_answered("d1", true);
+        // the app takes the save back
+        assert!(env.routes.draft_answered("d1", false));
+        let mut m = shown();
+        assert!(button(&m.tree(&env), "save").label.starts_with("Save "));
+        assert_eq!(m.act(&env, "save", UiAction::Press), [Effect::Save('A')]);
+        // once
+        assert!(!env.routes.draft_answered("d1", false));
     }
 }
 

@@ -312,12 +312,14 @@ impl Model {
             }
             b
         } else if newer {
-            vec![main("again", text::FIND_AGAIN), quiet("save", text::SAVE)]
+            let save = save_btn(text::SAVE, ButtonStyle::Normal).hint("look", "quiet");
+            vec![main("again", text::FIND_AGAIN), save]
         } else if short.is_some() {
-            vec![main("edit", text::CHANGE), quiet("save", text::SAVE_PART)]
+            let save = save_btn(text::SAVE_PART, ButtonStyle::Normal).hint("look", "quiet");
+            vec![main("edit", text::CHANGE), save]
         } else {
             vec![
-                main("save", text::SAVE_AS_ROUTE),
+                save_btn(text::SAVE_AS_ROUTE, ButtonStyle::Primary),
                 normal("edit", text::CHANGE),
             ]
         };
