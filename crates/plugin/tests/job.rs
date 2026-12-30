@@ -1030,3 +1030,29 @@ fn busy_charts_before_the_search_still_say_they_are_being_checked() {
     );
     assert!(t[1..4].iter().all(|t| t == "Checking charts…"), "{t:?}");
 }
+
+/// The search must not get slower for being shown.
+#[test]
+fn showing_the_search_asks_the_charts_nothing_and_changes_no_number() {
+    let host = |shown: bool| {
+        let mut h = FakeHost::uniform_w();
+        h.charts = Some(island_charts());
+        h.shows_nothing = !shown;
+        // each call takes a while, so that seconds go by
+        h.call_s = 0.3;
+        h
+    };
+    let (seen, blind) = (host(true), host(false));
+    let a = run(&seen, &uniform_w_spec("")).unwrap();
+    let b = run(&blind, &uniform_w_spec("")).unwrap();
+    assert_eq!(a.status, "reached", "{}", a.message);
+    assert_eq!(seen.chart_calls.get(), blind.chart_calls.get());
+    assert_eq!(a.digest, b.digest);
+    assert!(blind.layers.borrow().is_empty());
+    let layers = seen.layers.borrow();
+    assert!(layers.len() > 5, "{layers:?}");
+    assert!(
+        layers.windows(2).all(|w| w[1].0 - w[0].0 >= 1.0 - 1e-9),
+        "at most once a second: {layers:?}"
+    );
+}
