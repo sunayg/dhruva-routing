@@ -1433,3 +1433,111 @@ fn the_isochrones_and_the_switch_are_remembered_over_a_restart() {
     assert!(kit.layer("route").is_none());
     assert!(!d.0.join("isochrones.json").exists());
 }
+
+// ------------------------------------------------- presses during a search
+
+fn press_in_job(kit: &mut Kit, id: &str, action: UiAction) {
+    kit.press_during_job("routing", id, action);
+}
+
+/// "Route here" on a tapped place, while the job runs.
+fn route_here_in_job(kit: &mut Kit) {
+    let place = PickedPlace {
+        at: LatLon {
+            lat_deg: 49.99,
+            lon_deg: -3.6,
+        },
+        name: Some("Fowey".into()),
+    };
+    kit.press_during_job("chart-place", "route-here", UiAction::SetPosition(place));
+}
+
+/// The plan is up, with Fowey as where to go.
+fn goes_to_fowey(kit: &Kit) {
+    let p = panel(kit);
+    match &find(&p, "to")
+        .unwrap_or_else(|| panic!("{:?}", ids(kit)))
+        .kind
+    {
+        UiKind::Position { name, .. } => assert_eq!(name.as_deref(), Some("Fowey")),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn logged(kit: &Kit) -> Vec<String> {
+    kit.logs().into_iter().map(|l| l.text).collect()
+}
+
+#[test]
+fn the_switch_pressed_during_a_search_works_at_once_and_is_remembered() {
+    let d = dir("kp-mid");
+    let mut kit = ready(&d);
+    press_in_job(&mut kit, "isochrones", UiAction::SetBool(false));
+    run_job(&mut kit, 1);
+    // taken by the job: the panel it drew says off, and no search line
+    // was sent
+    assert_eq!(switch(&kit), Some(false));
+    assert_eq!(isochrone_lines(&kit), 0);
+    assert_eq!(kit.layer_replacements("route"), 1, "only the picture");
+    drop(kit);
+    let kit = builder(&d.0).start().unwrap();
+    assert_eq!(switch(&kit), Some(false));
+}
+
+#[test]
+fn another_press_during_a_search_is_done_when_it_ends() {
+    let d = dir("kp-late");
+    let mut kit = ready(&d);
+    route_here_in_job(&mut kit);
+    // and in order: this Find route was on a page since left, and a job
+    // cannot start one: nothing is said
+    press_in_job(&mut kit, "find", UiAction::Press);
+    let s = run_job(&mut kit, 1);
+    assert_eq!(s.status, "reached", "{}", s.message);
+    goes_to_fowey(&kit);
+    assert_eq!(kit.opened_panels(), ["routing"]);
+    assert!(kit.started_jobs().is_empty());
+    let t = texts(&kit);
+    assert!(
+        !t.iter()
+            .any(|l| l.contains("Could not") || l.contains("Already")),
+        "{t:?}"
+    );
+    assert!(
+        !logged(&kit).iter().any(|l| l.contains("Cannot")),
+        "{:?}",
+        logged(&kit)
+    );
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn a_press_is_not_lost_when_the_job_fails() {
+    let d = dir("kp-late-fail");
+    // no forecast: the job gives an error
+    let mut kit = builder(&d.0).start().unwrap();
+    route_here_in_job(&mut kit);
+    let polar = "gone.pol";
+    kit.job(
+        1,
+        "compute",
+        &[("spec", Value::Text(batch_of(&spec(polar))))],
+    )
+    .unwrap_err();
+    goes_to_fowey(&kit);
+}
+
+#[test]
+fn the_switch_changes_nothing_in_the_result() {
+    let d = dir("kp-same");
+    let mut kit = ready(&d);
+    let on = run_job(&mut kit, 1);
+    set_switch(&mut kit, false);
+    let off = run_job(&mut kit, 2);
+    press_in_job(&mut kit, "isochrones", UiAction::SetBool(true));
+    let pressed = run_job(&mut kit, 3);
+    assert_eq!(switch(&kit), Some(true));
+    assert!(!on.digest.is_empty());
+    assert_eq!(on, off);
+    assert_eq!(on, pressed);
+}

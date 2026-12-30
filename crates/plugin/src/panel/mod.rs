@@ -10,7 +10,8 @@
 //! does not know it.
 //!
 //! **Cancel** while a run goes is the host's: the progress node carries the
-//! job's id, and a press cannot reach the plugin while its job holds it.
+//! job's id. The job takes the other presses: it does the Isochrones switch
+//! at once and keeps the rest for its end.
 
 mod boat;
 mod compare;

@@ -24,8 +24,8 @@ use crate::wind_store::{WindStore, Winds};
 use dhruva_plugin_sdk::dhruva::plugin::chart_query as wit;
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::LatLon as GeoLatLon;
-use std::cell::RefCell;
-use std::time::Instant;
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 
 fn warn(text: String) {
     log::log(&LogLine {
@@ -50,6 +50,8 @@ thread_local! {
     /// The routes and the lines under them as the chart has them now, so
     /// they are sent only when they change.
     static DRAWN: RefCell<Option<(Routes, Vec<Front>)>> = const { RefCell::new(None) };
+    /// Presses a job took that wait for its end, in order.
+    static LATE: RefCell<Vec<PanelPress>> = const { RefCell::new(Vec::new()) };
     /// What the charts said of the places picked.
     static CHECKER: RefCell<Checker> = RefCell::new(Checker::default());
 }
@@ -438,6 +440,10 @@ fn clear_all() {
     STATE.with(|s| *s.borrow_mut() = ResultState::new());
 }
 
+/// How often a job looks for presses, and the most it takes at once.
+const PRESS_GAP: Duration = Duration::from_millis(500);
+const MAX_PRESSES: usize = 16;
+
 /// The host's side of one running job.
 struct WasmHost {
     job: u64,
@@ -446,6 +452,8 @@ struct WasmHost {
     /// chart is drawn from while the job runs.
     search: RefCell<Vec<Feature>>,
     so_far: RefCell<Vec<Feature>>,
+    /// When presses were last looked for.
+    looked: Cell<Option<Instant>>,
 }
 
 impl WasmHost {
@@ -455,7 +463,46 @@ impl WasmHost {
             started: Instant::now(),
             search: RefCell::default(),
             so_far: RefCell::default(),
+            looked: Cell::new(None),
         }
+    }
+
+    /// Takes the presses that came since the last look. The job holds the
+    /// plugin, so they would wait for its end: the Isochrones switch must
+    /// not.
+    fn take_presses(&self) {
+        if self.looked.get().is_some_and(|t| t.elapsed() < PRESS_GAP) {
+            return;
+        }
+        self.looked.set(Some(Instant::now()));
+        for _ in 0..MAX_PRESSES {
+            match jobs::wait(self.job, 0) {
+                Ok(Wake::Press(p)) => self.take(p),
+                _ => break,
+            }
+        }
+    }
+
+    /// The switch is done now; every other press is kept for the end of the
+    /// job, where it does what it would have done then.
+    fn take(&self, press: PanelPress) {
+        if press.panel == offers::PANEL && press.node == "isochrones" {
+            let env = Env::bare(now_ms());
+            let effects = MODEL.with(|m| m.borrow_mut().act(&env, &press.node, press.action));
+            for e in effects {
+                if let Effect::Isochrones(on) = e {
+                    keep_switch(on);
+                    self.draw();
+                    set_panel(&env);
+                }
+            }
+            return;
+        }
+        // only straight after the press may the panel be opened
+        if press.panel == offers::PLACE_PANEL && press.node == offers::COMMAND_ROUTE_HERE {
+            open_panel();
+        }
+        LATE.with(|l| l.borrow_mut().push(press));
     }
 
     /// While the job runs: the search lines, if the switch is on, and the
@@ -492,12 +539,14 @@ impl WasmHost {
 
 impl JobIo for WasmHost {
     fn cancelled(&self) -> bool {
+        self.take_presses();
         jobs::is_cancelled(self.job)
     }
 
     fn report(&self, fraction: Option<f32>, text: &str) {
         // Over the limit the next chart call would wait as long, so waiting
         // here costs nothing and the row never falls behind.
+        self.take_presses();
         let _ = patiently(|| jobs::progress(self.job, fraction, text));
         MODEL.with(|m| m.borrow_mut().run_report(fraction, text));
         set_panel(&Env::bare(now_ms()));
@@ -520,8 +569,8 @@ impl JobIo for WasmHost {
         crate::progress::sleep_in_slices(
             ms,
             100,
-            || jobs::is_cancelled(self.job),
-            |s| std::thread::sleep(std::time::Duration::from_millis(s)),
+            || self.cancelled(),
+            |s| std::thread::sleep(Duration::from_millis(s)),
         );
     }
 }
@@ -631,8 +680,21 @@ fn route_ended(
     letter
 }
 
-/// "Route here" on a tapped place: it is where to go, and the panel opens.
-fn route_here(command: &str, action: UiAction) {
+fn open_panel() {
+    if let Err(e) = patiently(|| ui::open_panel(offers::PANEL)) {
+        warn(format!("Cannot open the panel: {e:?}"));
+    }
+}
+
+fn keep_switch(on: bool) {
+    if let Err(e) = fronts::save_switch(&StorageFiles, on) {
+        warn(format!("Cannot keep the switch: {e}"));
+    }
+}
+
+/// "Route here" on a tapped place: it is where to go, and the panel opens
+/// (`late`: a job took the press, and opened it then).
+fn route_here(command: &str, action: UiAction, late: bool) {
     let UiAction::SetPosition(place) = action else {
         return;
     };
@@ -640,8 +702,8 @@ fn route_here(command: &str, action: UiAction) {
         return;
     }
     MODEL.with(|m| m.borrow_mut().route_here(place.at, place.name));
-    if let Err(e) = patiently(|| ui::open_panel(offers::PANEL)) {
-        warn(format!("Cannot open the panel: {e:?}"));
+    if !late {
+        open_panel();
     }
     // a run's panel is the run's to draw
     if !MODEL.with(|m| m.borrow().is_running()) {
@@ -649,6 +711,66 @@ fn route_here(command: &str, action: UiAction) {
         set_panel(&env);
         show_limits(&env);
     }
+}
+
+/// A press on a panel. `late`: a job took it, and it is done at the job's
+/// end.
+fn press(panel: &str, node: &str, action: UiAction, late: bool) {
+    // what came before the plugin started, or did not fit a call
+    keep_wind();
+    if panel == offers::PLACE_PANEL {
+        route_here(node, action, late);
+        return;
+    }
+    let env = env();
+    let effects = MODEL.with(|m| m.borrow_mut().act(&env, node, action));
+    for e in effects {
+        match e {
+            // a job cannot start a job, and a press that old is not worth
+            // a word about it
+            Effect::Start(_) | Effect::Again(..) if late => {}
+            Effect::Start(batch) => start_compute(&batch, &[]),
+            Effect::Again(batch, letters) => start_compute(&batch, &letters),
+            Effect::Pick(l) => {
+                ROUTES.with(|r| r.borrow_mut().pick(l));
+                keep_routes();
+                show_routes();
+            }
+            Effect::Remove(l) => {
+                ROUTES.with(|r| r.borrow_mut().remove(l));
+                keep_routes();
+                show_routes();
+                if ROUTES.with(|r| r.borrow().all().is_empty()) {
+                    MODEL.with(|m| m.borrow_mut().forget_result());
+                }
+            }
+            Effect::PickBoat => pick_boat(),
+            Effect::ChooseBoat(b) => {
+                let chosen = BOATS.with(|x| x.borrow_mut().choose_spec(&StorageFiles, b));
+                if let Err(e) = chosen {
+                    MODEL.with(|m| m.borrow_mut().set_note(Level::Warning, &e));
+                }
+            }
+            Effect::SaveLimits(l) => {
+                if let Err(e) = l.save(&StorageFiles) {
+                    warn(format!("Cannot keep the limits: {e}"));
+                }
+            }
+            Effect::Save(l) => save_route(l),
+            Effect::Isochrones(on) => {
+                keep_switch(on);
+                show_routes();
+            }
+            Effect::Clear => {
+                keep::drop_plan(&StorageFiles);
+                clear_all();
+            }
+        }
+    }
+    // as things are after the press: the boat, the places, the wind
+    let env = self::env();
+    set_panel(&env);
+    show_limits(&env);
 }
 
 struct Routing;
@@ -702,60 +824,7 @@ impl Guest for Routing {
     }
 
     fn on_ui(panel: String, node: String, action: UiAction) {
-        // what came before the plugin started, or did not fit a call
-        keep_wind();
-        if panel == offers::PLACE_PANEL {
-            route_here(&node, action);
-            return;
-        }
-        let env = env();
-        let effects = MODEL.with(|m| m.borrow_mut().act(&env, &node, action));
-        for e in effects {
-            match e {
-                Effect::Start(batch) => start_compute(&batch, &[]),
-                Effect::Again(batch, letters) => start_compute(&batch, &letters),
-                Effect::Pick(l) => {
-                    ROUTES.with(|r| r.borrow_mut().pick(l));
-                    keep_routes();
-                    show_routes();
-                }
-                Effect::Remove(l) => {
-                    ROUTES.with(|r| r.borrow_mut().remove(l));
-                    keep_routes();
-                    show_routes();
-                    if ROUTES.with(|r| r.borrow().all().is_empty()) {
-                        MODEL.with(|m| m.borrow_mut().forget_result());
-                    }
-                }
-                Effect::PickBoat => pick_boat(),
-                Effect::ChooseBoat(b) => {
-                    let chosen = BOATS.with(|x| x.borrow_mut().choose_spec(&StorageFiles, b));
-                    if let Err(e) = chosen {
-                        MODEL.with(|m| m.borrow_mut().set_note(Level::Warning, &e));
-                    }
-                }
-                Effect::SaveLimits(l) => {
-                    if let Err(e) = l.save(&StorageFiles) {
-                        warn(format!("Cannot keep the limits: {e}"));
-                    }
-                }
-                Effect::Save(l) => save_route(l),
-                Effect::Isochrones(on) => {
-                    if let Err(e) = fronts::save_switch(&StorageFiles, on) {
-                        warn(format!("Cannot keep the switch: {e}"));
-                    }
-                    show_routes();
-                }
-                Effect::Clear => {
-                    keep::drop_plan(&StorageFiles);
-                    clear_all();
-                }
-            }
-        }
-        // as things are after the press: the boat, the places, the wind
-        let env = self::env();
-        set_panel(&env);
-        show_limits(&env);
+        press(&panel, &node, action, false);
     }
 
     fn run_command(name: String, args: Vec<Arg>) -> Result<Value, String> {
@@ -869,6 +938,10 @@ impl Guest for Routing {
                 // the panel may say less: keep every reason in the log
                 for reason in misses.iter().filter_map(|m| m.detail.as_deref()) {
                     warn(reason.to_string());
+                }
+                // what else was pressed while the job ran, however it ended
+                for p in LATE.take() {
+                    press(&p.panel, &p.node, p.action, true);
                 }
                 answer.map(Value::Text).map_err(|f| f.to_string())
             }
