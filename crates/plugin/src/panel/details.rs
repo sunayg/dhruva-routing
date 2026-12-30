@@ -275,6 +275,10 @@ impl Model {
         for (i, line) in more.enumerate() {
             c.push(status(&format!("warn{i}"), Level::Warning, line));
         }
+        // in sight, so above the facts and the long table
+        if env.lined.contains(&f.letter) {
+            c.push(self.switch());
+        }
         if !of_many {
             let compare = pick_row(
                 "compare",
@@ -293,9 +297,6 @@ impl Model {
             UiKind::Section(text::HOUR_BY_HOUR.to_string()),
             vec![rows("hourrows", "", hour_rows(f), None)],
         ));
-        if env.lined.contains(&f.letter) {
-            c.push(self.switch());
-        }
         c.push(if of_many {
             quiet(&format!("remove{}", f.letter), text::REMOVE_THIS)
         } else {
