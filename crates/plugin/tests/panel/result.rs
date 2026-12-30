@@ -1193,3 +1193,20 @@ fn a_bad_end_among_found_routes_keeps_its_name() {
         "1 not found: Roscoff is by land"
     );
 }
+
+#[test]
+fn a_part_route_in_the_list_saves_as_quietly_as_on_its_page() {
+    let mut env = env_of(2);
+    let mut a = env.routes.all()[0].clone();
+    a.summary.status = "forecast-ended".into();
+    a.summary.arrival_ms = None;
+    a.summary.short_nm = Some(3.0);
+    env.routes.replace('A', a);
+    env.routes.pick('A');
+    let mut m = shown();
+    let t = m.tree(&env);
+    assert_eq!(button(&t, "save").label, "Save this part");
+    let quiet = ("look".to_string(), "quiet".to_string());
+    assert!(find(&t, "save").unwrap().hints.contains(&quiet));
+    assert_eq!(m.act(&env, "save", UiAction::Press), [Effect::Save('A')]);
+}

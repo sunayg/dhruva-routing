@@ -130,8 +130,14 @@ impl Model {
             c.push(status("note", *level, t));
         }
         if let Some(f) = picked {
-            let save = sent(f)
-                .unwrap_or_else(|| btn("save", &text::save_letter(f.letter), ButtonStyle::Primary));
+            // a route that stops short is saved quietly, as on its own page
+            let save = sent(f).unwrap_or_else(|| {
+                if short_of(&f.summary).is_some() {
+                    quiet("save", text::SAVE_PART)
+                } else {
+                    btn("save", &text::save_letter(f.letter), ButtonStyle::Primary)
+                }
+            });
             let details = btn("details", text::DETAILS, ButtonStyle::Normal);
             c.push(row("pin", vec![save, details]).hint("pin", "bottom"));
         }
