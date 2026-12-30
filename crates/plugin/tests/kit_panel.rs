@@ -275,15 +275,6 @@ fn kit_polar(kit: &Kit) -> String {
     format!("polars/{}", v[0])
 }
 
-/// The kit's warnings, but for the one about the `saves` hint: the
-/// dhruva-nav rev this is pinned to is older than the hint. An app that
-/// does not know a hint ignores it. Drop this when the pin knows it.
-fn warnings(kit: &Kit) -> Vec<String> {
-    let mut all = kit.warnings();
-    all.retain(|w| w != "panel \"routing\": hint \"saves\" on node \"save\" is not known");
-    all
-}
-
 #[test]
 fn at_the_start_the_plan_is_set_and_the_layers_are_offered() {
     let d = dir("kp-init");
@@ -396,7 +387,7 @@ fn a_run_sets_the_run_panel_the_isochrones_then_the_result_and_the_route() {
     // the panel now shows the result
     assert_eq!(figure_titles(&kit), ["Arrive about", "Time", "Distance"]);
     assert!(texts(&kit).contains(&"Save as route".to_string()));
-    assert_eq!(warnings(&kit), Vec::<String>::new());
+    assert_eq!(kit.warnings(), Vec::<String>::new());
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
     assert!(kit.faults().is_empty());
 }
@@ -759,7 +750,7 @@ fn when_to_leave_is_a_page_the_app_takes() {
     kit.ui("routing", "when", UiAction::SetDateTime(T0 + 3_600_000))
         .unwrap();
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-    assert_eq!(warnings(&kit), Vec::<String>::new());
+    assert_eq!(kit.warnings(), Vec::<String>::new());
 }
 
 #[test]
@@ -772,7 +763,7 @@ fn a_boat_picked_from_the_list_is_kept() {
         kit.ui("routing", "speed", UiAction::SetNumber(6.5))
             .unwrap();
         assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-        assert_eq!(warnings(&kit), Vec::<String>::new());
+        assert_eq!(kit.warnings(), Vec::<String>::new());
     }
     let kit = builder(&d.0).start().unwrap();
     assert_eq!(line(&kit, "boat").as_deref(), Some("Motor boat 6.5 kn"));
@@ -791,7 +782,7 @@ fn the_wind_page_and_wind_by_hand_are_taken_by_the_app() {
     kit.ui("routing", "when", UiAction::SetDateTime(T0 + 3_600_000))
         .unwrap();
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-    assert_eq!(warnings(&kit), Vec::<String>::new());
+    assert_eq!(kit.warnings(), Vec::<String>::new());
     press(&mut kit, "back");
     leave_at(&mut kit, T0);
     press(&mut kit, "find");
@@ -808,7 +799,7 @@ fn limits_changed_on_their_page_are_kept_and_sent() {
         kit.ui("routing", "unknown", UiAction::SetBool(true))
             .unwrap();
         assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-        assert_eq!(warnings(&kit), Vec::<String>::new());
+        assert_eq!(kit.warnings(), Vec::<String>::new());
     }
     let mut kit = ready(&d);
     leave_at(&mut kit, T0);
@@ -824,7 +815,7 @@ fn every_page_is_taken_by_the_app_with_no_warning() {
     let mut kit = ready(&d);
     let fine = |kit: &Kit| {
         assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-        assert_eq!(warnings(kit), Vec::<String>::new());
+        assert_eq!(kit.warnings(), Vec::<String>::new());
     };
     kit.ui(
         "routing",
@@ -887,7 +878,7 @@ fn route_here_fills_to_and_opens_the_panel() {
         other => panic!("{other:?}"),
     }
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-    assert_eq!(warnings(&kit), Vec::<String>::new());
+    assert_eq!(kit.warnings(), Vec::<String>::new());
 }
 
 #[test]
@@ -1044,7 +1035,7 @@ fn routes_are_compared_picked_saved_and_removed_in_the_app() {
     let letters = || folder().all().iter().map(|f| f.letter).collect::<String>();
     let fine = |kit: &Kit| {
         assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-        assert_eq!(warnings(kit), Vec::<String>::new());
+        assert_eq!(kit.warnings(), Vec::<String>::new());
     };
     pick(&mut kit, "more", "compare");
     kit.ui("routing", "every", UiAction::SetChoice(0)).unwrap();
