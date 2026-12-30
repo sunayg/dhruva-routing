@@ -13,6 +13,8 @@ jobs:
       # test kit tests run it. The dhruva-nav SDK is pinned by git rev.
       - run: cargo install wasm-tools --locked --version 1.264.0
       - run: scripts/build-plugin.sh
+      - run: sudo apt-get install -y minisign zip unzip
+      - run: scripts/test-pack.sh
       - name: The component is valid
         run: |
           for c in routing routing-probe; do
