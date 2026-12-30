@@ -345,7 +345,7 @@ fn the_compute_press_starts_the_job_and_the_panel_shows_the_result() {
         kit.progress()
     );
     // and the panel now shows the result
-    assert_eq!(figure_titles(&kit), ["Arrive", "Time", "Distance"]);
+    assert_eq!(figure_titles(&kit), ["Arrive about", "Time", "Distance"]);
     assert!(!texts(&kit).contains(&"Needs host support".to_string()));
     assert!(kit.layer("route").is_some());
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
@@ -385,7 +385,7 @@ fn a_run_sets_the_run_panel_the_isochrones_then_the_result_and_the_route() {
     // the stop is on the chart's limits? (a stop has no circle) none drawn
     assert!(kit.layer("limits").is_none() || kit.layer("limits").unwrap().features.is_empty());
     // the panel now shows the result
-    assert_eq!(figure_titles(&kit), ["Arrive", "Time", "Distance"]);
+    assert_eq!(figure_titles(&kit), ["Arrive about", "Time", "Distance"]);
     assert!(texts(&kit).contains(&"Save as route".to_string()));
     assert_eq!(kit.warnings(), Vec::<String>::new());
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
@@ -478,7 +478,7 @@ fn the_last_result_and_the_boats_survive_a_restart() {
     }
     let kit = builder(&d.0).start().unwrap();
     let t = texts(&kit);
-    assert_eq!(figure_titles(&kit), ["Arrive", "Time", "Distance"]);
+    assert_eq!(figure_titles(&kit), ["Arrive about", "Time", "Distance"]);
     assert!(
         t.contains(&"Save as route".to_string()),
         "the draft went with the restart: {t:?}"
@@ -1165,6 +1165,18 @@ fn a_dismissed_draft_can_be_saved_again_and_an_approved_one_says_saved() {
         texts(&kit)
     );
     assert!(find(&panel(&kit), "save").unwrap().off.is_some());
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+    // the app undoes the save: Save is offered again, and saves
+    kit.reject_draft(&second).unwrap();
+    assert!(
+        texts(&kit).contains(&"Save as route".to_string()),
+        "{:?}",
+        texts(&kit)
+    );
+    press(&mut kit, "save");
+    let third = kit.drafts().last().unwrap().id.clone();
+    assert_ne!(third, second);
+    kit.approve_draft(&third).unwrap();
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
     // still saved after a restart
     drop(kit);

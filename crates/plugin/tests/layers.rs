@@ -455,11 +455,11 @@ fn the_button_is_a_typed_time_and_fits() {
         );
         match (n, b[0].label.as_slice()) {
             (1, [Cell::Text(t), Cell::Time(at)]) => {
-                assert_eq!(t, "Arrive");
+                assert_eq!(t, "Arrives about");
                 assert_eq!(*at, T0 + 6 * H);
             }
             (_, [Cell::Text(t), Cell::Time(at)]) => {
-                assert_eq!(t, &format!("{n} routes, B arrives"));
+                assert_eq!(t, &format!("{n} routes, B arrives about"));
                 assert_eq!(*at, T0 + 6 * H);
             }
             (_, other) => panic!("{other:?}"),

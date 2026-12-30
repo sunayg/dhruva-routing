@@ -467,6 +467,12 @@ pub fn round_5_min(ms: i64) -> i64 {
     ms.div_euclid(STEP) * STEP + if ms.rem_euclid(STEP) > 0 { STEP } else { 0 }
 }
 
+/// How long a trip takes, to the nearest minute. From the real arrival,
+/// never the rounded one: it must say what the saved route says.
+pub fn trip_min(departure_ms: i64, arrival_ms: i64) -> i64 {
+    ((arrival_ms - departure_ms).max(0) + 30_000) / 60_000
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct RunView {
     job: u64,
@@ -652,6 +658,12 @@ fn quiet(id: &str, label: &str) -> Node {
 /// The page's title, which goes back to the plan.
 fn back(title: &str) -> Node {
     quiet("back", &text::back(title))
+}
+
+/// A button that saves the picked route. The hint lets the app save at once
+/// when it is pressed; an older app ignores it and asks.
+fn save_btn(label: &str, style: ButtonStyle) -> Node {
+    btn("save", label, style).hint("saves", "route")
 }
 
 /// In the place of Save: sent to drafts, or approved there.
