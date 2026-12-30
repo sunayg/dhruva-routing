@@ -385,6 +385,10 @@ pub trait Control {
     /// calls inside a step (so it may come more than once for a front).
     /// A caller that draws the run as it goes; the default ignores it.
     fn isochrone(&mut self, _iso: &Isochrone) {}
+    /// The way from the start to the point of the newest front that is
+    /// nearest the goal, start first. Comes once for each new front, after
+    /// [`Control::isochrone`]; the default ignores it.
+    fn best_so_far(&mut self, _track: &[LatLon]) {}
 }
 
 /// Never cancels, ignores progress.

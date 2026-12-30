@@ -7,12 +7,13 @@ mod support;
 
 use isochrone::geo::{LatLon, gc_bearing_deg, gc_destination, gc_distance_nm};
 use isochrone::hazards::NoHazards;
-use isochrone::result::{Finish, NoControl};
+use isochrone::result::{Control, Finish, NoControl, Progress};
 use isochrone::run::{Request, route};
 use support::*;
 use trip::gate::{Crossing, Gate};
 use trip::{
-    DraftKind, GateFailure, Leave, Side, Trip, TripOutcome, TripStatus, TripWarning, Waypoint, plan,
+    DraftKind, GateFailure, Leave, Side, Trip, TripControl, TripOutcome, TripStatus, TripWarning,
+    Waypoint, plan,
 };
 
 fn run(
@@ -629,4 +630,45 @@ fn round_leg_now_takes_the_fastest_crossing() {
         "crossed {:.2} nm from the mark",
         gc_distance_nm(cross, mark)
     );
+}
+
+/// Keeps the ways shown, by leg.
+#[derive(Default)]
+struct Ways(Vec<Vec<Vec<LatLon>>>);
+
+impl Control for Ways {
+    fn cancelled(&mut self) -> bool {
+        false
+    }
+    fn progress(&mut self, _: &Progress) {}
+    fn best_so_far(&mut self, track: &[LatLon]) {
+        self.0.last_mut().expect("a leg").push(track.to_vec());
+    }
+}
+
+impl TripControl for Ways {
+    fn leg_started(&mut self, _leg: usize, _legs: usize, _departure_ms: i64) {
+        self.0.push(Vec::new());
+    }
+}
+
+#[test]
+fn the_caller_is_shown_the_best_way_of_each_leg() {
+    let w = uniform_wind(6.0, 90.0, 60);
+    let start = ll(50.0, -5.0);
+    let mid = gc_destination(start, 0.0, 25.0);
+    let end = gc_destination(start, 0.0, 50.0);
+    let t = Trip::new(start, T0, vec![Waypoint::PassThrough(mid)], end);
+    let mut ways = Ways::default();
+    let out = plan(&t, &settings(), &w, &NoHazards, &mut ways);
+    assert_eq!(out.status, TripStatus::Complete);
+    assert_eq!(ways.0.len(), 2);
+    for (leg, shown) in out.legs.iter().zip(&ways.0) {
+        assert_eq!(shown.len() as u32, leg.work.isochrones);
+        for way in shown {
+            // the engine snaps positions to a fine grid (about a millimetre)
+            let first = *way.first().expect("a point");
+            assert!(gc_distance_nm(first, leg.from) < 1e-6, "{first:?}");
+        }
+    }
 }

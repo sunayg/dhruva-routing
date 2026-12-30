@@ -49,6 +49,9 @@ impl Control for Pass<'_> {
     fn isochrone(&mut self, iso: &Isochrone) {
         self.0.isochrone(iso);
     }
+    fn best_so_far(&mut self, track: &[LatLon]) {
+        self.0.best_so_far(track);
+    }
 }
 
 /// The charts, for a limited number of calls. After the last one every
