@@ -97,6 +97,7 @@
 | 1 | SAVE | Save |
 | 3 | SAVE_PART | Save this part |
 | 2 | IN_DRAFTS | In drafts |
+| 1 | SAVED | Saved |
 | 1 | DETAILS | Details |
 | 1 | CHANGE | Change |
 | 1 | CLEAR | Clear |

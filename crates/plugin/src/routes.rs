@@ -29,9 +29,13 @@ pub struct Found {
     /// The forecast's run, when a forecast was used.
     pub wind_run_ms: Option<i64>,
     pub found_ms: i64,
-    /// It was sent to drafts.
+    /// The draft sent for it that waits for a yes. Never kept: drafts are
+    /// gone after a restart.
+    #[serde(skip)]
+    pub draft: Option<String>,
+    /// A draft of it was approved.
     #[serde(default)]
-    pub drafted: bool,
+    pub saved: bool,
 }
 
 impl Found {
@@ -54,7 +58,8 @@ impl Found {
             wind,
             wind_run_ms,
             found_ms: now_ms,
-            drafted: false,
+            draft: None,
+            saved: false,
         }
     }
 }
@@ -177,10 +182,25 @@ impl Routes {
         }
     }
 
-    pub fn set_drafted(&mut self, letter: char) {
+    pub fn set_draft(&mut self, letter: char, id: String) {
         if let Some(f) = self.routes.iter_mut().find(|f| f.letter == letter) {
-            f.drafted = true;
+            f.draft = Some(id);
         }
+    }
+
+    /// The person's answer to draft `id`, or its end. True if it was a
+    /// route's.
+    pub fn draft_answered(&mut self, id: &str, approved: bool) -> bool {
+        let found = self
+            .routes
+            .iter_mut()
+            .find(|f| f.draft.as_deref() == Some(id));
+        let Some(f) = found else {
+            return false;
+        };
+        f.draft = None;
+        f.saved |= approved;
+        true
     }
 
     /// Is `spec` another way of making the trip that is kept? The time, the

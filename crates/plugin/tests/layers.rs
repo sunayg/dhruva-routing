@@ -182,7 +182,8 @@ fn found(base: &Summary, route: Vec<RoutePt>) -> Found {
         wind: "ICON 06Z".into(),
         wind_run_ms: Some(T0),
         found_ms: T0,
-        drafted: false,
+        draft: None,
+        saved: false,
     }
 }
 

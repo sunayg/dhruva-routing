@@ -392,10 +392,7 @@ fn save_route(letter: char) {
         })
         .collect();
     match route_drafts::propose_route(&d.name, &points, Some(&d.note)) {
-        Ok(_) => {
-            ROUTES.with(|r| r.borrow_mut().set_drafted(letter));
-            keep_routes();
-        }
+        Ok(id) => ROUTES.with(|r| r.borrow_mut().set_draft(letter, id)),
         Err(e) => {
             warn(format!("Cannot save the route: {e:?}"));
             MODEL.with(|m| {
@@ -604,7 +601,16 @@ impl Guest for Routing {
         Ok(offers::offers())
     }
 
-    fn on_event(_e: Event) {}
+    // A draft was approved, dismissed or ran out.
+    fn on_event(e: Event) {
+        let Event::DraftResult(d) = e else {
+            return;
+        };
+        if ROUTES.with(|r| r.borrow_mut().draft_answered(&d.draft, d.approved)) {
+            keep_routes();
+            set_panel(&env());
+        }
+    }
 
     fn on_ui(panel: String, node: String, action: UiAction) {
         // what came before the plugin started, or did not fit a call

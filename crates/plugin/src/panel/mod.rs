@@ -29,7 +29,7 @@ use crate::job::{
 use crate::keep::Boats;
 use crate::layers::Mark;
 use crate::limits::Limits;
-use crate::routes::{MAX_ROUTES, Routes};
+use crate::routes::{Found, MAX_ROUTES, Routes};
 use crate::text;
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::{LatLon as GeoLatLon, gc_distance_nm};
@@ -622,6 +622,23 @@ fn quiet(id: &str, label: &str) -> Node {
 /// The page's title, which goes back to the plan.
 fn back(title: &str) -> Node {
     quiet("back", &text::back(title))
+}
+
+/// In the place of Save: sent to drafts, or approved there.
+fn sent(f: &Found) -> Option<Node> {
+    if f.saved {
+        // off: there is nothing left to do
+        Some(btn("save", text::SAVED, ButtonStyle::Normal).off(""))
+    } else {
+        f.draft
+            .is_some()
+            .then(|| btn("save", text::IN_DRAFTS, ButtonStyle::Normal))
+    }
+}
+
+/// Whether Save still has something to do.
+fn can_save(f: &Found) -> bool {
+    !f.saved && f.draft.is_none()
 }
 
 fn column(id: &str, children: Vec<Node>) -> Node {

@@ -35,7 +35,8 @@ fn found(base: &Summary, leave_h: i64, took_h: i64, top_kn: f64) -> Found {
         wind: "ICON 06Z".into(),
         wind_run_ms: Some(T0),
         found_ms: T0,
-        drafted: false,
+        draft: None,
+        saved: false,
     }
 }
 
@@ -171,14 +172,36 @@ fn routes_come_back_after_a_restart() {
     r.add(found(&s, 0, 8, 12.0)).unwrap();
     r.add(found(&s, 1, 8, 12.0)).unwrap();
     r.pick('B');
-    r.set_drafted('B');
     r.save(&files).unwrap();
     let back = Routes::load(&files);
     assert_eq!(back, r);
-    assert_eq!(
-        back.picked().map(|f| (f.letter, f.drafted)),
-        Some(('B', true))
-    );
+    assert_eq!(back.picked().map(|f| f.letter), Some('B'));
+}
+
+#[test]
+fn a_draft_is_answered_once_by_its_id_and_approved_is_kept() {
+    let files = MemFiles::new();
+    let mut r = Routes::default();
+    r.add(found(&summary(), 0, 8, 12.0)).unwrap();
+    r.add(found(&summary(), 1, 8, 12.0)).unwrap();
+    r.set_draft('A', "d1".into());
+    r.set_draft('B', "d2".into());
+    // a draft that is not a route's changes nothing
+    assert!(!r.draft_answered("d9", true));
+    assert!(r.draft_answered("d1", true));
+    assert!(r.draft_answered("d2", false));
+    assert!(!r.draft_answered("d2", true), "once");
+    let of = |r: &Routes| {
+        r.all()
+            .iter()
+            .map(|f| (f.draft.clone(), f.saved))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of(&r), [(None, true), (None, false)]);
+    r.set_draft('B', "d3".into());
+    r.save(&files).unwrap();
+    // drafts are gone with a restart; what was approved is still saved
+    assert_eq!(of(&Routes::load(&files)), [(None, true), (None, false)]);
 }
 
 #[test]

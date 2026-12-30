@@ -300,11 +300,8 @@ impl Model {
 
         let normal = |id, label| btn(id, label, ButtonStyle::Normal);
         let main = |id, label| btn(id, label, ButtonStyle::Primary);
-        let buttons = if f.drafted {
-            vec![
-                normal("save", text::IN_DRAFTS),
-                normal("edit", text::CHANGE),
-            ]
+        let buttons = if let Some(sent) = sent(f) {
+            vec![sent, normal("edit", text::CHANGE)]
         } else if newer {
             vec![main("again", text::FIND_AGAIN), quiet("save", text::SAVE)]
         } else if short.is_some() {
@@ -330,7 +327,7 @@ impl Model {
             return Vec::new();
         };
         match (id, a) {
-            ("save", UiAction::Press) if !f.drafted => return vec![Effect::Save(letter)],
+            ("save", UiAction::Press) if can_save(f) => return vec![Effect::Save(letter)],
             ("edit", UiAction::Press) => self.change(env, letter),
             ("again", UiAction::Press) if newer_wind(f, env).is_some() => {
                 return self.again(env, vec![f]);

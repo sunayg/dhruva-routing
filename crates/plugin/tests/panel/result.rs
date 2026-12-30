@@ -305,7 +305,7 @@ fn save_proposes_the_picked_route_once() {
     let mut m = shown();
     assert_eq!(button(&m.tree(&env), "save").label, "Save B as route");
     assert_eq!(m.act(&env, "save", UiAction::Press), [Effect::Save('B')]);
-    env.routes.set_drafted('B');
+    env.routes.set_draft('B', "d1".into());
     assert_eq!(button(&m.tree(&env), "save").label, "In drafts");
     assert!(m.act(&env, "save", UiAction::Press).is_empty(), "once");
 }
@@ -876,4 +876,30 @@ fn a_run_from_an_empty_plan_keeps_the_runs_places() {
     let mut after = Model::new();
     after.restore_plan(load_plan(&files).unwrap(), &[]);
     assert_eq!(after.plan().to, Some(spec.end));
+}
+
+// ------------------------------------------------------------------ drafts
+
+#[test]
+fn a_dismissed_draft_can_be_saved_again() {
+    let mut env = env_of(1);
+    env.routes.set_draft('A', "d1".into());
+    env.routes.draft_answered("d1", false);
+    let mut m = shown();
+    assert_eq!(button(&m.tree(&env), "save").label, "Save as route");
+    assert_eq!(m.act(&env, "save", UiAction::Press), [Effect::Save('A')]);
+}
+
+#[test]
+fn an_approved_one_says_saved() {
+    for n in [1, 2] {
+        let mut env = env_of(n);
+        env.routes.set_draft('A', "d1".into());
+        env.routes.draft_answered("d1", true);
+        let mut m = shown();
+        let t = m.tree(&env);
+        assert_eq!(button(&t, "save").label, "Saved");
+        assert!(off_of(&t, "save").is_some(), "off");
+        assert!(m.act(&env, "save", UiAction::Press).is_empty());
+    }
 }

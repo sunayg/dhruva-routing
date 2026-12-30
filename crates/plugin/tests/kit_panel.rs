@@ -478,8 +478,8 @@ fn the_last_result_and_the_boats_survive_a_restart() {
     let t = texts(&kit);
     assert_eq!(figure_titles(&kit), ["Arrive", "Time", "Distance"]);
     assert!(
-        t.contains(&"In drafts".to_string()),
-        "drafted survives: {t:?}"
+        t.contains(&"Save as route".to_string()),
+        "the draft went with the restart: {t:?}"
     );
     assert!(
         kit.layer("route").is_some(),
@@ -1134,4 +1134,44 @@ fn a_cut_run_keeps_the_plan_for_run_again() {
     let mut kit = builder(&d.0).start().unwrap();
     press(&mut kit, "again");
     assert_eq!(kit.started_jobs().len(), 1, "{:?}", texts(&kit));
+}
+
+#[test]
+fn a_dismissed_draft_can_be_saved_again_and_an_approved_one_says_saved() {
+    let d = dir("kp-answer");
+    let mut kit = ready(&d);
+    run_job(&mut kit, 5);
+    press(&mut kit, "save");
+    let first = kit.drafts()[0].id.clone();
+    kit.reject_draft(&first).unwrap();
+    assert!(texts(&kit).contains(&"Save as route".to_string()));
+    press(&mut kit, "save");
+    let second = kit.drafts()[1].id.clone();
+    kit.approve_draft(&second).unwrap();
+    assert!(
+        texts(&kit).contains(&"Saved".to_string()),
+        "{:?}",
+        texts(&kit)
+    );
+    assert!(find(&panel(&kit), "save").unwrap().off.is_some());
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+    // still saved after a restart
+    drop(kit);
+    let kit = builder(&d.0).start().unwrap();
+    assert!(texts(&kit).contains(&"Saved".to_string()));
+}
+
+#[test]
+fn after_a_restart_no_route_says_in_drafts() {
+    let d = dir("kp-lost");
+    {
+        let mut kit = ready(&d);
+        run_job(&mut kit, 6);
+        press(&mut kit, "save");
+        assert!(texts(&kit).contains(&"In drafts".to_string()));
+    }
+    let kit = builder(&d.0).start().unwrap();
+    let t = texts(&kit);
+    assert!(!t.contains(&"In drafts".to_string()), "{t:?}");
+    assert!(t.contains(&"Save as route".to_string()), "{t:?}");
 }

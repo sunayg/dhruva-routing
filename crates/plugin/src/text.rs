@@ -160,6 +160,7 @@ pub const SAVE_AS_ROUTE: &str = "Save as route";
 pub const SAVE: &str = "Save";
 pub const SAVE_PART: &str = "Save this part";
 pub const IN_DRAFTS: &str = "In drafts";
+pub const SAVED: &str = "Saved";
 pub fn save_letter(l: char) -> String {
     format!("Save {l} as route")
 }
@@ -605,6 +606,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("SAVE", SAVE),
         c("SAVE_PART", SAVE_PART),
         c("IN_DRAFTS", IN_DRAFTS),
+        c("SAVED", SAVED),
         c("DETAILS", DETAILS),
         c("CHANGE", CHANGE),
         c("CLEAR", CLEAR),

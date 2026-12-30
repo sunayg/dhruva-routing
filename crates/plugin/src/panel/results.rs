@@ -119,11 +119,8 @@ impl Model {
             c.push(status("note", *level, t));
         }
         if let Some(f) = picked {
-            let save = if f.drafted {
-                btn("save", text::IN_DRAFTS, ButtonStyle::Normal)
-            } else {
-                btn("save", &text::save_letter(f.letter), ButtonStyle::Primary)
-            };
+            let save = sent(f)
+                .unwrap_or_else(|| btn("save", &text::save_letter(f.letter), ButtonStyle::Primary));
             let details = btn("details", text::DETAILS, ButtonStyle::Normal);
             c.push(row("pin", vec![save, details]).hint("pin", "bottom"));
         }
@@ -140,7 +137,7 @@ impl Model {
                     return vec![Effect::Pick(l.letter)];
                 }
             }
-            ("save", UiAction::Press) if !f.drafted => return vec![Effect::Save(f.letter)],
+            ("save", UiAction::Press) if can_save(f) => return vec![Effect::Save(f.letter)],
             ("details", UiAction::Press) => self.view = View::Details(f.letter),
             ("compare", UiAction::Press) => self.view = View::Compare,
             ("edit", UiAction::Press) => self.change(env, f.letter),

@@ -70,8 +70,9 @@ pub fn offers() -> Offers {
             },
         ],
         settings_schema: None,
-        // Told when a field the run read is replaced or dropped.
-        wants: vec![EventKind::FieldsChanged],
+        // Told when a field the run read is replaced or dropped, and what
+        // became of a draft.
+        wants: vec![EventKind::FieldsChanged, EventKind::DraftResult],
     };
     // Test commands live in the `test-probe` component only.
     #[cfg(feature = "test-probe")]
