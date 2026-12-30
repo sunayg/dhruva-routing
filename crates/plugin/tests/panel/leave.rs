@@ -157,3 +157,12 @@ fn the_caption_says_how_long_or_why_not() {
         ("In 20 min".into(), String::new(), false)
     );
 }
+
+#[test]
+fn a_far_off_time_is_told_in_days() {
+    use routing_plugin::text::in_time;
+    assert_eq!(in_time(47 * 60), "In 47 h");
+    assert_eq!(in_time(48 * 60), "In 2 days");
+    assert_eq!(in_time(390 * 60), "In 16 days");
+    assert_eq!(in_time(71 * 60), "In 3 days");
+}

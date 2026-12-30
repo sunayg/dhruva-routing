@@ -41,12 +41,13 @@ pub const NOW: &str = "Now";
 pub const DONE: &str = "Done";
 pub const WIND_UNTIL: &str = "Wind forecast until";
 pub const LEAVE_BEFORE_WIND_ENDS: &str = "Leave before the wind ends, or pick other wind";
-/// "In 3 h 20 min"; past two days the minutes say nothing.
+/// "In 3 h 20 min"; from two days on, in whole days, the nearest.
 pub fn in_time(min: i64) -> String {
     match (min / 60, min % 60) {
         (0, 0) => NOW.to_string(),
         (0, m) => format!("In {m} min"),
-        (h, m) if m == 0 || h >= 48 => format!("In {h} h"),
+        (48.., _) => format!("In {} days", min.saturating_add(720) / 1440),
+        (h, 0) => format!("In {h} h"),
         (h, m) => format!("In {h} h {m} min"),
     }
 }
