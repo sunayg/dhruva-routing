@@ -403,25 +403,56 @@ fn boat(route: &[RoutePt], out: &mut Vec<TimedFeature>) {
     }
 }
 
+/// A route's letter, `i` places along the list, apart from the others
+/// though the routes run together.
+fn letter_at(f: &Found, i: usize) -> Option<Feature> {
+    let at = along(&f.summary.route, 0.24 + 0.105 * i as f64)?;
+    Some(Feature {
+        id: None,
+        details: None,
+        role: ColourRole::Primary,
+        geometry: Geometry::Text(TextGeometry {
+            at,
+            text: f.letter.to_string(),
+        }),
+    })
+}
+
+/// A feature of these routes, on the chart whatever the chart time is: from
+/// before now (a route was found before now) and from before the earliest
+/// leaving, without a step far in the past. None with no routes.
+fn always<'a>(routes: impl Iterator<Item = &'a Found>) -> Option<impl Fn(Feature) -> TimedFeature> {
+    let since_ms = routes
+        .map(|f| f.found_ms.min(f.summary.departure_ms))
+        .min()?;
+    let from_ms = (since_ms - 60_000).max(0);
+    Some(move |feature| TimedFeature {
+        feature,
+        from_ms,
+        to_ms: ALWAYS_MS,
+    })
+}
+
+/// The routes a job has so far, while it searches for the next: all thin,
+/// each with its letter, and no boat.
+pub fn so_far_features(found: &[&Found]) -> Vec<TimedFeature> {
+    let Some(always) = always(found.iter().copied()) else {
+        return Vec::new();
+    };
+    let lines = found.iter().flat_map(|f| route_lines(f, OTHER_MM));
+    let letters = found
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| letter_at(f, i));
+    lines.chain(letters).map(always).collect()
+}
+
 /// The routes on the chart, as a timed layer: the picked one bold and on
 /// top, the others thin, each with its letter when there are several, and
 /// a boat that moves along the picked one with the time bar.
 pub fn routes_features(routes: &Routes) -> Vec<TimedFeature> {
-    // The lines are there from before now (a route was found before now)
-    // and from before the earliest leaving, without a step far in the past.
-    let Some(since_ms) = routes
-        .all()
-        .iter()
-        .map(|f| f.found_ms.min(f.summary.departure_ms))
-        .min()
-    else {
+    let Some(always) = always(routes.all().iter()) else {
         return Vec::new();
-    };
-    let since_ms = (since_ms - 60_000).max(0);
-    let always = |feature| TimedFeature {
-        feature,
-        from_ms: since_ms,
-        to_ms: ALWAYS_MS,
     };
     let picked = routes.picked().map(|f| f.letter);
     let is_picked = |f: &Found| Some(f.letter) == picked;
@@ -430,23 +461,11 @@ pub fn routes_features(routes: &Routes) -> Vec<TimedFeature> {
     let mut out: Vec<TimedFeature> = order
         .iter()
         .flat_map(|f| route_lines(f, if is_picked(f) { PICKED_MM } else { OTHER_MM }))
-        .map(always)
+        .map(&always)
         .collect();
     if routes.all().len() > 1 {
-        // apart from one another, though the routes run together
-        for (i, f) in routes.all().iter().enumerate() {
-            if let Some(at) = along(&f.summary.route, 0.24 + 0.105 * i as f64) {
-                out.push(always(Feature {
-                    id: None,
-                    details: None,
-                    role: ColourRole::Primary,
-                    geometry: Geometry::Text(TextGeometry {
-                        at,
-                        text: f.letter.to_string(),
-                    }),
-                }));
-            }
-        }
+        let letters = routes.all().iter().enumerate();
+        out.extend(letters.filter_map(|(i, f)| letter_at(f, i)).map(&always));
     }
     if let Some(f) = routes.picked() {
         boat(&f.summary.route, &mut out);

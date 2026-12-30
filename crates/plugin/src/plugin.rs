@@ -300,6 +300,28 @@ fn show_routes() {
     DRAWN.with(|d| *d.borrow_mut() = Some(routes));
 }
 
+/// The routes under `letters`, on the chart while the job searches for the
+/// next. They do not count as drawn: the end of the job draws it all.
+fn show_so_far(letters: &[char]) {
+    let features = ROUTES.with(|r| {
+        let r = r.borrow();
+        let found: Vec<&Found> = r
+            .all()
+            .iter()
+            .filter(|f| letters.contains(&f.letter))
+            .collect();
+        lay::so_far_features(&found)
+    });
+    let data = timed_layers::TimedLayerData {
+        layer: lay::ROUTE.to_string(),
+        features,
+    };
+    if let Err(e) = patiently(|| timed_layers::set_timed_layer(&data)) {
+        warn(format!("Cannot show the routes: {e:?}"));
+    }
+    DRAWN.with(|d| *d.borrow_mut() = None);
+}
+
 /// The routes and their button go from the chart.
 fn hide_routes() {
     let _ = patiently(|| layers::remove_layer(lay::ROUTE));
@@ -524,34 +546,43 @@ fn text_arg<'a>(args: &'a [Arg], name: &str) -> Result<&'a str, String> {
 /// A run of the job ended: if it can be offered it is kept, in the place
 /// of the routes `replaces` if it was found again. `several`: it is one of a
 /// comparison, so the route shown stays. A cancelled or failed run leaves
-/// the routes as they were.
-fn route_ended(spec: Option<&RunSpec>, done: &Done, replaces: Option<&str>, several: bool) {
+/// the routes as they were. Answers with the letter it is kept under.
+fn route_ended(
+    spec: Option<&RunSpec>,
+    done: &Done,
+    replaces: Option<&str>,
+    several: bool,
+) -> Option<char> {
     #[cfg(feature = "test-probe")]
     LAST_SUMMARY.with(|s| {
         *s.borrow_mut() = serde_json::to_string(&done.summary).unwrap_or_default();
     });
     if !done.summary.is_offered() {
-        return;
+        return None;
     }
     STATE.with(|s| s.borrow_mut().finished(done.used.clone()));
-    if let Some(spec) = spec {
-        let found =
-            BOATS.with(|b| Found::of(spec.clone(), done.summary.clone(), &b.borrow(), now_ms()));
-        ROUTES.with(|r| {
-            let mut r = r.borrow_mut();
-            let picked = r.picked().map(|f| f.letter);
-            match replaces {
-                Some(l) if r.same_trip(&found.spec) => r.replace_group(l, found),
-                _ => {
-                    r.keep(found);
-                    if let Some(l) = picked.filter(|_| several) {
-                        r.pick(l);
-                    }
-                }
+    let spec = spec?;
+    let found =
+        BOATS.with(|b| Found::of(spec.clone(), done.summary.clone(), &b.borrow(), now_ms()));
+    let letter = ROUTES.with(|r| {
+        let mut r = r.borrow_mut();
+        let picked = r.picked().map(|f| f.letter);
+        match replaces {
+            Some(l) if r.same_trip(&found.spec) => {
+                r.replace_group(l, found);
+                l.chars().next()
             }
-        });
-        keep_routes();
-    }
+            _ => {
+                let letter = r.keep(found);
+                if let Some(l) = picked.filter(|_| several) {
+                    r.pick(l);
+                }
+                Some(letter)
+            }
+        }
+    });
+    keep_routes();
+    letter
 }
 
 /// "Route here" on a tapped place: it is where to go, and the panel opens.
@@ -713,10 +744,17 @@ impl Guest for Routing {
                 // the one line the job answers with
                 let mut said: Option<Result<String, String>> = None;
                 let mut statuses = Vec::new();
+                // the letters of the routes this job has made
+                let mut made = Vec::new();
                 let result = run_batch(&host, spec, &mut |i, done| {
                     said = Some(done.summary.answer());
                     statuses.push((i, done.summary.status.clone()));
-                    route_ended(runs.get(i), done, again.get(i).copied(), runs.len() > 1);
+                    let again = again.get(i).copied();
+                    let letter = route_ended(runs.get(i), done, again, runs.len() > 1);
+                    made.extend(letter);
+                    if letter.is_some() && i + 1 < runs.len() {
+                        show_so_far(&made);
+                    }
                 });
                 keep::clear_running(&StorageFiles);
                 keep::drop_plan(&StorageFiles);

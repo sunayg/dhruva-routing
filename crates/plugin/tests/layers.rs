@@ -12,7 +12,7 @@ use isochrone::geo::{LatLon, gc_distance_nm};
 use isochrone::result::{Isochrone, Ring};
 use routing_plugin::job::{RoutePt, Summary, run_compute};
 use routing_plugin::layers::{
-    IsoLayer, Mark, Throttle, limit_features, routes_buttons, routes_features,
+    IsoLayer, Mark, Throttle, limit_features, routes_buttons, routes_features, so_far_features,
 };
 use routing_plugin::routes::{Found, Routes};
 
@@ -506,6 +506,35 @@ fn six_long_routes_fit_the_layer_limits() {
         }
     }
     assert!(bytes < 16 << 20, "{bytes}");
+}
+
+// -------------------------------------------------- while more are searched
+
+#[test]
+fn routes_found_so_far_are_all_thin_each_with_its_letter_and_no_boat() {
+    let mut r = routes(&[&[3, 4], &[]]);
+    r.pick('B');
+    let found: Vec<&Found> = r.all().iter().collect();
+    let f = so_far_features(&found);
+    assert!(lines(&f).iter().all(|l| l.width_mm <= 0.5), "none bold");
+    assert_eq!(letters(&f), ["A", "B"]);
+    assert!(
+        !f.iter()
+            .any(|t| matches!(t.feature.geometry, Geometry::Point(_))),
+        "no boat"
+    );
+    // unchecked legs stay dashed
+    assert!(
+        of(&f, 'A')
+            .iter()
+            .any(|l| l.dash && matches!(l.role, ColourRole::Caution))
+    );
+    assert!(f.iter().all(|t| t.from_ms < T0 && t.to_ms > T0 + 1000 * H));
+    // one route has its letter too, and only the routes given are drawn
+    let one = so_far_features(&found[1..]);
+    assert_eq!(letters(&one), ["B"]);
+    assert!(of(&one, 'A').is_empty());
+    assert!(so_far_features(&[]).is_empty());
 }
 
 // ------------------------------------------------------------ marks, gates

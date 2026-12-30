@@ -400,3 +400,37 @@ fn search_lines_go_when_a_run_that_drew_them_gets_nowhere() {
     assert!(r.kit.layer_replacements("isochrones") >= 1, "drawn");
     assert!(r.kit.layer("isochrones").is_none(), "and gone");
 }
+
+/// A job of the routes `specs`.
+fn compare(kit: &mut Kit, job: u64, specs: &[String]) {
+    let runs = format!(r#"{{"runs":[{}]}}"#, specs.join(","));
+    kit.job(job, "compute", &[("spec", Value::Text(runs))])
+        .unwrap();
+}
+
+/// Each route of a comparison shows as soon as it is found, the last with
+/// the finished picture. The kit sees only how often the layer was set.
+#[test]
+fn a_comparison_draws_the_routes_it_has_while_it_searches_for_the_next() {
+    let mut r = rig("compare", None);
+    seed(&mut r.kit, "gfs-00", RUN_MS);
+    compare(&mut r.kit, 1, &[uniform_w_spec("")]);
+    assert_eq!(
+        r.kit.layer_replacements("route"),
+        1,
+        "one route: at the end"
+    );
+    let three: Vec<String> = (0..3).map(|i| spec_at(T0 + i * 3_600_000, "")).collect();
+    compare(&mut r.kit, 2, &three);
+    assert_eq!(r.kit.layer_replacements("route"), 1 + 3);
+    let l = r.kit.layer("route").expect("drawn");
+    assert!(!r.kit.chart_buttons().is_empty());
+    assert!(format!("{l:?}").contains("Boat"), "the finished picture");
+    // the second run gets nowhere: the finished picture is still drawn
+    let mut bad: Vec<String> = three.clone();
+    bad[1] = uniform_w_spec("").replace("cruiser-35ft.pol", "gone.pol");
+    bad.truncate(2);
+    compare(&mut r.kit, 3, &bad);
+    assert_eq!(r.kit.layer_replacements("route"), 1 + 3 + 2);
+    assert!(!r.kit.chart_buttons().is_empty());
+}
