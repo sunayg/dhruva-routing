@@ -13,6 +13,7 @@
 - From, To and each stop are marked on the chart as soon as they are picked.
 - A picked place that is on land, in too shallow water or too close to them
   is said at once, not only at Find route.
+- A picked place can be dragged on the chart, in an app that can do that.
 - Checked against chart land and depths. Legs with unchecked depth are dashed.
 - Names the boat, stop or destination that is too close to land or in shallow
   water.

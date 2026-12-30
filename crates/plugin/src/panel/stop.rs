@@ -52,22 +52,14 @@ impl Model {
                 Quantity::DistanceNm,
             )),
             StopKind::Gate => {
-                c.push(position(
-                    "second",
-                    text::SECOND_PLACE,
-                    r.b,
-                    r.b_name.as_deref(),
-                ));
+                let second = position("second", text::SECOND_PLACE, r.b, r.b_name.as_deref());
+                c.push(on_chart(second, r.b.is_some()));
                 c.extend(r.b.and_then(|b| said("secondLand", b)));
             }
             StopKind::Via => {}
         }
-        c.push(position(
-            "move",
-            text::MOVE_IT,
-            Some(r.at),
-            r.at_name.as_deref(),
-        ));
+        let at = position("move", text::MOVE_IT, Some(r.at), r.at_name.as_deref());
+        c.push(on_chart(at, true));
         c.extend(said("moveLand", r.at));
         c.push(quiet("rm", text::REMOVE));
         column("root", c)

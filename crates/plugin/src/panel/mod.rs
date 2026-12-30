@@ -27,7 +27,7 @@ use crate::job::{
     BatchSpec, BoatSpec, ForecastInfo, Pos, RunSpec, SideSpec, Summary, WaypointSpec, WindSpec,
 };
 use crate::keep::Boats;
-use crate::layers::{Mark, Place};
+use crate::layers::{LIMITS, Mark, Place};
 use crate::limits::Limits;
 use crate::routes::{Found, MAX_ROUTES, Routes};
 use crate::text;
@@ -738,6 +738,12 @@ fn position(id: &str, label: &str, at: Option<Pos>, name: Option<&str>) -> Node 
         }),
     )
     .hint("look", "row")
+}
+
+/// A place that is set can be dragged on the chart while its mark shows.
+/// The pick then comes as any other, with no name.
+fn on_chart(n: Node, set: bool) -> Node {
+    if set { n.hint("chart", LIMITS) } else { n }
 }
 
 fn number(id: &str, label: &str, v: f64, (min, max, step): (f64, f64, f64), q: Quantity) -> Node {

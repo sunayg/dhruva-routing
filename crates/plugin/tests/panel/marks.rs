@@ -322,3 +322,82 @@ fn a_found_route_has_no_bad_marks() {
     assert!(places.iter().all(|p| !p.bad), "{places:?}");
     assert_eq!(places[0].label, "From");
 }
+
+// --------------------------------------------------------------- dragging
+
+/// The layer a place can be dragged on, if it can.
+fn drags_on<'a>(t: &'a Node, id: &str) -> Option<&'a str> {
+    let n = find(t, id).unwrap_or_else(|| panic!("no node {id}"));
+    n.hints
+        .iter()
+        .find(|(k, _)| k == "chart")
+        .map(|(_, v)| v.as_str())
+}
+
+#[test]
+fn the_places_set_can_be_dragged_on_the_chart() {
+    let env = ready_env();
+    let mut m = Model::new();
+    let t = m.tree(&env);
+    // the boat is not moved, and there is nothing at To yet
+    assert_eq!((drags_on(&t, "from"), drags_on(&t, "to")), (None, None));
+    set_to(&mut m, &env);
+    let t = m.tree(&env);
+    assert_eq!(
+        (drags_on(&t, "from"), drags_on(&t, "to")),
+        (None, Some("limits"))
+    );
+    assert_eq!(drags_on(&t, "addStop"), None);
+    m.act(&env, "from", named(50.1, -5.1, None));
+    assert_eq!(drags_on(&m.tree(&env), "from"), Some("limits"));
+    m.act(&env, "addStop", place(FIRST, None));
+    let t = m.tree(&env);
+    assert_eq!(drags_on(&t, "move"), Some("limits"));
+    m.act(&env, "kind", UiAction::PickRow("gate".into()));
+    assert_eq!(drags_on(&m.tree(&env), "second"), None);
+    m.act(&env, "second", place(second(), None));
+    assert_eq!(drags_on(&m.tree(&env), "second"), Some("limits"));
+}
+
+#[test]
+fn a_problem_page_has_nothing_to_drag() {
+    let env = ready_env();
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    m.start_run(1);
+    m.finish(
+        false,
+        &[routing_plugin::panel::Miss {
+            status: "bad-end".into(),
+            message: "no".into(),
+        }],
+        false,
+    );
+    assert_eq!(drags_on(&m.tree(&env), "to"), None);
+}
+
+/// A drag comes as a place with no name.
+#[test]
+fn a_dragged_place_loses_its_name_and_takes_its_mark_along() {
+    let mut env = ready_env();
+    env.bad = vec![(there(), Verdict::TooShallow)];
+    let mut m = Model::new();
+    m.act(&env, "to", place(here(), Some("Cowes")));
+    m.act(&env, "from", named(50.1, -5.1, Some("Pier")));
+    add(&mut m, &env, here(), Some("Rock"), "via");
+    m.act(&env, "to", place(there(), None));
+    m.act(&env, "from", named(50.2, -5.2, None));
+    m.act(&env, "stops", UiAction::PickRow("stop0".into()));
+    m.act(&env, "move", place(FIRST, None));
+    m.act(&env, "back", UiAction::Press);
+    let plan = m.plan();
+    assert_eq!((&plan.from_name, &plan.to_name), (&None, &None));
+    assert_eq!(plan.rows[0].at_name, None);
+    let to = one(&m, &env, "to");
+    assert_eq!(
+        (to.at.lat_deg, to.label.as_str()),
+        (49.99, "To: too shallow")
+    );
+    assert_eq!(one(&m, &env, "from").at.lat_deg, 50.2);
+    assert_eq!(one(&m, &env, "stop0").label, "Point 1");
+}

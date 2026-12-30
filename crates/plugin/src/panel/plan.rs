@@ -45,7 +45,9 @@ impl Model {
             None => Some(text::THE_BOAT),
             Some(_) => plan.from_name.as_deref(),
         };
-        c.push(position("from", text::FROM, start, from_name));
+        // the boat's own position is not the person's to drag
+        let from = position("from", text::FROM, start, from_name);
+        c.push(on_chart(from, plan.from.is_some()));
         if plan.from.is_none() && env.gps_old {
             c.push(status("gps", Level::Warning, text::GPS_OLD));
         }
@@ -69,7 +71,8 @@ impl Model {
                 .collect();
             c.push(rows("stops", text::THEN, list, None).hint("opens", "more"));
         }
-        c.push(position("to", text::TO, plan.to, plan.to_name.as_deref()));
+        let to = position("to", text::TO, plan.to, plan.to_name.as_deref());
+        c.push(on_chart(to, plan.to.is_some()));
         if let Some(line) = plan.to.and_then(|t| env.pick_line(env.verdict(t))) {
             c.push(status("toLand", Level::Warning, &line));
         }
