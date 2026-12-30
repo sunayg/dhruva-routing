@@ -6,7 +6,7 @@ mod support;
 
 use isochrone::config::Step;
 use isochrone::geo::gc_destination;
-use isochrone::hazards::NoHazards;
+use isochrone::hazards::{CheckOptions, Hazards, NoHazards, Segment, SegmentCheck};
 use isochrone::result::{BlockReason, Control, Finish, Isochrone, NoControl, Progress};
 use isochrone::run::{Request, route};
 use support::*;
@@ -202,4 +202,47 @@ fn a_becalmed_sailing_boat_gets_no_second_run_of_either_kind() {
     let out = plan(&trip(), &s, &w, &basin(0.0), &mut ctl);
     assert_ne!(out.status, TripStatus::Complete);
     assert_eq!(ctl.0, 0);
+}
+
+/// The engine says the front holds the end, but no leg to it is clear: the
+/// end is not reached, and the draft does not cross land to get there.
+#[test]
+fn an_end_shut_in_by_land_is_not_reached() {
+    let start = ll(50.0, -5.0);
+    let t = Trip::new(start, T0, Vec::new(), ll(50.0 + 5.0 / 60.0, -5.0));
+    let land = BoxLand(vec![
+        box_nm(-0.8, 4.2, 0.8, 4.4),
+        box_nm(-0.8, 4.2, -0.6, 5.8),
+        box_nm(0.6, 4.2, 0.8, 5.8),
+        box_nm(-0.8, 5.6, 0.8, 5.8),
+    ]);
+    let w = uniform_wind(6.0, 270.0, 48);
+    let out = plan(&t, &settings(), &w, &land, &mut NoControl);
+    assert!(
+        matches!(
+            out.status,
+            TripStatus::Blocked {
+                leg: 0,
+                finish: Finish::Blocked {
+                    reason: BlockReason::NoPointCouldMove,
+                    ..
+                }
+            }
+        ),
+        "{:?}",
+        out.status
+    );
+    assert_eq!(out.legs[0].arrival_ms, None);
+    let at: Vec<_> = out.draft.points.iter().map(|p| p.at).collect();
+    for c in at.windows(2) {
+        let s = Segment {
+            from: c[0],
+            to: c[1],
+        };
+        let o = CheckOptions {
+            min_depth_m: 0.0,
+            clearance_m: 0.0,
+        };
+        assert_eq!(land.check_segments(&[s], &o)[0], SegmentCheck::CLEAR);
+    }
 }

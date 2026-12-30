@@ -126,6 +126,10 @@ pub struct FakeHost {
     pub segment_calls: Cell<u32>,
     /// The leg check with this number (from 1) says land.
     pub land_on_call: Cell<Option<u32>>,
+    /// From the second time this very segment is asked: land, or (with
+    /// true) no answer. The first time is as charted.
+    pub turns_bad: Cell<Option<(wit::Segment, bool)>>,
+    pub turns_bad_asked: Cell<u32>,
     /// The depth the last leg check asked for.
     pub asked_depth_m: Cell<f64>,
     pub reads: Cell<u32>,
@@ -151,6 +155,8 @@ impl FakeHost {
             chart_calls: Cell::new(0),
             segment_calls: Cell::new(0),
             land_on_call: Cell::new(None),
+            turns_bad: Cell::new(None),
+            turns_bad_asked: Cell::new(0),
             asked_depth_m: Cell::new(f64::NAN),
             reads: Cell::new(0),
             layers: RefCell::new(Vec::new()),
@@ -242,10 +248,27 @@ impl ChartCalls for FakeHost {
             clearance_m: options.clearance_m,
         };
         let r = cs.check_segments(&segs, o).map_err(herr)?;
+        let mut bad = vec![false; segments.len()];
+        if let Some((b, silent)) = self.turns_bad.get() {
+            let same =
+                |p: WitLatLon, q: WitLatLon| (p.lat_deg, p.lon_deg) == (q.lat_deg, q.lon_deg);
+            for (i, s) in segments.iter().enumerate() {
+                if same(s.from, b.from) && same(s.to, b.to) {
+                    self.turns_bad_asked.set(self.turns_bad_asked.get() + 1);
+                    if self.turns_bad_asked.get() > 1 {
+                        if silent {
+                            return Err(HostError::Failed("chart gone".into()));
+                        }
+                        bad[i] = true;
+                    }
+                }
+            }
+        }
         Ok(r.into_iter()
-            .map(|r| wit::SegmentResult {
+            .zip(bad)
+            .map(|(r, bad)| wit::SegmentResult {
                 class: match r.class {
-                    _ if land => wit::SegmentClass::Land,
+                    _ if land || bad => wit::SegmentClass::Land,
                     kq::SegmentClass::Land => wit::SegmentClass::Land,
                     kq::SegmentClass::Shallow => wit::SegmentClass::Shallow,
                     kq::SegmentClass::Unknown => wit::SegmentClass::Unknown,

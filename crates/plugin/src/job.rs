@@ -1299,6 +1299,38 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
         route[i + 1].depth_unchecked |= base || class != SegmentClass::Clear;
         on_base_map += usize::from(base);
     }
+    // The draft joins points that are not neighbours on the route, and puts
+    // a named place where the route stopped near it: its own legs are asked
+    // too, before a route is said or a draft offered.
+    if matches!(status, "reached" | "forecast-ended") {
+        let chords: Vec<isochrone::hazards::Segment> = draft_of(&out)
+            .points
+            .windows(2)
+            .map(|w| {
+                let at = |p: &DraftPt| LatLon {
+                    lat_deg: p.lat_deg,
+                    lon_deg: p.lon_deg,
+                };
+                isochrone::hazards::Segment {
+                    from: at(&w[0]),
+                    to: at(&w[1]),
+                }
+            })
+            .collect();
+        let answers = hazards.check_segments(&chords, &options);
+        if answers.len() != chords.len() {
+            status = "charts-failed";
+            message = text::charts_unchecked(text::CHARTS_BUSY);
+        } else if let Some((chord, a)) = chords
+            .iter()
+            .zip(&answers)
+            .find(|(_, a)| matches!(a.class, SegmentClass::Land | SegmentClass::Shallow))
+        {
+            status = "route-unsafe";
+            let at = a.first_failure.unwrap_or(chord.from);
+            message = text::land_or_shallows_near(&pos_text(at));
+        }
+    }
     // Fail safe: if the charts could not be asked, whatever route there is
     // was not checked, and it is not shown as a route.
     if let Some(why) = hazards.failure() {

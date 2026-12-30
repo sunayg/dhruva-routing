@@ -11,12 +11,12 @@ use crate::{
     Draft, GateFailure, Leave, LegResult, PointKind, Settings, Side, Trip, TripControl,
     TripOutcome, TripPoint, TripStatus, TripWarning, Waypoint,
 };
-use isochrone::config::BoatModel;
+use isochrone::config::{BoatModel, Config};
 use isochrone::geo::{LatLon, gc_distance_nm};
-use isochrone::hazards::{CheckOptions, Hazards};
+use isochrone::hazards::{CheckOptions, Hazards, Segment, SegmentClass};
 use isochrone::propagate::Counts;
 use isochrone::result::{
-    BlockReason, Control, Error, Finish, Isochrone, Progress, RoutePoint, Warning, Work,
+    BlockReason, Control, Error, Finish, Isochrone, Outcome, Progress, RoutePoint, Warning, Work,
 };
 use isochrone::run::{End, Request, fuel_warning, route};
 use isochrone::weather::{Coverage, Weather};
@@ -45,6 +45,52 @@ impl Control for Pass<'_> {
     fn isochrone(&mut self, iso: &Isochrone) {
         self.0.isochrone(iso);
     }
+}
+
+/// The engine says the end is reached when the front holds it, even if no
+/// leg to it is clear: the route then stops at a point near by. Unless the
+/// straight leg from there to the end passes the run's own checks, the end
+/// was not reached, and it is the same as a leg no point could leave.
+fn shut_off(o: &mut Outcome, end: LatLon, config: &Config, hazards: &dyn Hazards) {
+    if !matches!(o.finish, Finish::Reached)
+        || !o.warnings.contains(&Warning::ArrivalEstimated)
+        || !hazards.active()
+    {
+        return;
+    }
+    let Some(last) = o.route.last() else {
+        return;
+    };
+    // the depth the engine used: the chart's, or the setting if deeper
+    let set = config.hazard.min_depth_m;
+    let set = if set.is_nan() { f64::INFINITY } else { set };
+    let options = CheckOptions {
+        min_depth_m: set.max(hazards.safety_depth_m().unwrap_or(0.0)),
+        clearance_m: config.hazard.clearance_m,
+    };
+    let chord = Segment {
+        from: last.at,
+        to: end,
+    };
+    let answer = hazards.check_segments(&[chord], &options);
+    let clear = match answer[..] {
+        [a] => match a.class {
+            SegmentClass::Clear => true,
+            SegmentClass::Unknown => !config.hazard.avoid_unknown,
+            SegmentClass::Shallow | SegmentClass::Land => false,
+        },
+        _ => false,
+    };
+    if clear {
+        return;
+    }
+    o.finish = Finish::Blocked {
+        step: o.isochrones.len().saturating_sub(1) as u32,
+        reasons: o.counts.clone(),
+        reason: BlockReason::NoPointCouldMove,
+    };
+    o.arrival_ms = None;
+    o.warnings.retain(|w| *w != Warning::ArrivalEstimated);
 }
 
 fn finite(p: LatLon) -> bool {
@@ -516,6 +562,10 @@ pub fn plan(
             // Only then: the retry step asks the charts far more.
             let mut tried = Work::default();
             let mut run = route(&req, weather, wrapped, &mut Pass(ctl));
+            // a leg to a place (not to a gate line) must be able to get there
+            if let (Ok(o), None) = (&mut run, gate) {
+                shut_off(o, target, &req.config, wrapped);
+            }
             // Not for a sailing boat in a flat calm: the polar is read
             // below its lightest wind, and it would creep off with none.
             // That holds for shorter steps too, so neither is tried.
@@ -534,6 +584,9 @@ pub fn plan(
                 req.config.max_diverted_course_deg = 180.0;
                 ctl.leg_again(k);
                 run = route(&req, weather, wrapped, &mut Pass(ctl));
+                if let (Ok(o), None) = (&mut run, gate) {
+                    shut_off(o, target, &req.config, wrapped);
+                }
             }
             let o = match run {
                 Ok(o) => o,

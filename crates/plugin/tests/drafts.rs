@@ -5,6 +5,8 @@
 mod common;
 
 use common::*;
+use dhruva_plugin_sdk::dhruva::plugin::chart_query::Segment as WitSegment;
+use dhruva_plugin_sdk::dhruva::plugin::types::LatLon as WitLatLon;
 use routing_plugin::drafts::{MAX_NOTE_CHARS, route_draft};
 use routing_plugin::job::run_compute;
 use routing_plugin::way::Way;
@@ -148,4 +150,45 @@ fn how_far_short_is_rounded_the_same_everywhere() {
         routing_plugin::text::stops_short_of(3.4),
         "stops 4 nm short"
     );
+}
+
+// The draft's own legs are checked before a route is said or offered: a
+// draft leg joins points that are not neighbours on the route.
+
+fn draft_leg_turns_bad(silent: bool) -> routing_plugin::job::Summary {
+    let h = FakeHost::uniform_w();
+    let s = run_compute(&h, &uniform_w_spec("")).unwrap().summary;
+    let route: Vec<(f64, f64)> = s.route.iter().map(|p| (p.lat_deg, p.lon_deg)).collect();
+    // a chord of the draft that is not a leg of the route
+    let chord = s
+        .draft
+        .points
+        .windows(2)
+        .map(|w| [(w[0].lat_deg, w[0].lon_deg), (w[1].lat_deg, w[1].lon_deg)])
+        .find(|c| !route.windows(2).any(|r| r == c))
+        .expect("a thinned chord");
+    let [from, to] = chord.map(|(lat_deg, lon_deg)| WitLatLon { lat_deg, lon_deg });
+    let h = FakeHost::uniform_w();
+    h.turns_bad.set(Some((WitSegment { from, to }, silent)));
+    let s = run_compute(&h, &uniform_w_spec("")).unwrap().summary;
+    assert!(
+        h.turns_bad_asked.get() > 1,
+        "the draft leg was not asked again"
+    );
+    s
+}
+
+#[test]
+fn a_draft_leg_over_land_offers_no_route_and_no_draft() {
+    let s = draft_leg_turns_bad(false);
+    assert_eq!(s.status, "route-unsafe", "{}", s.message);
+    assert!(!s.is_offered());
+    assert!(route_draft(&s).is_none());
+}
+
+#[test]
+fn a_draft_leg_the_charts_do_not_answer_offers_nothing() {
+    let s = draft_leg_turns_bad(true);
+    assert_eq!(s.status, "charts-failed", "{}", s.message);
+    assert!(route_draft(&s).is_none());
 }
