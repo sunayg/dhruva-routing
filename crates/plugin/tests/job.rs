@@ -1115,7 +1115,7 @@ fn sent_at_each_end(h: &FakeHost, n: i64) -> Vec<(Vec<bool>, String)> {
 }
 
 #[test]
-fn a_found_routes_lines_go_before_it_is_shown_and_before_the_next_run_draws() {
+fn a_found_routes_lines_go_before_the_next_run_draws_but_the_last_stay_for_the_redraw() {
     let h = FakeHost::uniform_w();
     let at_end = sent_at_each_end(&h, 2);
     let reached = "reached".to_string();
@@ -1123,7 +1123,9 @@ fn a_found_routes_lines_go_before_it_is_shown_and_before_the_next_run_draws() {
         at_end,
         [
             (vec![true, false], reached.clone()),
-            (vec![true, false, true, false], reached),
+            // the engine draws a layer at most once a second and takes one
+            // off at once: the job's last picture takes their place
+            (vec![true, false, true], reached),
         ]
     );
 }
@@ -1159,9 +1161,38 @@ fn a_cancelled_runs_lines_go_when_it_ends() {
 }
 
 #[test]
+fn the_last_runs_lines_are_left_for_the_end_of_the_job() {
+    let h = FakeHost::uniform_w();
+    h.cancel_at_fraction.set(Some(0.5));
+    let at_end = sent_at_each_end(&h, 1);
+    assert_eq!(at_end, [(vec![true], "cancelled".to_string())]);
+}
+
+#[test]
 fn a_run_that_drew_nothing_takes_nothing_off() {
     let mut h = FakeHost::uniform_w();
     h.files.remove("cruiser-35ft.pol");
     run_batch(&h, &batch(&hourly(2)), &mut |_, _| {}).unwrap();
     assert!(h.layers.borrow().is_empty(), "{:?}", h.layers.borrow());
+}
+
+// ------------------------------------------------------- the lines kept
+
+#[test]
+fn each_route_of_a_job_comes_with_its_lines() {
+    let h = FakeHost::uniform_w();
+    let mut lines = Vec::new();
+    let done = run_batch(&h, &batch(&hourly(2)), &mut |_, d| {
+        lines.push(d.lines.clone())
+    })
+    .unwrap();
+    assert_eq!(done.done.len(), 2);
+    for l in lines {
+        assert!(l.len() > 5 && l.len() <= 13, "{}", l.len());
+    }
+    // with nothing shown during the run too
+    let mut h = FakeHost::uniform_w();
+    h.shows_nothing = true;
+    let d = run_compute(&h, &uniform_w_spec("")).unwrap();
+    assert!(!d.lines.is_empty());
 }

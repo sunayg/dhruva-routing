@@ -9,7 +9,7 @@ const OFF_LAND_NM: (f64, f64, f64) = (0.0, 5.0, 0.1);
 /// Least depth, metres; 0 is the chart's safety depth.
 const DEPTH_M: (f64, f64, f64) = (0.0, 50.0, 0.5);
 
-fn toggle(id: &str, label: &str, on: bool) -> Node {
+pub(super) fn toggle(id: &str, label: &str, on: bool) -> Node {
     node(
         id,
         UiKind::Toggle(UiToggle {

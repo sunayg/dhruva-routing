@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the plugin draws on the chart (design §8.2, §8.5), as pure
-//! functions: the isochrones, the routes and boat (a timed layer),
-//! the chart button, and the marks and gates. Replacing a layer is the host's call and is done by the glue,
+//! functions: the isochrones of a search, the routes and boat with the
+//! picked route's isochrones (a timed layer), the chart button, and the
+//! marks and gates. Replacing a layer is the host's call and is done by the glue,
 //! never faster than [`Throttle`] allows.
 
+use crate::fronts::{self, Front as Line, Fronts};
 use crate::job::RoutePt;
 use crate::offers;
 use crate::panel::round_5_min;
@@ -18,17 +20,16 @@ use isochrone::geo::{LatLon, gc_destination, gc_distance_nm};
 use isochrone::result::Isochrone;
 
 /// The layer ids (they are named in the offers).
-pub const ISOCHRONES: &str = "isochrones";
 pub const ROUTE: &str = "route";
 pub const LIMITS: &str = "limits";
 
 /// Older fronts drawn at most, behind the newest.
-const MAX_OLDER_FRONTS: usize = 12;
+const MAX_OLDER_FRONTS: usize = fronts::MAX_FRONTS - 1;
 const NEWEST_MM: f32 = 0.55;
 const OLDER_MM: f32 = 0.25;
 const WAY_MM: f32 = 0.7;
 /// Points kept in a ring on the chart.
-const MAX_RING_POINTS: usize = 200;
+const MAX_RING_POINTS: usize = fronts::MAX_RING_POINTS - 1;
 /// Fronts kept; past this every other one is dropped.
 const MAX_FRONTS: usize = 2_000;
 
@@ -165,6 +166,35 @@ impl IsoLayer {
         }
     }
 
+    /// The fronts to draw, the older ones apart from the newest: at most
+    /// [`MAX_OLDER_FRONTS`] older, every k-th from the start, k a power of
+    /// two: a line once drawn stays until k doubles.
+    fn drawn(&self) -> (Vec<&Front>, Option<&Front>) {
+        let drawn: Vec<&Front> = self.fronts.iter().filter(|f| !f.rings.is_empty()).collect();
+        let Some((newest, older)) = drawn.split_last() else {
+            return (Vec::new(), None);
+        };
+        let mut k = 1;
+        while older.len().div_ceil(k) > MAX_OLDER_FRONTS {
+            k *= 2;
+        }
+        (older.iter().step_by(k).copied().collect(), Some(newest))
+    }
+
+    /// The fronts of [`IsoLayer::features`] as plain points, the newest
+    /// last: what is kept with a route once it is found.
+    pub fn kept(&self) -> Vec<Line> {
+        let (older, newest) = self.drawn();
+        older
+            .into_iter()
+            .chain(newest)
+            .map(|f| {
+                let ring = |r: &Vec<LatLon>| r.iter().map(|p| [p.lat_deg, p.lon_deg]).collect();
+                f.rings.iter().map(ring).collect()
+            })
+            .collect()
+    }
+
     /// What is drawn while a route is searched for: the newest front, at
     /// most [`MAX_OLDER_FRONTS`] older ones, faint, and the best way so far
     /// on top, dotted as nothing else is: it has not had its last check
@@ -182,26 +212,16 @@ impl IsoLayer {
                 label: None,
             }),
         };
-        let drawn: Vec<&Front> = self.fronts.iter().filter(|f| !f.rings.is_empty()).collect();
         let mut out = Vec::new();
-        if let Some((newest, older)) = drawn.split_last() {
-            // Every k-th from the start, k a power of two: a line once
-            // drawn stays until k doubles.
-            let mut k = 1;
-            while older.len().div_ceil(k) > MAX_OLDER_FRONTS {
-                k *= 2;
-            }
-            let older = older.iter().step_by(k);
-            let fronts = older.map(|f| (f, ColourRole::Muted, OLDER_MM)).chain([(
-                newest,
-                ColourRole::Secondary,
-                NEWEST_MM,
-            )]);
-            for (f, role, width_mm) in fronts {
-                for ring in &f.rings {
-                    let points = ring.iter().map(|p| wit(*p)).collect();
-                    out.push(line(points, role, width_mm, LineStyle::Solid));
-                }
+        let (older, newest) = self.drawn();
+        let older = older.into_iter().map(|f| (f, ColourRole::Muted, OLDER_MM));
+        let newest = newest
+            .into_iter()
+            .map(|f| (f, ColourRole::Secondary, NEWEST_MM));
+        for (f, role, width_mm) in older.chain(newest) {
+            for ring in &f.rings {
+                let points = ring.iter().map(|p| wit(*p)).collect();
+                out.push(line(points, role, width_mm, LineStyle::Solid));
             }
         }
         let now: &[LatLon] = if self.way_fresh { &self.way } else { &[] };
@@ -470,6 +490,44 @@ pub fn routes_features(routes: &Routes) -> Vec<TimedFeature> {
     if let Some(f) = routes.picked() {
         boat(&f.summary.route, &mut out);
     }
+    out
+}
+
+/// The picture of the routes: [`routes_features`], and under it the picked
+/// route's isochrones when `isochrones` is on, all faint.
+pub fn picture(routes: &Routes, kept: &Fronts, isochrones: bool) -> Vec<TimedFeature> {
+    let Some(always) = always(routes.all().iter()) else {
+        return Vec::new();
+    };
+    let lines = routes
+        .picked()
+        .filter(|_| isochrones)
+        .map_or(&[][..], |f| kept.of(f));
+    let mut out: Vec<TimedFeature> = lines
+        .iter()
+        .flatten()
+        .map(|ring| {
+            let points = ring
+                .iter()
+                .map(|p| WitLatLon {
+                    lat_deg: p[0],
+                    lon_deg: p[1],
+                })
+                .collect();
+            always(Feature {
+                id: None,
+                details: None,
+                role: ColourRole::Muted,
+                geometry: Geometry::Polyline(PolylineGeometry {
+                    points,
+                    width_mm: OLDER_MM,
+                    style: LineStyle::Solid,
+                    label: None,
+                }),
+            })
+        })
+        .collect();
+    out.extend(routes_features(routes));
     out
 }
 

@@ -275,6 +275,10 @@ impl Model {
         for (i, line) in more.enumerate() {
             c.push(status(&format!("warn{i}"), Level::Warning, line));
         }
+        // in sight, so above the facts and the long table
+        if env.lined.contains(&f.letter) {
+            c.push(self.switch());
+        }
         if !of_many {
             let compare = pick_row(
                 "compare",

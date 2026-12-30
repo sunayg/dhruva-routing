@@ -10,7 +10,8 @@
 //! does not know it.
 //!
 //! **Cancel** while a run goes is the host's: the progress node carries the
-//! job's id, and a press cannot reach the plugin while its job holds it.
+//! job's id. The job takes the other presses: it does the Isochrones switch
+//! at once and keeps the rest for its end.
 
 mod boat;
 mod compare;
@@ -73,6 +74,8 @@ pub struct Env {
     pub routes: Routes,
     /// The places of the plan that the charts refuse, and why.
     pub bad: Vec<(Pos, Verdict)>,
+    /// The letters of the routes that have kept isochrones.
+    pub lined: Vec<char>,
 }
 
 impl Env {
@@ -89,6 +92,7 @@ impl Env {
             limits: Limits::default(),
             routes: Routes::default(),
             bad: Vec::new(),
+            lined: Vec::new(),
         }
     }
 
@@ -620,6 +624,8 @@ pub enum Effect {
     Save(char),
     /// Take the run off the chart.
     Clear,
+    /// Keep the Isochrones switch like this, and draw by it.
+    Isochrones(bool),
 }
 
 pub struct Model {
@@ -629,6 +635,8 @@ pub struct Model {
     motor_kn: f64,
     /// Which of [`GAPS_H`] is picked for comparing.
     every: usize,
+    /// The Isochrones switch: the same on every page that has it.
+    isochrones: bool,
     /// The page as last drawn said that a new trip clears the routes.
     warned: std::cell::Cell<bool>,
 }
@@ -811,6 +819,7 @@ impl Model {
             note: None,
             motor_kn: MOTOR_KN,
             every: 1,
+            isochrones: true,
             warned: Default::default(),
         }
     }
@@ -818,6 +827,19 @@ impl Model {
     /// A short line under Find route (a refused pick, for instance).
     pub fn set_note(&mut self, level: Level, line: &str) {
         self.note = Some((level, line.to_string()));
+    }
+
+    pub fn isochrones(&self) -> bool {
+        self.isochrones
+    }
+
+    /// The switch as it was kept.
+    pub fn set_isochrones(&mut self, on: bool) {
+        self.isochrones = on;
+    }
+
+    fn switch(&self) -> Node {
+        limits_page::toggle("isochrones", text::ISOCHRONES, self.isochrones)
     }
 
     pub fn plan(&self) -> &Plan {
@@ -1075,6 +1097,14 @@ impl Model {
     /// A press, a pick or a typed value. What the glue must do, if
     /// anything.
     pub fn act(&mut self, env: &Env, id: &str, a: UiAction) -> Vec<Effect> {
+        // the one press taken while a route is found
+        if id == "isochrones" {
+            let UiAction::SetBool(on) = a else {
+                return Vec::new();
+            };
+            self.isochrones = on;
+            return vec![Effect::Isochrones(on)];
+        }
         if self.is_running() {
             return Vec::new();
         }
@@ -1246,7 +1276,7 @@ impl Model {
             View::Wind => self.wind_tree(env),
             View::Limits => self.limits_tree(env),
             View::Stop(i) => self.stop_tree(env, *i),
-            View::Running(r) => running::run_tree(r),
+            View::Running(r) => running::run_tree(r, self.switch()),
             View::Results => match env.routes.picked() {
                 Some(f) if env.routes.all().len() == 1 => self.details_tree(env, f, false),
                 Some(_) => self.list_tree(env),

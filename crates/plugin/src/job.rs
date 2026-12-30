@@ -17,6 +17,7 @@
 use crate::chart::{ChartCalls, ChartHazards, Policy};
 use crate::digest::{self, Digest};
 use crate::fields::{Choice, FieldSource, FieldWeather, Limits, Want, WeatherProblem};
+use crate::fronts::Front;
 use crate::limits::run_min_depth_m;
 use crate::panel::trip_min;
 use crate::progress::{CHECKING_CHARTS, LOADING_WEATHER, Reporter};
@@ -54,8 +55,8 @@ pub trait JobIo {
     fn elapsed_s(&self) -> f64;
     /// Waits. The real one checks for cancel in slices.
     fn sleep_ms(&self, ms: u64);
-    /// Replaces the isochrone layer (a plain layer). Called at most once a
-    /// second. The default shows nothing.
+    /// Replaces the search lines on the chart. Called at most once a
+    /// second; empty takes them off. The default shows nothing.
     fn show_isochrones(&self, _features: Vec<Feature>) {}
 }
 
@@ -607,6 +608,8 @@ pub struct Done {
     pub summary: Summary,
     /// The fields the run read (its result goes stale if one changes).
     pub used: Vec<String>,
+    /// The search's isochrones, to keep with the route.
+    pub lines: Vec<Front>,
 }
 
 fn yes() -> bool {
@@ -1119,8 +1122,11 @@ pub fn run_batch<H: Host>(
         let ran = run_one(&part, spec);
         // The search is over, however it ended: its lines go now, before
         // the route is shown beside them or the next run's first lines,
-        // which can be long in coming.
-        if part.drawn.get() {
+        // which can be long in coming. Not after the last run: the job's
+        // end draws the chart again at once, and the engine takes a layer
+        // off at once but draws it at most once a second, so taking it off
+        // here would leave the chart bare for that long.
+        if part.drawn.get() && index + 1 < of {
             host.show_isochrones(Vec::new());
         }
         match ran {
@@ -1221,6 +1227,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, Failure> {
             return Ok(Done {
                 summary: s,
                 used: Vec::new(),
+                lines: Vec::new(),
             });
         }
         Err(p @ WeatherProblem::Grid(_)) => return Err(Failure::internal(p.to_string())),
@@ -1248,6 +1255,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, Failure> {
             return Ok(Done {
                 summary: s,
                 used: weather.used.clone(),
+                lines: Vec::new(),
             });
         }
         Err(e) => return Err(e.0.into()),
@@ -1273,6 +1281,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, Failure> {
         return Ok(Done {
             summary: s,
             used: weather.used.clone(),
+            lines: Vec::new(),
         });
     }
 
@@ -1503,5 +1512,6 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, Failure> {
     Ok(Done {
         summary,
         used: weather.used.clone(),
+        lines: reporter.kept_lines(),
     })
 }

@@ -72,7 +72,7 @@ fn the_list_of_texts_can_be_written() {
 fn the_approved_wording() {
     use routing_plugin::text as t;
     assert_eq!(t::IN_DRAFTS, "Waiting for your yes");
-    assert_eq!(t::LAYER_ISOCHRONES, "Search lines");
+    assert_eq!(t::ISOCHRONES, "Isochrones");
     assert_eq!(t::LAYER_LIMITS, "Stops");
     assert_eq!(t::TOO_BIG, "Trip too long. Try a shorter one.");
     assert_eq!(t::GATE_FAILED, "Could not pass one of your stops");

@@ -3,7 +3,7 @@
 
 use super::*;
 
-pub(super) fn run_tree(r: &RunView) -> Node {
+pub(super) fn run_tree(r: &RunView, isochrones: Node) -> Node {
     let title = r.of.as_deref().unwrap_or(text::FINDING_ROUTE);
     // how far, once there is something to measure
     let sub = match r.fraction {
@@ -23,6 +23,7 @@ pub(super) fn run_tree(r: &RunView) -> Node {
                     text: String::new(),
                 }),
             ),
+            isochrones,
         ],
     )
 }

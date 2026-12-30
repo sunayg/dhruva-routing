@@ -7,6 +7,7 @@
 mod common;
 
 mod boat;
+mod isochrones;
 mod leave;
 mod limits;
 mod marks;
@@ -128,6 +129,7 @@ fn env_with(b: Boats, fc: Vec<ForecastInfo>, fix: Option<Pos>) -> Env {
         limits: Default::default(),
         routes: Routes::default(),
         bad: Vec::new(),
+        lined: Vec::new(),
     }
 }
 
