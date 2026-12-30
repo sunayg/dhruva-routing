@@ -910,8 +910,9 @@ fn no_answer_or_note_holds_a_clock_time_or_utc() {
         assert!(!t.contains("UTC") && !clock, "{t}");
     };
     // one that arrives: how long and how far
+    let spec = serde_json::from_str(&uniform_w_spec("")).unwrap();
     let arrives = run(&FakeHost::uniform_w(), &uniform_w_spec("")).unwrap();
-    let draft = routing_plugin::drafts::route_draft(&arrives).unwrap();
+    let draft = routing_plugin::drafts::route_draft(&arrives, &spec).unwrap();
     // the real trip time, to the nearest minute
     let min = (arrives.arrival_ms.unwrap() - T0 + 30_000) / 60_000;
     let long = routing_plugin::text::duration(min);
@@ -930,7 +931,7 @@ fn no_answer_or_note_holds_a_clock_time_or_utc() {
     h.sets[0].1.valid_times_ms = times;
     let short = run(&h, &uniform_w_spec("")).unwrap();
     assert_eq!(short.status, "forecast-ended");
-    let cut = routing_plugin::drafts::route_draft(&short).unwrap();
+    let cut = routing_plugin::drafts::route_draft(&short, &spec).unwrap();
     let early = spec_at(T0 - 5 * 3_600_000, r#","wind":{"field":"w1"}"#);
     let early = run(&h, &early).unwrap();
     assert_eq!(early.status, "before-forecast");

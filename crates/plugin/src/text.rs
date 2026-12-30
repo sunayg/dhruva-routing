@@ -465,6 +465,27 @@ pub fn night_departure(name: &str) -> String {
 pub fn legs_past(first: usize, last: usize) -> String {
     format!("Legs {first}–{last} past forecast")
 }
+/// A saved route's name, from what the trip's ends are called.
+pub fn route_between(from: &str, to: &str) -> String {
+    format!("{from} to {to}")
+}
+pub fn route_to(to: &str) -> String {
+    format!("Weather route to {to}")
+}
+pub fn route_from(from: &str) -> String {
+    format!("Weather route from {from}")
+}
+/// A nameless end, to the whole minute: "50°45′N 1°18′W".
+pub fn whole_minutes(lat_deg: f64, lon_deg: f64) -> String {
+    let lon_deg = (lon_deg + 180.0).rem_euclid(360.0) - 180.0;
+    // rounded as minutes, so that 60 of them make the next degree
+    let part = |deg: f64, plus: char, minus: char| {
+        let min = (deg.abs() * 60.0).round() as u32;
+        let side = if deg < 0.0 && min > 0 { minus } else { plus };
+        format!("{}°{:02}′{side}", min / 60, min % 60)
+    };
+    format!("{} {}", part(lat_deg, 'N', 'S'), part(lon_deg, 'E', 'W'))
+}
 /// A route the forecast cut short does not arrive: how far short.
 pub fn draft_note_short(short_nm: Option<f64>) -> String {
     match short_nm {
@@ -695,6 +716,10 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("stops_short_of", stops_short_of(7.0)),
         ("wind_named", wind_named("ICON 06Z")),
         ("stops_short", stops_short(7.0, "Roscoff")),
+        ("route_between", route_between("Cowes", "Yarmouth")),
+        ("route_to", route_to("Yarmouth")),
+        ("route_from", route_from("Cowes")),
+        ("whole_minutes", whole_minutes(50.75, -1.3)),
         ("apart", APART[0].to_string()),
         ("find_more", find_more(4)),
         ("same_trip_with", same_trip_with("ICON 06Z")),

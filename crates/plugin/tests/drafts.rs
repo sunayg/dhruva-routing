@@ -7,9 +7,18 @@ mod common;
 use common::*;
 use dhruva_plugin_sdk::dhruva::plugin::chart_query::Segment as WitSegment;
 use dhruva_plugin_sdk::dhruva::plugin::types::LatLon as WitLatLon;
-use routing_plugin::drafts::{MAX_NOTE_CHARS, route_draft};
-use routing_plugin::job::run_compute;
+use routing_plugin::drafts::{DraftRoute, MAX_NOTE_CHARS, route_draft};
+use routing_plugin::job::{Pos, RunSpec, Summary, run_compute};
 use routing_plugin::way::Way;
+
+fn spec(extra: &str) -> RunSpec {
+    serde_json::from_str(&uniform_w_spec(extra)).unwrap()
+}
+
+/// The draft of a run of the plain request.
+fn draft(s: &Summary) -> Option<DraftRoute> {
+    route_draft(s, &spec(""))
+}
 
 fn stop_summary() -> routing_plugin::job::Summary {
     let h = FakeHost::uniform_w();
@@ -26,7 +35,7 @@ fn stop_summary() -> routing_plugin::job::Summary {
 #[test]
 fn stops_are_named_with_their_stay_and_every_point_has_a_time() {
     let s = stop_summary();
-    let d = route_draft(&s).expect("a draft");
+    let d = draft(&s).expect("a draft");
     let names: Vec<_> = d.points.iter().filter_map(|p| p.name.as_deref()).collect();
     assert!(names.contains(&"Cowes, stop 12 h"), "{names:?}");
     assert!(names.contains(&"Via 2"), "{names:?}");
@@ -40,8 +49,8 @@ fn stops_are_named_with_their_stay_and_every_point_has_a_time() {
 #[test]
 fn the_draft_has_a_name_and_a_short_note() {
     let s = stop_summary();
-    let d = route_draft(&s).unwrap();
-    assert_eq!(d.name, "Weather route to End, 3 legs");
+    let d = draft(&s).unwrap();
+    assert_eq!(d.name, "Weather route to 49°59′N 3°27′W");
     assert!(d.note.starts_with(char::is_numeric), "{}", d.note);
     assert!(d.note.contains(" min · "), "{}", d.note);
     assert!(d.note.chars().count() <= MAX_NOTE_CHARS);
@@ -53,14 +62,14 @@ fn a_run_with_no_route_has_no_draft() {
     let mut s = run_compute(&h, &uniform_w_spec("")).unwrap().summary;
     s.route.clear();
     s.draft = Default::default();
-    assert!(route_draft(&s).is_none());
+    assert!(draft(&s).is_none());
 }
 
 #[test]
 fn the_turns_are_unnamed_points() {
     let h = FakeHost::uniform_w();
     let s = run_compute(&h, &uniform_w_spec("")).unwrap().summary;
-    let d = route_draft(&s).unwrap();
+    let d = draft(&s).unwrap();
     assert!(d.points.len() >= 2);
     for p in &d.points[1..d.points.len() - 1] {
         assert_eq!(p.name, None);
@@ -81,7 +90,7 @@ fn short_summary() -> routing_plugin::job::Summary {
 #[test]
 fn a_route_cut_by_the_forecast_says_it_stops_short_and_not_that_it_arrives() {
     let s = short_summary();
-    let d = route_draft(&s).expect("what there is can be saved");
+    let d = draft(&s).expect("what there is can be saved");
     assert!(d.note.contains(" nm short · "), "{}", d.note);
     assert!(
         !d.note.contains("arrive"),
@@ -107,19 +116,63 @@ fn a_route_cut_by_the_forecast_says_it_stops_short_and_not_that_it_arrives() {
     assert!(d.note.chars().count() <= MAX_NOTE_CHARS);
 }
 
+/// The draft's name for a request with these names and this end.
+fn name_of(from: Option<&str>, to: Option<&str>, end: (f64, f64)) -> String {
+    let mut spec = spec("");
+    spec.from_name = from.map(str::to_string);
+    spec.end_name = to.map(str::to_string);
+    spec.end = Pos {
+        lat_deg: end.0,
+        lon_deg: end.1,
+    };
+    route_draft(&stop_summary(), &spec).unwrap().name
+}
+
 #[test]
-fn the_ends_name_is_in_the_drafts_name_instead_of_end() {
-    let h = FakeHost::uniform_w();
-    let s = run_compute(&h, &uniform_w_spec(r#","end_name":"Cowes""#))
-        .unwrap()
-        .summary;
-    let d = route_draft(&s).unwrap();
+fn the_drafts_name_says_the_ends_names() {
+    let end = (50.75, -1.3);
+    let (from, to) = (Some("Cowes"), Some("Yarmouth"));
+    assert_eq!(name_of(from, to, end), "Cowes to Yarmouth");
+    assert_eq!(name_of(None, to, end), "Weather route to Yarmouth");
+    assert_eq!(name_of(from, None, end), "Weather route from Cowes");
+    assert_eq!(name_of(None, None, end), "Weather route to 50°45′N 1°18′W");
+    // blank is no name
+    assert_eq!(
+        name_of(Some("  "), Some(""), end),
+        "Weather route to 50°45′N 1°18′W"
+    );
+}
+
+#[test]
+fn a_nameless_end_is_said_in_whole_minutes() {
+    let at = |lat, lon| name_of(None, None, (lat, lon));
+    let to = |s: &str| format!("Weather route to {s}");
+    // 60 minutes are the next degree
+    assert_eq!(at(50.9999, -1.9999), to("51°00′N 2°00′W"));
+    assert_eq!(at(-33.875, 151.2), to("33°53′S 151°12′E"));
+    assert_eq!(at(0.0, 0.0), to("0°00′N 0°00′E"));
+    // nothing is south or west of nothing
+    assert_eq!(at(-0.001, -0.001), to("0°00′N 0°00′E"));
+    assert_eq!(at(5.05, 181.5), to("5°03′N 178°30′W"));
+}
+
+#[test]
+fn a_route_that_stops_short_still_ends_at_the_forecasts_end() {
+    let mut spec = spec(r#","end_name":"Cowes""#);
+    spec.from_name = None;
+    let d = route_draft(&short_summary(), &spec).unwrap();
     assert_eq!(d.name, "Weather route to Cowes");
-    assert_eq!(d.points.last().unwrap().name.as_deref(), Some("Cowes"));
-    // without one it is still "End"
-    let s = run_compute(&h, &uniform_w_spec("")).unwrap().summary;
-    let d = route_draft(&s).unwrap();
-    assert_eq!(d.name, "Weather route to End");
+    assert_eq!(
+        d.points.last().unwrap().name.as_deref(),
+        Some("Forecast end")
+    );
+}
+
+#[test]
+fn the_note_says_the_real_trip_time() {
+    let mut s = stop_summary();
+    s.draft.points.last_mut().unwrap().time_ms = s.departure_ms + 33 * 60_000 + 29_000;
+    assert!(draft(&s).unwrap().note.starts_with("33 min · "));
 }
 
 #[test]
@@ -127,7 +180,7 @@ fn the_draft_note_says_the_same_about_the_way() {
     let mut s = stop_summary();
     for way in [Way::Clear, Way::DepthUnknown { nm: 4.2 }, Way::NotChecked] {
         s.way = way;
-        let d = route_draft(&s).expect("a draft");
+        let d = draft(&s).expect("a draft");
         let line = routing_plugin::text::way_line(&way);
         assert!(d.note.ends_with(&line), "{}", d.note);
         assert!(
@@ -144,7 +197,7 @@ fn the_draft_note_says_the_same_about_the_way() {
 fn how_far_short_is_rounded_the_same_everywhere() {
     let mut s = short_summary();
     s.short_nm = Some(3.4);
-    let d = route_draft(&s).unwrap();
+    let d = draft(&s).unwrap();
     assert!(d.note.starts_with("4 nm short · "), "{}", d.note);
     assert_eq!(
         routing_plugin::text::stops_short_of(3.4),
@@ -183,12 +236,12 @@ fn a_draft_leg_over_land_offers_no_route_and_no_draft() {
     let s = draft_leg_turns_bad(false);
     assert_eq!(s.status, "route-unsafe", "{}", s.message);
     assert!(!s.is_offered());
-    assert!(route_draft(&s).is_none());
+    assert!(draft(&s).is_none());
 }
 
 #[test]
 fn a_draft_leg_the_charts_do_not_answer_offers_nothing() {
     let s = draft_leg_turns_bad(true);
     assert_eq!(s.status, "charts-failed", "{}", s.message);
-    assert!(route_draft(&s).is_none());
+    assert!(draft(&s).is_none());
 }

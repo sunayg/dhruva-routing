@@ -20,3 +20,4 @@
 - Signed packages, attached to each release.
 - The trip time is the real one, as in the saved route. Arrivals, rounded up
   to 5 minutes, say "about".
+- A saved route is named after its start and end, or where it goes.

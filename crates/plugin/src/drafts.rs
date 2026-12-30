@@ -6,7 +6,7 @@
 //! The route is already thinned and named by the trip (one point for each
 //! course change over 10°, one every 6 h, and every stop and via mark).
 
-use crate::job::Summary;
+use crate::job::{RunSpec, Summary};
 use crate::panel::trip_min;
 use crate::text;
 
@@ -30,8 +30,20 @@ pub struct DraftRoute {
     pub points: Vec<DraftPoint>,
 }
 
-/// The draft for a result; `None` if there is no route to save.
-pub fn route_draft(s: &Summary) -> Option<DraftRoute> {
+/// What the route is called, so that saved trips do not look alike.
+fn route_name(spec: &RunSpec) -> String {
+    let said = |n: &Option<String>| n.clone().filter(|n| !n.trim().is_empty());
+    match (said(&spec.from_name), said(&spec.end_name)) {
+        (Some(from), Some(to)) => text::route_between(&from, &to),
+        (None, Some(to)) => text::route_to(&to),
+        (Some(from), None) => text::route_from(&from),
+        (None, None) => text::route_to(&text::whole_minutes(spec.end.lat_deg, spec.end.lon_deg)),
+    }
+}
+
+/// The draft for a result of the request `spec`; `None` if there is no
+/// route to save.
+pub fn route_draft(s: &Summary, spec: &RunSpec) -> Option<DraftRoute> {
     if s.route.is_empty() || s.draft.points.len() < 2 {
         return None;
     }
@@ -81,7 +93,7 @@ pub fn route_draft(s: &Summary) -> Option<DraftRoute> {
     note.push_str(" · ");
     note.push_str(&way);
     Some(DraftRoute {
-        name: s.draft.name.clone(),
+        name: route_name(spec),
         note,
         points,
     })
