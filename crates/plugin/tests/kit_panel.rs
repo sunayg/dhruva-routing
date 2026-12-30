@@ -688,7 +688,7 @@ fn a_picked_marks_name_is_shown_and_goes_into_the_request_and_the_draft() {
     press(&mut kit, "save");
     match &kit.drafts()[0].proposal.data {
         ProposedData::NewNamedRoute(r) => {
-            assert!(r.name.starts_with("Weather route to Cowes "), "{}", r.name);
+            assert_eq!(r.name, "Weather route to Cowes");
         }
         other => panic!("{other:?}"),
     }

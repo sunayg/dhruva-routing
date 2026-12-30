@@ -39,7 +39,7 @@ fn stops_are_named_with_their_stay_and_every_point_has_a_time() {
 fn the_draft_has_a_name_and_a_short_note() {
     let s = stop_summary();
     let d = route_draft(&s).unwrap();
-    assert!(d.name.starts_with("Weather route to "), "{}", d.name);
+    assert_eq!(d.name, "Weather route to End, 3 legs");
     assert!(d.note.starts_with(char::is_numeric), "{}", d.note);
     assert!(d.note.contains(" min · "), "{}", d.note);
     assert!(d.note.chars().count() <= MAX_NOTE_CHARS);
@@ -112,12 +112,12 @@ fn the_ends_name_is_in_the_drafts_name_instead_of_end() {
         .unwrap()
         .summary;
     let d = route_draft(&s).unwrap();
-    assert!(d.name.starts_with("Weather route to Cowes "), "{}", d.name);
+    assert_eq!(d.name, "Weather route to Cowes");
     assert_eq!(d.points.last().unwrap().name.as_deref(), Some("Cowes"));
     // without one it is still "End"
     let s = run_compute(&h, &uniform_w_spec("")).unwrap().summary;
     let d = route_draft(&s).unwrap();
-    assert!(d.name.starts_with("Weather route to End "), "{}", d.name);
+    assert_eq!(d.name, "Weather route to End");
 }
 
 #[test]
