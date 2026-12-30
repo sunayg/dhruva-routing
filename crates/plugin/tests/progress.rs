@@ -311,3 +311,43 @@ fn a_front_shown_twice_in_a_step_is_one_front() {
     r.isochrone(&front(0));
     assert_eq!(io.layers.borrow()[1].1, 1);
 }
+
+fn front_at(time_ms: i64) -> Isochrone {
+    Isochrone {
+        time_ms,
+        delta_s: 3600.0,
+        rings: vec![Ring {
+            inverted: false,
+            parent: None,
+            points: vec![
+                LatLon {
+                    lat_deg: 50.0,
+                    lon_deg: -5.0,
+                },
+                LatLon {
+                    lat_deg: 50.1,
+                    lon_deg: -5.0,
+                },
+            ],
+            nodes: vec![0, 1],
+        }],
+    }
+}
+
+#[test]
+fn a_leg_run_again_takes_its_first_fronts_off_the_chart() {
+    let h = 3_600_000;
+    let io = FakeIo::new();
+    let mut r = Reporter::with_legs(&io, &[50.0, 50.0]);
+    r.leg_started(0, 2, FRI_0000);
+    r.isochrone(&front_at(FRI_0000));
+    r.leg_started(1, 2, FRI_0000 + h);
+    r.isochrone(&front_at(FRI_0000 + h));
+    r.isochrone(&front_at(FRI_0000 + 2 * h));
+    r.leg_again(1);
+    r.isochrone(&front_at(FRI_0000 + h));
+    io.elapsed_s.set(5.0);
+    r.finish();
+    // one front of the first leg and one of the second
+    assert_eq!(io.layers.borrow().last().unwrap().1, 2);
+}

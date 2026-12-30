@@ -110,6 +110,11 @@ impl IsoLayer {
         self.fronts.is_empty()
     }
 
+    /// Drops the fronts after the first `len`.
+    pub fn truncate(&mut self, len: usize) {
+        self.fronts.truncate(len);
+    }
+
     /// A new front. The same time again replaces the last one (the engine
     /// shows a front more than once while it works).
     pub fn push(&mut self, iso: &Isochrone) {

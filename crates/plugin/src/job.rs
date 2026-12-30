@@ -37,7 +37,7 @@ use isochrone::result::{BlockReason, Finish, FuelField, RoutePoint, Warning};
 use isochrone::weather::Weather;
 use polar::{Boat, Polar, PowerProfile};
 use serde::{Deserialize, Serialize};
-use trip::{Leave, PointKind, Settings, Side, Trip, TripStatus, TripWarning, Waypoint};
+use trip::{CALM_MPS, Leave, PointKind, Settings, Side, Trip, TripStatus, TripWarning, Waypoint};
 
 /// What a running job can do: say how it is going, ask whether to stop,
 /// tell the time, wait.
@@ -512,9 +512,6 @@ pub fn longest_passage_ms(step: &Step, max_steps: u32, legs: usize) -> i64 {
         ms.clamp(1.0, CAP_MS) as i64
     }
 }
-
-/// Less wind than this at the start is none, m/s.
-const CALM_MPS: f64 = 0.05;
 
 /// What a run came to: the panel's data, kept as JSON. The job itself
 /// answers with [`Summary::answer`].

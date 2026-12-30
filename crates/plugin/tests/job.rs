@@ -101,6 +101,15 @@ fn no_wind_at_all_says_needs_wind_not_land() {
 }
 
 #[test]
+fn no_wind_with_the_step_that_follows_the_water_says_needs_wind_too() {
+    let h = FakeHost::uniform_w();
+    let spec = uniform_w_spec(r#","wind":{"hand":{"tws_kn":0.0,"from_deg":225.0}}"#)
+        .replace(r#""delta_time_s":3600"#, r#""delta_time_s":null"#);
+    let s = run(&h, &spec).unwrap();
+    assert_eq!(s.status, "needs-wind", "{}", s.message);
+}
+
+#[test]
 fn a_run_shut_in_by_land_says_so() {
     let mut h = FakeHost::uniform_w();
     let mut walls = vec![common_cov()];

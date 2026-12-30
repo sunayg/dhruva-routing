@@ -23,7 +23,7 @@ use isochrone::result::{
     Control, Finish, Isochrone, NoControl, Progress, RoutePoint, Warning, Work,
 };
 
-pub use plan::plan;
+pub use plan::{CALM_MPS, plan};
 
 /// Which side a mark is left on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,6 +308,9 @@ pub trait TripControl: Control {
     /// Leg `leg` of `legs` (both 0-based count: `leg` < `legs`) is about
     /// to be routed from `departure_ms`.
     fn leg_started(&mut self, _leg: usize, _legs: usize, _departure_ms: i64) {}
+    /// Leg `leg` got nowhere and is run again from its start: the steps and
+    /// fronts seen so far of it no longer count.
+    fn leg_again(&mut self, _leg: usize) {}
 }
 
 impl TripControl for NoControl {}

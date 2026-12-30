@@ -75,3 +75,10 @@ fn a_narrow_gap_is_found_with_the_step_the_panel_asks_for() {
     let s = run(&h, &spec((0.0, 0.0), (0.0, 3.0), ""));
     assert_eq!(s.status, "reached", "{}", s.message);
 }
+/// The mouth faces away from the destination.
+#[test]
+fn a_basin_that_opens_away_from_the_destination_is_left() {
+    let h = host(basin(0.5));
+    let s = run(&h, &spec((0.0, 0.0), (3.0, -4.0), ""));
+    assert_eq!(s.status, "reached", "{}", s.message);
+}

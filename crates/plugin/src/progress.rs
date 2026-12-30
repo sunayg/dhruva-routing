@@ -105,6 +105,8 @@ pub struct Reporter<'a> {
     last_said_s: f64,
     /// The fronts of the run so far, and when the layer may next change.
     iso: IsoLayer,
+    /// How many fronts there were when this leg started.
+    leg_fronts: usize,
     layer_gate: Throttle,
     /// A front came that the layer does not show yet.
     layer_stale: bool,
@@ -128,6 +130,7 @@ impl<'a> Reporter<'a> {
             last_step: None,
             last_said_s: 0.0,
             iso: IsoLayer::new(),
+            leg_fronts: 0,
             layer_gate: Throttle::new(LAYER_GAP_S),
             layer_stale: false,
         }
@@ -205,5 +208,12 @@ impl TripControl for Reporter<'_> {
         }
         self.leg = leg;
         self.last_leg_step = 0;
+        self.leg_fronts = self.iso.len();
+    }
+
+    fn leg_again(&mut self, _leg: usize) {
+        self.last_leg_step = 0;
+        self.iso.truncate(self.leg_fronts);
+        self.layer_stale = true;
     }
 }
