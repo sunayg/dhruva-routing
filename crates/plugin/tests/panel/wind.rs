@@ -159,7 +159,7 @@ fn no_wind_shows_the_block_and_the_way_out() {
     let t = m.tree(&env);
     assert_eq!(
         status_text(&t, "nowind"),
-        "No wind forecast here. Get one from a weather plugin, and it shows up here by itself."
+        "No wind forecast here. Get one from a weather plugin."
     );
     assert_eq!(button(&t, "byhand").label, "Set the wind by hand");
     assert!(

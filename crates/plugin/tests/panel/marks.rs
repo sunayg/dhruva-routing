@@ -132,6 +132,7 @@ fn the_plans_marks_stay_on_every_page_of_the_plan_and_in_a_run() {
         &[routing_plugin::panel::Miss {
             status: "no-way".into(),
             message: "no".into(),
+            detail: None,
         }],
         false,
     );
@@ -386,6 +387,7 @@ fn a_problem_page_has_nothing_to_drag() {
         &[routing_plugin::panel::Miss {
             status: "bad-end".into(),
             message: "no".into(),
+            detail: None,
         }],
         false,
     );

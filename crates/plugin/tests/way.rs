@@ -11,7 +11,7 @@ use routing_plugin::text;
 use routing_plugin::way::{Way, way_of};
 use serde_json::json;
 
-const CLEAR: &str = "Clear of land and shallow water. On the charts on this device. \
+const CLEAR: &str = "Clear of land and shallow water on your charts. \
                      Not for primary navigation.";
 const NOT_CHECKED: &str = "Not checked for land or depth. No detailed chart covers this route. \
                            Check every leg yourself. Not for primary navigation.";

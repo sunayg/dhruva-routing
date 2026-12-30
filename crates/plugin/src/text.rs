@@ -141,8 +141,7 @@ pub fn mark_too_shallow(name: &str) -> String {
 pub fn mark_too_close(name: &str) -> String {
     format!("{name}: too close to land")
 }
-pub const NO_WIND_HERE: &str =
-    "No wind forecast here. Get one from a weather plugin, and it shows up here by itself.";
+pub const NO_WIND_HERE: &str = "No wind forecast here. Get one from a weather plugin.";
 pub const SET_BY_HAND: &str = "Set the wind by hand";
 pub const WIND_BY_HAND: &str = "Set by hand";
 /// A wind set by hand, told apart from another in words.
@@ -185,7 +184,7 @@ pub const SEARCHING_CLOSER: &str = "Searching closer to land, takes minutes";
 pub const SAVE_AS_ROUTE: &str = "Save as route";
 pub const SAVE: &str = "Save";
 pub const SAVE_PART: &str = "Save this part";
-pub const IN_DRAFTS: &str = "In drafts";
+pub const IN_DRAFTS: &str = "Waiting for your yes";
 pub const SAVED: &str = "Saved";
 pub fn save_letter(l: char) -> String {
     format!("Save {l} as route")
@@ -340,11 +339,18 @@ fn whole_nm(nm: f64) -> u64 {
 pub const CANCELLED: &str = "Cancelled";
 pub const BACKGROUND_STOP: &str = "Stopped: app in background";
 pub const NO_WAY: &str = "No way through";
-pub const TOO_BIG: &str = "Too big: larger step or area";
-pub const GATE_FAILED: &str = "Missed a via mark";
+pub const TOO_BIG: &str = "Trip too long. Try a shorter one.";
+pub const GATE_FAILED: &str = "Could not pass one of your stops";
 pub const ROUTE_FOUND: &str = "Route found";
 pub const NO_ROUTE: &str = "No route";
 pub const BAD_REQUEST: &str = "Bad request";
+/// Said for an error inside the plugin. The technical text is kept as the
+/// reason, behind Details.
+pub const NO_ROUTE_TRY_AGAIN: &str = "Could not find a route. Try again.";
+/// [`not_found`] for runs that failed that way.
+pub fn not_found_again(n: usize) -> String {
+    format!("{n} not found. Try again.")
+}
 pub const WORLD_MAP_COAST: &str = "World-map coast: keep well off";
 pub const AREA_CUT: &str = "Forecast cut at pole or 180°";
 pub const NO_CURRENT: &str = "No currents";
@@ -381,9 +387,9 @@ pub const PANEL_TITLE: &str = "Routing";
 pub const CMD_COMPUTE: &str = "Compute a route";
 pub const ROUTE_HERE: &str = "Route here";
 pub const CMD_STATUS: &str = "Routing status";
-pub const LAYER_ISOCHRONES: &str = "Isochrones";
+pub const LAYER_ISOCHRONES: &str = "Search lines";
 pub const LAYER_ROUTE: &str = "Route";
-pub const LAYER_LIMITS: &str = "Marks and gates";
+pub const LAYER_LIMITS: &str = "Stops";
 
 // ---- with numbers
 /// What a job answers: how long and how far, never a time of day (the
@@ -518,8 +524,8 @@ pub fn draft_note_short(short_nm: Option<f64>) -> String {
 }
 /// Was the way checked (design §5). Sentences, not phrases: these are
 /// read before trusting a route.
-pub const WAY_CLEAR: &str = "Clear of land and shallow water. On the charts on this device. \
-     Not for primary navigation.";
+pub const WAY_CLEAR: &str =
+    "Clear of land and shallow water on your charts. Not for primary navigation.";
 pub const WAY_NOT_CHECKED: &str = "Not checked for land or depth. No detailed chart covers this \
      route. Check every leg yourself. Not for primary navigation.";
 pub fn way_line(way: &Way) -> String {
@@ -774,6 +780,8 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("ROUTE_FOUND", ROUTE_FOUND),
         c("NO_ROUTE", NO_ROUTE),
         c("BAD_REQUEST", BAD_REQUEST),
+        c("NO_ROUTE_TRY_AGAIN", NO_ROUTE_TRY_AGAIN),
+        ("not_found_again", not_found_again(2)),
         c("WORLD_MAP_COAST", WORLD_MAP_COAST),
         c("AREA_CUT", AREA_CUT),
         c("NO_CURRENT", NO_CURRENT),

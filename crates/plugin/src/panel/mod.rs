@@ -536,6 +536,8 @@ pub struct Miss {
     /// A [`Summary`] status, or `error`.
     pub status: String,
     pub message: String,
+    /// The technical reason, shown only when asked for.
+    pub detail: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -592,6 +594,9 @@ enum View {
     Problem {
         text: String,
         kind: ProblemKind,
+        detail: Option<String>,
+        /// Details was pressed: the reason shows.
+        open: bool,
     },
 }
 
@@ -919,7 +924,9 @@ impl Model {
         if have_routes {
             self.view = View::Results;
             if let Some(m) = misses.first() {
-                let line = if BadEnd::of(&m.status).is_some() {
+                let line = if m.detail.is_some() {
+                    text::not_found_again(misses.len())
+                } else if BadEnd::of(&m.status).is_some() {
                     text::not_found_named(misses.len(), &m.message)
                 } else {
                     text::not_found(misses.len(), &m.message)
@@ -944,7 +951,12 @@ impl Model {
             },
             None => (text::NO_ROUTE.to_string(), ProblemKind::Other),
         };
-        self.view = View::Problem { text, kind };
+        self.view = View::Problem {
+            text,
+            kind,
+            detail: misses.first().and_then(|m| m.detail.clone()),
+            open: false,
+        };
     }
 
     fn plan_with(&mut self, level: Level, line: &str) {
@@ -1185,6 +1197,11 @@ impl Model {
 
     fn act_problem(&mut self, id: &str, a: UiAction) -> Vec<Effect> {
         match (id, a) {
+            ("details", UiAction::Press) => {
+                if let View::Problem { open, .. } = &mut self.view {
+                    *open = !*open;
+                }
+            }
             ("edit", UiAction::Press) => self.view = View::Plan,
             ("limits", UiAction::Press) => self.view = View::Limits,
             ("to", UiAction::SetPosition(p)) => {
@@ -1240,7 +1257,15 @@ impl Model {
                 None => self.plan_tree(env),
             },
             View::Compare => self.compare_tree(env),
-            View::Problem { text, kind } => self.problem_tree(env, text, *kind),
+            View::Problem {
+                text,
+                kind,
+                detail,
+                open,
+            } => {
+                let reason = detail.as_deref().map(|d| (d, *open));
+                self.problem_tree(env, text, *kind, reason)
+            }
         }
     }
 }

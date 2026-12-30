@@ -894,7 +894,7 @@ fn a_read_that_would_pass_the_budget_is_too_big_before_it_is_made() {
         other => panic!("{other:?}"),
     }
     assert!(src.reads.borrow().is_empty(), "nothing was copied");
-    assert!(e.to_string().contains("Too big"), "{e}");
+    assert!(e.to_string().contains("Trip too long"), "{e}");
 }
 
 #[test]

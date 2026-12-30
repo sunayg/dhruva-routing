@@ -614,16 +614,16 @@ fn yes() -> bool {
 }
 
 /// Refuses numbers no boat or wind has (a NaN passes no range).
-fn check_numbers(spec: &RunSpec) -> Result<(), String> {
+fn check_numbers(spec: &RunSpec) -> Result<(), Failure> {
     if let WindSpec::Hand { tws_kn, from_deg } = spec.wind
         && !((0.0..=MAX_HAND_KN).contains(&tws_kn) && (0.0..=360.0).contains(&from_deg))
     {
-        return Err(text::bad_request("wind"));
+        return Err(Failure::internal(text::bad_request("wind")));
     }
     if let BoatSpec::Motor { cruise_kn } = spec.boat
         && !(cruise_kn > 0.0 && cruise_kn <= MAX_CRUISE_KN)
     {
-        return Err(text::bad_request("speed"));
+        return Err(Failure::internal(text::bad_request("speed")));
     }
     Ok(())
 }
@@ -930,6 +930,45 @@ fn push_unique(v: &mut Vec<WarningOut>, w: WarningOut) {
 /// The most routes one job makes.
 pub const MAX_RUNS: usize = 6;
 
+/// Why a run has no route.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    /// What the person is told.
+    pub message: String,
+    /// The technical reason, where the message does not say it.
+    pub detail: Option<String>,
+}
+
+impl Failure {
+    /// An error inside the plugin, not something the person can put right.
+    fn internal(reason: String) -> Failure {
+        Failure {
+            message: text::NO_ROUTE_TRY_AGAIN.to_string(),
+            detail: Some(reason),
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Failure {
+        Failure {
+            message,
+            detail: None,
+        }
+    }
+}
+
+/// One plain line, for where there is no panel: the reason in brackets.
+impl core::fmt::Display for Failure {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.message)?;
+        match &self.detail {
+            Some(reason) => write!(f, " ({reason})"),
+            None => Ok(()),
+        }
+    }
+}
+
 /// The job's `spec` argument: the routes to make, one after the other.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -944,7 +983,7 @@ pub struct BatchDone {
     /// The routes that can be offered.
     pub done: Vec<(usize, Done)>,
     /// Why each of the others has none.
-    pub failed: Vec<(usize, String)>,
+    pub failed: Vec<(usize, Failure)>,
     /// The person stopped the job: the routes made before stay.
     pub cancelled: bool,
 }
@@ -1054,12 +1093,14 @@ pub fn run_batch<H: Host>(
     host: &H,
     spec_json: &str,
     each: &mut dyn FnMut(usize, &Done),
-) -> Result<BatchDone, String> {
-    let batch: BatchSpec =
-        serde_json::from_str(spec_json).map_err(|e| text::bad_request(&e.to_string()))?;
+) -> Result<BatchDone, Failure> {
+    let batch: BatchSpec = serde_json::from_str(spec_json)
+        .map_err(|e| Failure::internal(text::bad_request(&e.to_string())))?;
     let of = batch.runs.len();
     if !(1..=MAX_RUNS).contains(&of) {
-        return Err(text::bad_request(&format!("{of} routes")));
+        return Err(Failure::internal(text::bad_request(&format!(
+            "{of} routes"
+        ))));
     }
     let mut out = BatchDone::default();
     for (index, spec) in batch.runs.iter().enumerate() {
@@ -1092,7 +1133,7 @@ pub fn run_batch<H: Host>(
                 if done.summary.is_offered() {
                     out.done.push((index, done));
                 } else {
-                    out.failed.push((index, done.summary.message));
+                    out.failed.push((index, done.summary.message.into()));
                 }
             }
             Err(why) => out.failed.push((index, why)),
@@ -1103,13 +1144,13 @@ pub fn run_batch<H: Host>(
 
 /// Runs one Compute job. `Err` is a plain sentence for the person: a bad
 /// request, no wind, no charts, a polar that cannot be read.
-pub fn run_compute<H: Host>(host: &H, spec_json: &str) -> Result<Done, String> {
-    let spec: RunSpec =
-        serde_json::from_str(spec_json).map_err(|e| text::bad_request(&e.to_string()))?;
+pub fn run_compute<H: Host>(host: &H, spec_json: &str) -> Result<Done, Failure> {
+    let spec: RunSpec = serde_json::from_str(spec_json)
+        .map_err(|e| Failure::internal(text::bad_request(&e.to_string())))?;
     run_one(host, &spec)
 }
 
-fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
+fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, Failure> {
     let (start, end) = (spec.start.ll(), spec.end.ll());
     let via: Vec<LatLon> = spec.via.iter().map(|p| p.ll()).collect();
     let aims: Vec<LatLon> = via
@@ -1133,7 +1174,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
     check_numbers(spec)?;
     let boat = boat_from(host, &spec.boat)?;
     if spec.wind == WindSpec::None && matches!(boat, BoatModel::Sail(_)) {
-        return Err(text::NEEDS_WIND.to_string());
+        return Err(text::NEEDS_WIND.to_string().into());
     }
     let cfg = config_for(spec, boat);
     let mut settings = Settings::new(cfg);
@@ -1182,7 +1223,8 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
                 used: Vec::new(),
             });
         }
-        Err(p) => return Err(p.to_string()),
+        Err(p @ WeatherProblem::Grid(_)) => return Err(Failure::internal(p.to_string())),
+        Err(p) => return Err(p.to_string().into()),
     };
     let wind_looked_at = spec.wind != WindSpec::None;
     if !wind_looked_at {
@@ -1208,7 +1250,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
                 used: weather.used.clone(),
             });
         }
-        Err(e) => return Err(e.0),
+        Err(e) => return Err(e.0.into()),
     };
     // never under the chart's safety depth, for the whole trip: the search
     // raises its own copy of the settings, but the draft's chords are
@@ -1251,7 +1293,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
     let out = trip::plan(&trip, &settings, &weather, &hazards, &mut reporter);
 
     if let TripStatus::Invalid(t) | TripStatus::Unsupported(t) = &out.status {
-        return Err(text::cannot_run(t));
+        return Err(text::cannot_run(t).into());
     }
     let (mut status, mut message) = status_of(&out.status, &out.legs);
     // a sailing boat goes nowhere with no wind: that is what to say

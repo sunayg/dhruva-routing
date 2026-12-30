@@ -436,7 +436,7 @@ fn save_as_route_proposes_a_named_draft_with_etas_and_activates_nothing() {
             .unwrap()
             .contains(" min · ")
     );
-    assert!(texts(&kit).contains(&"In drafts".to_string()));
+    assert!(texts(&kit).contains(&"Waiting for your yes".to_string()));
     // pressing again does not propose again
     press(&mut kit, "save");
     assert_eq!(kit.drafts().len(), 1);
@@ -1320,11 +1320,11 @@ fn after_a_restart_no_route_says_in_drafts() {
         let mut kit = ready(&d);
         run_job(&mut kit, 6);
         press(&mut kit, "save");
-        assert!(texts(&kit).contains(&"In drafts".to_string()));
+        assert!(texts(&kit).contains(&"Waiting for your yes".to_string()));
     }
     let kit = builder(&d.0).start().unwrap();
     let t = texts(&kit);
-    assert!(!t.contains(&"In drafts".to_string()), "{t:?}");
+    assert!(!t.contains(&"Waiting for your yes".to_string()), "{t:?}");
     assert!(t.contains(&"Save as route".to_string()), "{t:?}");
 }
 
