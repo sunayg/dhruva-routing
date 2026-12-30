@@ -285,6 +285,8 @@ impl Model {
         }
         c.extend(stops_at(s));
         c.extend(wind_facts(f));
+        // the forecast's licence asks for it to be named
+        c.extend(super::wind::source_line("source", &s.wind.model));
         c.push(Node::new(
             "hours",
             UiKind::Section(text::HOUR_BY_HOUR.to_string()),

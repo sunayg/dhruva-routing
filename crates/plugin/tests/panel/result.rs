@@ -1215,3 +1215,31 @@ fn a_part_route_in_the_list_saves_as_quietly_as_on_its_page() {
     assert!(find(&t, "save").unwrap().hints.contains(&quiet));
     assert_eq!(m.act(&env, "save", UiAction::Press), [Effect::Save('A')]);
 }
+
+#[test]
+fn a_long_forecast_name_is_short_and_its_source_is_still_said() {
+    let source = "DWD ICON 0.25° · DWD, CC BY 4.0 · via example.org";
+    let mut env = env_of(1);
+    let mut w = forecast("w1");
+    w.model = source.into();
+    let mut spec = env.routes.all()[0].spec.clone();
+    spec.wind = WindSpec::Field("w1".into());
+    let mut s = env.routes.all()[0].summary.clone();
+    s.wind = w.clone();
+    let r = Found::of(spec, s, &Boats::default(), T0);
+    assert_eq!(r.wind, "DWD ICON 0.25° 21Z");
+    env.routes = Routes::default();
+    env.routes.add(r).unwrap();
+    env.forecasts = vec![w];
+    let t = page(&env);
+    assert!(
+        words_on(&t).contains(&source.to_string()),
+        "the route's page"
+    );
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    open(&mut m, &env, "wind");
+    let t = m.tree(&env);
+    assert_eq!(list(&t, "winds").rows[0].title, "DWD ICON 0.25° 21Z");
+    assert!(words_on(&t).contains(&source.to_string()), "the wind page");
+}

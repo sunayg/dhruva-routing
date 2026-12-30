@@ -508,13 +508,18 @@ pub fn default_via(n: usize) -> String {
 pub fn hours_min(h: i64, m: i64) -> String {
     format!("{h} h {m} min")
 }
+/// The model's own name: a source may go on, after " · ", with who made it,
+/// its licence and who served it. A page that uses it says those in full.
+pub fn short_model(source: &str) -> &str {
+    source.split(" · ").next().unwrap_or(source)
+}
 /// "ICON 06Z": the model and the hour of the run.
 pub fn forecast_name(model: &str, hour: i64) -> String {
-    format!("{model} {hour:02}Z")
+    format!("{} {hour:02}Z", short_model(model))
 }
 /// "ICON Wed 06Z": when two runs would have the same name.
 pub fn forecast_name_day(model: &str, day: &str, hour: i64) -> String {
-    format!("{model} {day} {hour:02}Z")
+    format!("{} {day} {hour:02}Z", short_model(model))
 }
 
 /// Words, not counting the "·" separators and "›".

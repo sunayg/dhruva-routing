@@ -24,6 +24,11 @@ pub(super) fn age_and_end(f: &ForecastInfo) -> [Cell; 3] {
     ]
 }
 
+/// A forecast's source in full, where its name is only the start of it.
+pub(super) fn source_line(id: &str, source: &str) -> Option<Node> {
+    (text::short_model(source) != source).then(|| caption(id, source))
+}
+
 impl Model {
     pub(super) fn wind_row(&self, env: &Env) -> UiRow {
         let (detail, warn) = match wind_of(&self.plan, env) {
@@ -99,6 +104,15 @@ impl Model {
             c.push(status("gone", Level::Warning, text::WHY_WIND_GONE));
         }
         c.push(rows("winds", text::WIND, list, chosen));
+        let mut sources: Vec<&str> = Vec::new();
+        for f in &all {
+            if !sources.contains(&f.model.as_str()) {
+                sources.push(&f.model);
+            }
+        }
+        for (i, source) in sources.into_iter().enumerate() {
+            c.extend(source_line(&format!("source{i}"), source));
+        }
         if matches!(wind, Wind::Hand) {
             c.push(number(
                 "hand_kn",
