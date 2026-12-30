@@ -63,6 +63,10 @@
 | 4 | WHY_NO_END | Pick where to go |
 | 6 | WHY_ON_LAND | Pick a place on the water |
 | 5 | stop_on_land | Stop 1 is on land |
+| 3 | WHY_TOO_SHALLOW | Pick deeper water |
+| 6 | WHY_TOO_CLOSE | Pick a place further off land |
+| 5 | stop_too_shallow | Stop 1 is too shallow |
+| 7 | stop_too_close | Stop 1 is too close to land |
 | 4 | WHY_STOP_UNSET | Pick the second place |
 | 3 | WHY_NO_START | No boat position |
 | 3 | GPS_OLD | No GPS fix |
@@ -71,7 +75,13 @@
 | 8 | ROUTES_FULL | 6 routes is the most. Remove one first |
 | 8 | ON_LAND_PICK | On land. Pick a place on the water |
 | 4 | ON_LAND_MOVE | On land. Move it |
-| 17 | NO_WIND_HERE | No wind forecast here. Get one from a weather plugin, and it shows up here by itself. |
+| 5 | TOO_SHALLOW_PICK | Too shallow. Pick deeper water |
+| 4 | TOO_SHALLOW_MOVE | Too shallow. Move it |
+| 9 | too_close | Closer than 0.1 nm to land or shallow water |
+| 3 | mark_on_land | To: on land |
+| 3 | mark_too_shallow | To: too shallow |
+| 5 | mark_too_close | To: too close to land |
+| 10 | NO_WIND_HERE | No wind forecast here. Get one from a weather plugin. |
 | 5 | SET_BY_HAND | Set the wind by hand |
 | 3 | WIND_BY_HAND | Set by hand |
 | 4 | hand_wind | 12 kn from 225° |
@@ -95,7 +105,7 @@
 | 3 | SAVE_AS_ROUTE | Save as route |
 | 1 | SAVE | Save |
 | 3 | SAVE_PART | Save this part |
-| 2 | IN_DRAFTS | In drafts |
+| 4 | IN_DRAFTS | Waiting for your yes |
 | 1 | SAVED | Saved |
 | 1 | DETAILS | Details |
 | 1 | CHANGE | Change |
@@ -179,11 +189,13 @@
 | 1 | CANCELLED | Cancelled |
 | 4 | BACKGROUND_STOP | Stopped: app in background |
 | 3 | NO_WAY | No way through |
-| 6 | TOO_BIG | Too big: larger step or area |
-| 4 | GATE_FAILED | Missed a via mark |
+| 7 | TOO_BIG | Trip too long. Try a shorter one. |
+| 7 | GATE_FAILED | Could not pass one of your stops |
 | 2 | ROUTE_FOUND | Route found |
 | 2 | NO_ROUTE | No route |
 | 2 | BAD_REQUEST | Bad request |
+| 7 | NO_ROUTE_TRY_AGAIN | Could not find a route. Try again. |
+| 5 | not_found_again | 2 not found. Try again. |
 | 5 | WORLD_MAP_COAST | World-map coast: keep well off |
 | 6 | AREA_CUT | Forecast cut at pole or 180° |
 | 2 | NO_CURRENT | No currents |
@@ -216,9 +228,9 @@
 | 3 | CMD_COMPUTE | Compute a route |
 | 2 | CMD_STATUS | Routing status |
 | 2 | ROUTE_HERE | Route here |
-| 1 | LAYER_ISOCHRONES | Isochrones |
+| 2 | LAYER_ISOCHRONES | Search lines |
 | 1 | LAYER_ROUTE | Route |
-| 3 | LAYER_LIMITS | Marks and gates |
+| 1 | LAYER_LIMITS | Stops |
 | 8 | found_in | Route found, 8 h 5 min, 42 nm |
 | 2 | FORECAST_ENDS_SHORT | Forecast ends |
 | 5 | forecast_ends_short | Forecast ends, 7 nm short |
@@ -254,7 +266,7 @@
 | 5 | night_departure | Leave Cowes in the dark |
 | 4 | legs_past | Legs 3–4 past forecast |
 | 3 | draft_note_short | 42 nm short |
-| 16 | WAY_CLEAR | Clear of land and shallow water. On the charts on this device. Not for primary navigation. |
+| 13 | WAY_CLEAR | Clear of land and shallow water on your charts. Not for primary navigation. |
 | 20 | WAY_NOT_CHECKED | Not checked for land or depth. No detailed chart covers this route. Check every leg yourself. Not for primary navigation. |
 | 21 | way_depth_unknown | Depth not known for 5 nm. The dashed part. No detailed chart there, so check it yourself. Not for primary navigation. |
 | 3 | left_in_s | 40 s left |

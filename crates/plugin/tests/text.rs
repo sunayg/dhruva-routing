@@ -23,6 +23,10 @@ fn from_the_design(name: &str) -> bool {
             "TOO_SHALLOW_PICK",
             "TOO_SHALLOW_MOVE",
             "WIND_ENDS_FIRST",
+            // the approved wording table of the review before 1.0
+            "TOO_BIG",
+            "NO_ROUTE_TRY_AGAIN",
+            "not_found_again",
             "OTHER_CHANGES",
             "no_way_to",
             "end_bad",
@@ -61,6 +65,25 @@ fn the_list_of_texts_can_be_written() {
         out.push_str(&format!("| {} | {name} | {t} |\n", word_count(&t)));
     }
     std::fs::write(path, out).unwrap();
+}
+
+/// The wording approved in the review before 1.0.
+#[test]
+fn the_approved_wording() {
+    use routing_plugin::text as t;
+    assert_eq!(t::IN_DRAFTS, "Waiting for your yes");
+    assert_eq!(t::LAYER_ISOCHRONES, "Search lines");
+    assert_eq!(t::LAYER_LIMITS, "Stops");
+    assert_eq!(t::TOO_BIG, "Trip too long. Try a shorter one.");
+    assert_eq!(t::GATE_FAILED, "Could not pass one of your stops");
+    assert_eq!(
+        t::NO_WIND_HERE,
+        "No wind forecast here. Get one from a weather plugin."
+    );
+    assert_eq!(
+        t::WAY_CLEAR,
+        "Clear of land and shallow water on your charts. Not for primary navigation."
+    );
 }
 
 #[test]

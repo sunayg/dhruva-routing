@@ -9,7 +9,7 @@ use crate::chart::ChartCalls;
 use crate::drafts::route_draft;
 use crate::fields::{FieldSource, all_winds, wind_choices, winds_at};
 use crate::gps;
-use crate::job::{BatchSpec, Done, ForecastInfo, Host, JobIo, Pos, RunSpec, run_batch};
+use crate::job::{BatchSpec, Done, Failure, ForecastInfo, Host, JobIo, Pos, RunSpec, run_batch};
 use crate::keep::{self, Boats, Files};
 use crate::layers::{self as lay, limit_features, place_features, routes_buttons, routes_features};
 use crate::limits::{Limits, run_min_depth_m};
@@ -758,18 +758,21 @@ impl Guest for Routing {
                                     .iter()
                                     .find(|(j, _)| j == i)
                                     .map_or_else(|| "error".to_string(), |(_, s)| s.clone()),
-                                message: why.clone(),
+                                message: why.message.clone(),
+                                detail: why.detail.clone(),
                             })
                             .collect();
                         match said {
                             _ if runs.len() > 1 && !batch.done.is_empty() => {
                                 Ok(text::routes_found(batch.done.len()))
                             }
-                            Some(a) if a.is_ok() || batch.done.is_empty() => a,
-                            _ => Err(batch
-                                .failed
-                                .first()
-                                .map_or_else(|| text::CANCELLED.to_string(), |(_, w)| w.clone())),
+                            Some(a) if a.is_ok() || batch.done.is_empty() => {
+                                a.map_err(Failure::from)
+                            }
+                            _ => Err(batch.failed.first().map_or_else(
+                                || text::CANCELLED.to_string().into(),
+                                |(_, w)| w.clone(),
+                            )),
                         }
                     }
                     Err(e) => Err(e),
@@ -781,14 +784,19 @@ impl Guest for Routing {
                 {
                     misses.push(Miss {
                         status: "error".to_string(),
-                        message: why.clone(),
+                        message: why.message.clone(),
+                        detail: why.detail.clone(),
                     });
                 }
                 let have = ROUTES.with(|r| !r.borrow().all().is_empty());
                 MODEL.with(|m| m.borrow_mut().finish(have, &misses, cancelled));
                 show_routes();
                 show_all();
-                answer.map(Value::Text)
+                // the panel may say less: keep every reason in the log
+                for reason in misses.iter().filter_map(|m| m.detail.as_deref()) {
+                    warn(reason.to_string());
+                }
+                answer.map(Value::Text).map_err(|f| f.to_string())
             }
             #[cfg(feature = "test-probe")]
             offers::JOB_TEST_GOLDEN => test_golden(&args),

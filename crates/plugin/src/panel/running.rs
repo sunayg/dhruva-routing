@@ -28,7 +28,15 @@ pub(super) fn run_tree(r: &RunView) -> Node {
 }
 
 impl Model {
-    pub(super) fn problem_tree(&self, env: &Env, why: &str, kind: ProblemKind) -> Node {
+    /// `reason`: the technical one of an error inside, and whether to show
+    /// it.
+    pub(super) fn problem_tree(
+        &self,
+        env: &Env,
+        why: &str,
+        kind: ProblemKind,
+        reason: Option<(&str, bool)>,
+    ) -> Node {
         let clear = btn("clear", text::CLEAR, ButtonStyle::Normal);
         // another place for the end that is at fault, the limits, the plan
         let another = |id: &str, line: &str| {
@@ -61,12 +69,14 @@ impl Model {
             }
             ProblemKind::Other => vec![btn("edit", text::CHANGE, ButtonStyle::Primary), clear],
         };
-        column(
-            "root",
-            vec![
-                status("problem", Level::Warning, why),
-                row("btns", children),
-            ],
-        )
+        let mut page = vec![status("problem", Level::Warning, why)];
+        if let Some((reason, open)) = reason {
+            page.push(quiet("details", text::DETAILS));
+            if open {
+                page.push(caption("reason", reason));
+            }
+        }
+        page.push(row("btns", children));
+        column("root", page)
     }
 }

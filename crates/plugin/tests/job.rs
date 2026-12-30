@@ -12,8 +12,8 @@ use isochrone::geo::LatLon;
 use isochrone::hazards::SegmentClass;
 use isochrone::result::Warning;
 use routing_plugin::job::{
-    BUDGET_BYTES, BatchDone, Summary, describe_trip_warning, describe_warning, engine_budget_bytes,
-    longest_passage_ms, read_ahead_ms, run_batch, run_compute,
+    BUDGET_BYTES, BatchDone, Failure, Summary, describe_trip_warning, describe_warning,
+    engine_budget_bytes, longest_passage_ms, read_ahead_ms, run_batch, run_compute,
 };
 use serde_json::json;
 
@@ -39,8 +39,12 @@ fn common_land() -> serde_json::Value {
 }
 
 fn run(host: &FakeHost, spec: &str) -> Result<Summary, String> {
-    run_compute(host, spec).map(|d| d.summary)
+    run_compute(host, spec)
+        .map(|d| d.summary)
+        .map_err(|f| f.to_string())
 }
+
+const NO_ROUTE_TRY_AGAIN: &str = "Could not find a route. Try again.";
 
 #[test]
 fn the_stage_lines_come_first_then_time_and_distance() {
@@ -182,9 +186,32 @@ fn without_chart_query_the_run_does_not_start_and_says_why() {
 fn a_bad_request_is_a_sentence_not_a_panic() {
     let h = FakeHost::uniform_w();
     let e = run(&h, "{").unwrap_err();
-    assert!(e.starts_with("Bad request"), "{e}");
+    assert!(
+        e.starts_with("Could not find a route. Try again. (Bad request: "),
+        "{e}"
+    );
+    let f = run_compute(&h, "{").unwrap_err();
+    assert_eq!(f.message, NO_ROUTE_TRY_AGAIN);
+    assert!(f.detail.unwrap().starts_with("Bad request: "));
     let e = run(&h, &uniform_w_spec(r#","speed":3"#)).unwrap_err();
     assert!(e.contains("speed"), "{e}");
+}
+
+#[test]
+fn an_unusable_forecast_is_said_plainly_and_keeps_why() {
+    let mut h = FakeHost::uniform_w();
+    for (_, set) in &mut h.sets {
+        for g in &mut set.grids {
+            g.values.clear();
+        }
+    }
+    let f = run_compute(&h, &uniform_w_spec("")).unwrap_err();
+    assert_eq!(f.message, NO_ROUTE_TRY_AGAIN);
+    let reason = f.detail.unwrap();
+    assert!(
+        reason.starts_with("Forecast unusable: grid has 0 values, not "),
+        "{reason}"
+    );
 }
 
 #[test]
@@ -547,7 +574,7 @@ fn a_forecast_too_big_for_the_budget_is_too_big_before_anything_is_read() {
         "delta_time_s":3600,"currents":true,"waves":true}"#;
     let s = run(&h, spec).unwrap();
     assert_eq!(s.status, "too-big", "{}", s.message);
-    assert_eq!(s.message, "Too big: larger step or area");
+    assert_eq!(s.message, "Trip too long. Try a shorter one.");
     assert_eq!(s.wind.field_id, "big-w");
     assert!(s.route.is_empty());
     assert_eq!(h.reads.get(), 0, "not one grid was copied");
@@ -789,7 +816,13 @@ fn too_big_in_the_third_keeps_the_others() {
         .to_string();
     let (d, _) = run_many(&h, &batch(&specs));
     assert_eq!(places(&d), [0, 1, 3]);
-    assert_eq!(d.failed, [(2, "Too big: larger step or area".to_string())]);
+    assert_eq!(
+        d.failed,
+        [(
+            2,
+            Failure::from("Trip too long. Try a shorter one.".to_string())
+        )]
+    );
 }
 
 #[test]
@@ -865,7 +898,10 @@ fn bad_numbers_are_refused() {
         (r#"{"motor":{"cruise_kn":1000.0}}"#, r#""none""#),
     ] {
         let e = run(&h, &sixty_nm(boat, wind)).unwrap_err();
-        assert!(e.starts_with("Bad request"), "{boat} {wind}: {e}");
+        assert!(
+            e.starts_with(NO_ROUTE_TRY_AGAIN) && e.contains("(Bad request: "),
+            "{boat} {wind}: {e}"
+        );
     }
     assert_eq!(h.chart_calls.get(), 0);
 }

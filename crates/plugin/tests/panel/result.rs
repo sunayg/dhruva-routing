@@ -175,7 +175,10 @@ fn the_figures_are_arrive_time_and_distance_typed() {
 #[test]
 fn the_check_line_comes_right_after_the_figures() {
     for (way, start) in [
-        (Way::Clear, "Clear of land and shallow water."),
+        (
+            Way::Clear,
+            "Clear of land and shallow water on your charts.",
+        ),
         (Way::DepthUnknown { nm: 0.2 }, "Depth not known for 1 nm."),
         (Way::NotChecked, "Not checked for land or depth."),
     ] {
@@ -328,7 +331,7 @@ fn save_proposes_the_picked_route_once() {
     assert_eq!(button(&m.tree(&env), "save").label, "Save B as route");
     assert_eq!(m.act(&env, "save", UiAction::Press), [Effect::Save('B')]);
     env.routes.set_draft('B', "d1".into());
-    assert_eq!(button(&m.tree(&env), "save").label, "In drafts");
+    assert_eq!(button(&m.tree(&env), "save").label, "Waiting for your yes");
     assert!(m.act(&env, "save", UiAction::Press).is_empty(), "once");
 }
 
@@ -685,7 +688,63 @@ fn miss(status: &str, message: &str) -> Miss {
     Miss {
         status: status.into(),
         message: message.into(),
+        detail: None,
     }
+}
+
+/// A run that failed inside: the sentence, with the reason kept.
+fn internal(reason: &str) -> Miss {
+    Miss {
+        detail: Some(reason.into()),
+        ..miss("error", "Could not find a route. Try again.")
+    }
+}
+
+#[test]
+fn an_internal_error_hides_its_reason_behind_details() {
+    let env = ready_env();
+    let mut m = Model::new();
+    m.finish(false, &[internal("Forecast unusable: grids differ")], false);
+    let t = m.tree(&env);
+    assert_eq!(
+        status_text(&t, "problem"),
+        "Could not find a route. Try again."
+    );
+    assert_eq!(button(&t, "details").label, "Details");
+    assert!(!has(&t, "reason"), "hidden at first: {:?}", ids(&t));
+    assert!(has(&t, "edit") && has(&t, "clear"));
+    assert!(m.act(&env, "details", UiAction::Press).is_empty());
+    let t = m.tree(&env);
+    match &find(&t, "reason").expect("shown").kind {
+        UiKind::Text(x) => assert_eq!(x.text, "Forecast unusable: grids differ"),
+        other => panic!("{other:?}"),
+    }
+    m.act(&env, "details", UiAction::Press);
+    assert!(!has(&m.tree(&env), "reason"), "hidden again");
+}
+
+#[test]
+fn another_problem_has_no_details() {
+    let mut m = Model::new();
+    m.finish(
+        false,
+        &[miss("too-big", "Trip too long. Try a shorter one.")],
+        false,
+    );
+    let t = m.tree(&ready_env());
+    assert!(!has(&t, "details") && !has(&t, "reason"), "{:?}", ids(&t));
+}
+
+#[test]
+fn internal_errors_among_found_routes_only_say_try_again() {
+    let mut m = Model::new();
+    let env = env_of(2);
+    let gone = internal("Bad request: speed");
+    m.finish(true, &[gone.clone(), gone], false);
+    assert_eq!(
+        status_text(&m.tree(&env), "note"),
+        "2 not found. Try again."
+    );
 }
 
 #[test]
@@ -754,7 +813,7 @@ fn each_problem_is_one_status_and_the_buttons_that_fit() {
     for (status, message) in [
         ("route-unsafe", "Land or shallows near 50.12°N 4.30°W"),
         ("charts-failed", "Charts unchecked: busy for 300 s"),
-        ("too-big", "Too big: larger step or area"),
+        ("too-big", "Trip too long. Try a shorter one."),
         ("before-forecast", "No wind at that time"),
         ("error", "No wind forecast here"),
     ] {
