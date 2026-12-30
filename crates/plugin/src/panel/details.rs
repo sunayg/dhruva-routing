@@ -80,16 +80,16 @@ fn figure(id: &str, title: &str, value: Cell) -> UiRow {
 
 /// `leave`: say when it leaves too.
 fn figures(s: &Summary, leave: bool) -> Node {
-    let end_ms = s
+    let real_ms = s
         .arrival_ms
-        .map(round_5_min)
         .or_else(|| s.route.last().map(|p| p.time_ms))
         .unwrap_or(s.departure_ms);
-    let min = ((end_ms - s.departure_ms).max(0) + 30_000) / 60_000;
-    let end = if s.arrival_ms.is_some() {
-        text::ARRIVE
+    let min = trip_min(s.departure_ms, real_ms);
+    // an arrival is "about"; where the forecast ends is exact
+    let (end, end_ms) = if s.arrival_ms.is_some() {
+        (text::ARRIVE_ABOUT, round_5_min(real_ms))
     } else {
-        text::FORECAST_ENDS
+        (text::FORECAST_ENDS, real_ms)
     };
     let mut list = vec![
         figure("arrive", end, Cell::Time(end_ms)),
@@ -117,12 +117,13 @@ fn stops_at(s: &Summary) -> Option<Node> {
         .enumerate()
         .map(|(i, p)| {
             let stay_s = p.stay_s.unwrap_or(0);
-            let arrive = round_5_min(p.time_ms);
             let mut detail = vec![
-                words(text::ARRIVE),
-                Cell::Time(arrive),
+                words(text::ARRIVE_ABOUT),
+                Cell::Time(round_5_min(p.time_ms)),
                 words(text::LEFT),
-                Cell::Time(arrive + stay_s * 1000),
+                // when the plan leaves: the stay is counted from the real
+                // arrival
+                Cell::Time(p.time_ms + stay_s * 1000),
             ];
             if dark_at(s, "night-arrival", p.time_ms) {
                 detail.push(words(text::DARK_SHORT));

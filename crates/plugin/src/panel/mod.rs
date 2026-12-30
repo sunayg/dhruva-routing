@@ -467,6 +467,12 @@ pub fn round_5_min(ms: i64) -> i64 {
     ms.div_euclid(STEP) * STEP + if ms.rem_euclid(STEP) > 0 { STEP } else { 0 }
 }
 
+/// How long a trip takes, to the nearest minute. From the real arrival,
+/// never the rounded one: it must say what the saved route says.
+pub fn trip_min(departure_ms: i64, arrival_ms: i64) -> i64 {
+    ((arrival_ms - departure_ms).max(0) + 30_000) / 60_000
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct RunView {
     job: u64,

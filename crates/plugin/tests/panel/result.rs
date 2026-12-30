@@ -163,7 +163,7 @@ fn the_figures_are_arrive_time_and_distance_typed() {
         .iter()
         .map(|r| r.title.as_str())
         .collect();
-    assert_eq!(titles, ["Arrive", "Time", "Distance"]);
+    assert_eq!(titles, ["Arrive about", "Time", "Distance"]);
     assert!(matches!(value(&t, "figures", "arrive"), Some(Cell::Time(a)) if a == T0 + 7 * H));
     assert!(matches!(value(&t, "figures", "time"), Some(Cell::Text(t)) if t == "7 h"));
     assert!(matches!(
@@ -211,7 +211,7 @@ fn an_arrival_is_never_rounded_earlier() {
     assert!(
         matches!(value(&t, "figures", "arrive"), Some(Cell::Time(a)) if a == T0 + 7 * H + 5 * MIN)
     );
-    assert!(matches!(value(&t, "figures", "time"), Some(Cell::Text(t)) if t == "7 h 5 min"));
+    assert!(matches!(value(&t, "figures", "time"), Some(Cell::Text(t)) if t == "7 h 2 min"));
 }
 
 #[test]
@@ -250,7 +250,7 @@ fn a_stop_shows_when_it_is_reached_and_left() {
         p.kind = "stop".into();
         p.name = Some("Cowes".into());
         p.stay_s = Some(12 * 3600);
-        p.time_ms = T0 + 2 * H + 1;
+        p.time_ms = T0 + 2 * H + MIN;
         f.summary.draft.points.insert(1, p);
     });
     let t = page(&env);
@@ -259,7 +259,8 @@ fn a_stop_shows_when_it_is_reached_and_left() {
     let a = T0 + 2 * H + 5 * MIN;
     assert_eq!(
         detail(&t, "stopsat", "s0"),
-        format!("Arrive, <{a}>, leave, <{}>", a + 12 * H)
+        // it leaves when the plan does, not 12 h after the rounded arrival
+        format!("Arrive about, <{a}>, leave, <{}>", T0 + 14 * H + MIN)
     );
 }
 
@@ -367,6 +368,23 @@ fn a_kept_route_can_be_changed_after_a_restart() {
     assert!(has(&m.tree(&env), "find"));
 }
 
+#[test]
+fn the_trip_time_is_the_real_one_not_the_rounded_arrivals() {
+    // arrives 33 min after leaving, as the saved route says
+    let env = env_one(|f| f.summary.arrival_ms = Some(T0 + 33 * MIN + 20_000));
+    let t = page(&env);
+    assert!(matches!(value(&t, "figures", "arrive"), Some(Cell::Time(a)) if a == T0 + 35 * MIN));
+    assert!(matches!(value(&t, "figures", "time"), Some(Cell::Text(t)) if t == "33 min"));
+    let mut env = env;
+    let mut r = found(result_summary(), T0 + H, 1);
+    r.summary.arrival_ms = Some(T0 + H + 33 * MIN);
+    env.routes.add(r).unwrap();
+    let t = page(&env);
+    let d = &row_of(&t, "routes", "A").detail;
+    assert!(matches!(d[1], Cell::Time(a) if a == T0 + 35 * MIN));
+    assert!(matches!(&d[2], Cell::Text(t) if t == "33 min"));
+}
+
 // -------------------------------------------------------------------- list
 
 #[test]
@@ -374,7 +392,10 @@ fn the_lists_cells_are_leave_arrive_time_top_wind() {
     let env = env_of(2);
     let t = page(&env);
     let n = find(&t, "routes").unwrap();
-    for h in [("columns", "3"), ("heads", "Leave|Arrive|Time|Top wind")] {
+    for h in [
+        ("columns", "3"),
+        ("heads", "Leave|Arrive about|Time|Top wind"),
+    ] {
         assert!(n.hints.iter().any(|(k, v)| k == h.0 && v == h.1), "{h:?}");
     }
     let r = row_of(&t, "routes", "A");
@@ -771,7 +792,7 @@ fn details_of_a_listed_route_say_when_it_leaves() {
         .iter()
         .map(|r| r.title.as_str())
         .collect();
-    assert_eq!(titles, ["Leave", "Arrive", "Time", "Distance"]);
+    assert_eq!(titles, ["Leave", "Arrive about", "Time", "Distance"]);
     assert!(matches!(value(&t, "figures", "leave"), Some(Cell::Time(a)) if a == T0));
 }
 

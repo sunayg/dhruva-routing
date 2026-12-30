@@ -443,7 +443,7 @@ pub fn routes_buttons(routes: &Routes) -> Vec<ChartButton> {
             Cell::Text(if n > 1 {
                 text::routes_arrive(n, f.letter)
             } else {
-                text::ARRIVE.to_string()
+                text::ARRIVES_ABOUT.to_string()
             }),
             Cell::Time(round_5_min(at)),
         ],

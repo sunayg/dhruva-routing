@@ -7,7 +7,7 @@
 //! course change over 10°, one every 6 h, and every stop and via mark).
 
 use crate::job::Summary;
-use crate::panel::round_5_min;
+use crate::panel::trip_min;
 use crate::text;
 
 /// The longest note the host takes, characters.
@@ -72,7 +72,7 @@ pub fn route_draft(s: &Summary) -> Option<DraftRoute> {
         text::draft_note_short(s.short_nm)
     } else {
         let end_ms = s.draft.points[s.draft.points.len() - 1].time_ms;
-        text::duration((round_5_min(end_ms) - s.departure_ms + 30_000) / 60_000)
+        text::duration(trip_min(s.departure_ms, end_ms))
     };
     // the check line is never the part that is cut
     let way = text::way_line(&s.way);

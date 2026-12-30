@@ -18,3 +18,5 @@
 - The result is a draft route for you to approve.
 - Works offline.
 - Signed packages, attached to each release.
+- The trip time is the real one, as in the saved route. Arrivals, rounded up
+  to 5 minutes, say "about".

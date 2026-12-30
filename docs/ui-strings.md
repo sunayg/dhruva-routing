@@ -104,13 +104,14 @@
 | 3 | REMOVE_THIS | Remove this route |
 | 2 | FIND_AGAIN | Find again |
 | 4 | FIND_ALL_AGAIN | Find them all again |
-| 1 | ARRIVE | Arrive |
+| 2 | ARRIVE_ABOUT | Arrive about |
+| 2 | ARRIVES_ABOUT | Arrives about |
 | 2 | FORECAST_ENDS | Forecast ends |
 | 1 | TIME | Time |
 | 1 | DISTANCE | Distance |
-| 2 | HEADS | Leave|Arrive|Time|Top wind |
+| 3 | HEADS | Leave|Arrive about|Time|Top wind |
 | 1 | NONE_HERE | – |
-| 4 | routes_arrive | 4 routes, A arrives |
+| 5 | routes_arrive | 4 routes, A arrives about |
 | 3 | ROUTE_PART_WAY | Route, part way |
 | 5 | routes_part_way | 4 routes, B part way |
 | 4 | NOT_PRIMARY | Not for primary navigation |

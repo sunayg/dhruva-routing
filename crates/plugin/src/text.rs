@@ -180,12 +180,15 @@ pub fn route_letter(l: char) -> String {
 }
 pub const FIND_AGAIN: &str = "Find again";
 pub const FIND_ALL_AGAIN: &str = "Find them all again";
-pub const ARRIVE: &str = "Arrive";
+/// Over an arrival, which is rounded up to 5 minutes.
+pub const ARRIVE_ABOUT: &str = "Arrive about";
+/// The chart button's, with one route.
+pub const ARRIVES_ABOUT: &str = "Arrives about";
 pub const FORECAST_ENDS: &str = "Forecast ends";
 pub const TIME: &str = "Time";
 pub const DISTANCE: &str = "Distance";
 /// The list's headings.
-pub const HEADS: &str = "Leave|Arrive|Time|Top wind";
+pub const HEADS: &str = "Leave|Arrive about|Time|Top wind";
 /// In a column that has nothing to say.
 pub const NONE_HERE: &str = "–";
 /// "7 h 5 min"; past two days the minutes say nothing.
@@ -198,7 +201,7 @@ pub fn duration(min: i64) -> String {
 }
 /// The chart button.
 pub fn routes_arrive(n: usize, picked: char) -> String {
-    format!("{n} routes, {picked} arrives")
+    format!("{n} routes, {picked} arrives about")
 }
 pub const ROUTE_PART_WAY: &str = "Route, part way";
 pub fn routes_part_way(n: usize, picked: char) -> String {
@@ -637,7 +640,8 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("REMOVE_THIS", REMOVE_THIS),
         c("FIND_AGAIN", FIND_AGAIN),
         c("FIND_ALL_AGAIN", FIND_ALL_AGAIN),
-        c("ARRIVE", ARRIVE),
+        c("ARRIVE_ABOUT", ARRIVE_ABOUT),
+        c("ARRIVES_ABOUT", ARRIVES_ABOUT),
         c("FORECAST_ENDS", FORECAST_ENDS),
         c("TIME", TIME),
         c("DISTANCE", DISTANCE),

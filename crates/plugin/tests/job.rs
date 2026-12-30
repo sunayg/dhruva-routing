@@ -912,7 +912,8 @@ fn no_answer_or_note_holds_a_clock_time_or_utc() {
     // one that arrives: how long and how far
     let arrives = run(&FakeHost::uniform_w(), &uniform_w_spec("")).unwrap();
     let draft = routing_plugin::drafts::route_draft(&arrives).unwrap();
-    let min = (routing_plugin::panel::round_5_min(arrives.arrival_ms.unwrap()) - T0) / 60_000;
+    // the real trip time, to the nearest minute
+    let min = (arrives.arrival_ms.unwrap() - T0 + 30_000) / 60_000;
     let long = routing_plugin::text::duration(min);
     assert_eq!(
         arrives.message,
