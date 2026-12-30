@@ -1165,3 +1165,24 @@ fn a_run_that_drew_nothing_takes_nothing_off() {
     run_batch(&h, &batch(&hourly(2)), &mut |_, _| {}).unwrap();
     assert!(h.layers.borrow().is_empty(), "{:?}", h.layers.borrow());
 }
+
+// ------------------------------------------------------- the lines kept
+
+#[test]
+fn each_route_of_a_job_comes_with_its_lines() {
+    let h = FakeHost::uniform_w();
+    let mut lines = Vec::new();
+    let done = run_batch(&h, &batch(&hourly(2)), &mut |_, d| {
+        lines.push(d.lines.clone())
+    })
+    .unwrap();
+    assert_eq!(done.done.len(), 2);
+    for l in lines {
+        assert!(l.len() > 5 && l.len() <= 13, "{}", l.len());
+    }
+    // with nothing shown during the run too
+    let mut h = FakeHost::uniform_w();
+    h.shows_nothing = true;
+    let d = run_compute(&h, &uniform_w_spec("")).unwrap();
+    assert!(!d.lines.is_empty());
+}

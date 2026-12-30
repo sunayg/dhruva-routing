@@ -17,6 +17,7 @@
 use crate::chart::{ChartCalls, ChartHazards, Policy};
 use crate::digest::{self, Digest};
 use crate::fields::{Choice, FieldSource, FieldWeather, Limits, Want, WeatherProblem};
+use crate::fronts::Front;
 use crate::limits::run_min_depth_m;
 use crate::panel::trip_min;
 use crate::progress::{CHECKING_CHARTS, LOADING_WEATHER, Reporter};
@@ -607,6 +608,8 @@ pub struct Done {
     pub summary: Summary,
     /// The fields the run read (its result goes stale if one changes).
     pub used: Vec<String>,
+    /// The search's isochrones, to keep with the route.
+    pub lines: Vec<Front>,
 }
 
 fn yes() -> bool {
@@ -1221,6 +1224,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, Failure> {
             return Ok(Done {
                 summary: s,
                 used: Vec::new(),
+                lines: Vec::new(),
             });
         }
         Err(p @ WeatherProblem::Grid(_)) => return Err(Failure::internal(p.to_string())),
@@ -1248,6 +1252,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, Failure> {
             return Ok(Done {
                 summary: s,
                 used: weather.used.clone(),
+                lines: Vec::new(),
             });
         }
         Err(e) => return Err(e.0.into()),
@@ -1273,6 +1278,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, Failure> {
         return Ok(Done {
             summary: s,
             used: weather.used.clone(),
+            lines: Vec::new(),
         });
     }
 
@@ -1503,5 +1509,6 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, Failure> {
     Ok(Done {
         summary,
         used: weather.used.clone(),
+        lines: reporter.kept_lines(),
     })
 }

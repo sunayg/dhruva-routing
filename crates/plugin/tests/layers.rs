@@ -10,6 +10,7 @@ use dhruva_plugin_sdk::prelude::timed_layers::TimedFeature;
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::{LatLon, gc_distance_nm};
 use isochrone::result::{Isochrone, Ring};
+use routing_plugin::fronts::Front;
 use routing_plugin::job::{RoutePt, Summary, run_compute};
 use routing_plugin::layers::{
     IsoLayer, Mark, Place, Throttle, limit_features, place_features, routes_buttons,
@@ -603,4 +604,29 @@ fn a_bad_place_is_in_danger() {
         bad: true,
     }]);
     assert!(matches!(f[0].role, ColourRole::Danger));
+}
+
+// -------------------------------------------------------------- kept lines
+
+/// The hour of [`fronts`] each kept line is of.
+fn hours_kept(kept: &[Front]) -> Vec<i64> {
+    kept.iter()
+        .flatten()
+        .map(|r| ((r[1][0] - 50.0) / 0.01).round() as i64 - 1)
+        .collect()
+}
+
+#[test]
+fn the_lines_kept_are_the_fronts_drawn_without_the_way() {
+    let mut l = fronts(20);
+    l.set_track(&[ll(50.0, -5.0), ll(50.1, -5.0)]);
+    let mut drawn = l.features();
+    drawn.pop();
+    assert_eq!(hours_kept(&l.kept()), hours_drawn(&drawn));
+    // a long ring is thinned as on the chart, and closed
+    let mut l = IsoLayer::new();
+    l.push(&iso(0, vec![ring(1000, 0.1)]));
+    assert_eq!(l.kept()[0][0].len(), 201);
+    assert_eq!(l.kept()[0][0].first(), l.kept()[0][0].last());
+    assert!(IsoLayer::new().kept().is_empty());
 }
