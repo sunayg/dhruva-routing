@@ -129,6 +129,16 @@ fn circle_past_180_marks_the_right_cells() {
         east_deg: 181.0,
         cell_deg: 0.05,
         options: OPTS,
+        passage: (
+            isochrone::geo::LatLon {
+                lat_deg: 10.0,
+                lon_deg: 179.0,
+            },
+            isochrone::geo::LatLon {
+                lat_deg: 10.5,
+                lon_deg: 181.0,
+            },
+        ),
     };
     let h = WithCircles {
         inner: &OpenMask,
@@ -150,6 +160,16 @@ fn gate_past_180_marks_the_right_cells() {
         east_deg: 181.0,
         cell_deg: 0.05,
         options: OPTS,
+        passage: (
+            isochrone::geo::LatLon {
+                lat_deg: 10.0,
+                lon_deg: 179.0,
+            },
+            isochrone::geo::LatLon {
+                lat_deg: 10.5,
+                lon_deg: 181.0,
+            },
+        ),
     };
     let a = ll(10.1, -179.5);
     let b = ll(10.4, -179.5);
@@ -183,6 +203,16 @@ fn cells_a_circle_touches_are_not_waved_through_as_open() {
         east_deg: -5.0,
         cell_deg: 0.05,
         options: OPTS,
+        passage: (
+            isochrone::geo::LatLon {
+                lat_deg: 50.0,
+                lon_deg: -5.5,
+            },
+            isochrone::geo::LatLon {
+                lat_deg: 50.5,
+                lon_deg: -5.0,
+            },
+        ),
     };
     let m = h.mask(&req).expect("a mask");
     let at = |lat: f64, lon: f64| cell_of(&m, lat, lon);

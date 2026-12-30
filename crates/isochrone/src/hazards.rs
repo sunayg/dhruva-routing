@@ -100,6 +100,10 @@ pub struct MaskRequest {
     pub east_deg: f64,
     pub cell_deg: f64,
     pub options: CheckOptions,
+    /// Start and end of the passage, longitudes in the frame of
+    /// `west_deg`/`east_deg` where possible. A source that cannot answer
+    /// the whole area at once answers near this line first.
+    pub passage: (LatLon, LatLon),
 }
 
 pub use crate::mask::Mask;

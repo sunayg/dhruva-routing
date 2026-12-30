@@ -431,6 +431,16 @@ fn islet_hit_even_inside_open_looking_cells() {
         east_deg: -4.0,
         cell_deg: 0.05,
         options: options(0.0),
+        passage: (
+            isochrone::geo::LatLon {
+                lat_deg: 48.0,
+                lon_deg: -6.0,
+            },
+            isochrone::geo::LatLon {
+                lat_deg: 52.0,
+                lon_deg: -4.0,
+            },
+        ),
     };
     let m = hz.mask(&req).expect("a mask");
     let col = ((centre.lon_deg - m.west_deg()) / m.cell_deg()) as u32;
