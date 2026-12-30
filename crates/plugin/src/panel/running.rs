@@ -29,7 +29,6 @@ pub(super) fn run_tree(r: &RunView) -> Node {
 
 impl Model {
     pub(super) fn problem_tree(&self, env: &Env, why: &str, kind: ProblemKind) -> Node {
-        let again = |label| btn("again", label, ButtonStyle::Primary);
         let clear = btn("clear", text::CLEAR, ButtonStyle::Normal);
         let children = match kind {
             ProblemKind::NoWay { land } => {
@@ -49,8 +48,6 @@ impl Model {
                     ],
                 );
             }
-            ProblemKind::Cancelled => vec![again(text::COMPUTE_AGAIN), clear],
-            ProblemKind::Background => vec![again(text::RUN_AGAIN), clear],
             ProblemKind::Other => vec![btn("edit", text::CHANGE, ButtonStyle::Primary), clear],
         };
         column(

@@ -459,6 +459,7 @@ fn a_mark_to_round_draws_its_circle_as_soon_as_it_is_set() {
         }),
     )
     .unwrap();
+    press(&mut kit, "back");
     assert!(kit.layer("limits").is_none());
     pick(&mut kit, "stops", "stop0");
     pick(&mut kit, "kind", "port");
@@ -518,7 +519,7 @@ fn a_run_mark_left_behind_says_the_app_was_in_the_background() {
         "{:?}",
         texts(&kit)
     );
-    assert!(texts(&kit).contains(&"Run again".to_string()));
+    assert!(ids(&kit).contains(&"find".to_string()), "{:?}", ids(&kit));
     // told once
     assert!(!d.0.join("running").exists());
     let kit2 = builder(&d.0).start().unwrap();
@@ -540,7 +541,9 @@ fn a_cancelled_run_is_a_status_with_compute_again_and_clear() {
         .unwrap();
     assert_eq!(text(v), "Cancelled");
     assert_eq!(summary(&mut kit).status, "cancelled");
-    assert_eq!(texts(&kit), ["Cancelled", "Compute again", "Clear"]);
+    let t = texts(&kit);
+    assert!(t.contains(&"Cancelled".to_string()), "{t:?}");
+    assert!(ids(&kit).contains(&"find".to_string()), "{:?}", ids(&kit));
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }
 
@@ -820,6 +823,7 @@ fn every_page_is_taken_by_the_app_with_no_warning() {
         }),
     )
     .unwrap();
+    press(&mut kit, "back");
     fine(&kit);
     pick(&mut kit, "stops", "stop0");
     for k in ["stop", "port", "starboard", "gate"] {
@@ -897,6 +901,7 @@ fn a_place_on_land_is_said_when_picked() {
         }),
     )
     .unwrap();
+    press(&mut kit, "back");
     assert_eq!(off(&kit).as_deref(), Some("Rock is on land"));
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }
@@ -1133,7 +1138,7 @@ fn a_cut_run_keeps_the_plan_for_run_again() {
         std::fs::write(d.0.join(&name), mem.read(&name).unwrap()).unwrap();
     }
     let mut kit = builder(&d.0).start().unwrap();
-    press(&mut kit, "again");
+    press(&mut kit, "find");
     assert_eq!(kit.started_jobs().len(), 1, "{:?}", texts(&kit));
 }
 

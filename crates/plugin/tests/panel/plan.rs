@@ -73,6 +73,7 @@ fn route_here_fills_to_clears_the_stops_and_shows_the_plan() {
     let mut m = Model::new();
     set_to(&mut m, &env);
     m.act(&env, "addStop", named(50.0, -4.0, None));
+    m.act(&env, "back", UiAction::Press);
     open(&mut m, &env, "boat");
     m.route_here(
         LatLon {
@@ -125,6 +126,7 @@ fn why_off_is_the_spec_line() {
         lon_deg: -4.0,
     };
     m.act(&env, "addStop", place(stop, Some("Cowes")));
+    m.act(&env, "back", UiAction::Press);
     let mut land = env.clone();
     land.on_land = vec![stop];
     assert_eq!(why(&m, &land).as_deref(), Some("Cowes is on land"));
@@ -180,6 +182,7 @@ fn a_place_on_land_is_said_on_its_line() {
     m.act(&env, "from", named(50.1, -5.1, None));
     set_to(&mut m, &env);
     m.act(&env, "addStop", named(50.0, -4.0, None));
+    m.act(&env, "back", UiAction::Press);
     env.on_land = m.plan().places();
     let t = m.tree(&env);
     for id in ["fromLand", "toLand"] {
@@ -282,7 +285,9 @@ fn request_compute_builds_the_job_spec_from_the_plan() {
         named(there().lat_deg, there().lon_deg, Some("Cowes")),
     );
     m.act(&env, "addStop", named(50.0, -4.4, Some("Yarmouth")));
+    m.act(&env, "back", UiAction::Press);
     m.act(&env, "addStop", named(50.0, -4.0, None));
+    m.act(&env, "back", UiAction::Press);
     match request_compute(m.plan(), &env) {
         ComputeRequest::Ready(spec) => {
             assert_eq!(spec.start, here());
@@ -364,4 +369,16 @@ fn the_plan_names_the_winds_age_and_end() {
         detail(&m.tree(&env), "settings", "leave"),
         format!("<{at}>, In 40 h 43 min")
     );
+}
+
+#[test]
+fn add_a_stop_opens_that_stops_page() {
+    let env = ready_env();
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    m.act(&env, "addStop", named(50.0, -4.0, Some("Yarmouth")));
+    assert_eq!(button(&m.tree(&env), "back").label, "‹ Yarmouth");
+    m.act(&env, "back", UiAction::Press);
+    m.act(&env, "addStop", named(50.0, -4.2, None));
+    assert_eq!(button(&m.tree(&env), "back").label, "‹ Point 2");
 }

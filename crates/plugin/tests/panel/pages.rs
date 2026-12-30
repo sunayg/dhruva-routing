@@ -14,6 +14,7 @@ fn every_page() -> Vec<(&'static str, Node)> {
     set_to(&mut m, &env);
     m.act(&env, "from", named(50.1, -5.1, None));
     m.act(&env, "addStop", named(50.0, -4.0, None));
+    m.act(&env, "back", UiAction::Press);
     env.on_land = m.plan().places();
     let mut out = vec![("plan", m.tree(&env))];
     let mut none = env.clone();

@@ -179,8 +179,6 @@ pub fn remove_letter(l: char) -> String {
 pub fn route_letter(l: char) -> String {
     format!("Route {l}")
 }
-pub const COMPUTE_AGAIN: &str = "Compute again";
-pub const RUN_AGAIN: &str = "Run again";
 pub const FIND_AGAIN: &str = "Find again";
 pub const FIND_ALL_AGAIN: &str = "Find them all again";
 pub const ARRIVE: &str = "Arrive";
@@ -617,8 +615,6 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("CLEAR", CLEAR),
         c("CLEAR_ALL", CLEAR_ALL),
         c("REMOVE_THIS", REMOVE_THIS),
-        c("COMPUTE_AGAIN", COMPUTE_AGAIN),
-        c("RUN_AGAIN", RUN_AGAIN),
         c("FIND_AGAIN", FIND_AGAIN),
         c("FIND_ALL_AGAIN", FIND_ALL_AGAIN),
         c("ARRIVE", ARRIVE),

@@ -151,6 +151,8 @@ impl Model {
             }
             ("addStop", UiAction::SetPosition(p)) if self.plan.rows.len() < MAX_STOPS => {
                 self.plan.rows.push(Row::new(pos(p.at), clean_name(p.name)));
+                // what to do there is the next thing to say
+                self.view = View::Stop(self.plan.rows.len() - 1);
             }
             ("stops", UiAction::PickRow(r)) => {
                 if let Some(i) = r.strip_prefix("stop").and_then(|i| i.parse().ok())

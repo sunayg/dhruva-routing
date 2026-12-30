@@ -104,8 +104,6 @@
 | 1 | CLEAR | Clear |
 | 2 | CLEAR_ALL | Clear all |
 | 3 | REMOVE_THIS | Remove this route |
-| 2 | COMPUTE_AGAIN | Compute again |
-| 2 | RUN_AGAIN | Run again |
 | 2 | FIND_AGAIN | Find again |
 | 4 | FIND_ALL_AGAIN | Find them all again |
 | 1 | ARRIVE | Arrive |

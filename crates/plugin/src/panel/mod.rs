@@ -482,8 +482,6 @@ pub struct Miss {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProblemKind {
-    Cancelled,
-    Background,
     /// `land`: land or depth is what blocks it.
     NoWay {
         land: bool,
@@ -829,8 +827,12 @@ impl Model {
             }
             return;
         }
+        // a cancel is the person's own: the plan again, not a problem
+        if cancelled {
+            self.plan_with(Level::Info, text::CANCELLED);
+            return;
+        }
         let (text, kind) = match misses.first() {
-            _ if cancelled => (text::CANCELLED.to_string(), ProblemKind::Cancelled),
             Some(m) => match m.status.as_str() {
                 "blocked" => (String::new(), ProblemKind::NoWay { land: true }),
                 "no-way" => (String::new(), ProblemKind::NoWay { land: false }),
@@ -841,12 +843,15 @@ impl Model {
         self.view = View::Problem { text, kind };
     }
 
-    /// A run was cut short: the app was in the background.
+    fn plan_with(&mut self, level: Level, line: &str) {
+        self.view = View::Plan;
+        self.note = Some((level, line.to_string()));
+    }
+
+    /// A run was cut short: the app was in the background. The plan it left
+    /// is there to run again.
     pub fn background_stop(&mut self) {
-        self.view = View::Problem {
-            text: text::BACKGROUND_STOP.to_string(),
-            kind: ProblemKind::Background,
-        };
+        self.plan_with(Level::Warning, text::BACKGROUND_STOP);
     }
 
     // ------------------------------------------------------------ marks
@@ -943,7 +948,7 @@ impl Model {
                 return self.act_details(env, l, id, a);
             }
             View::Compare => return self.act_compare(env, id, a),
-            View::Problem { .. } => return self.act_problem(env, id, a),
+            View::Problem { .. } => return self.act_problem(id, a),
             View::Running(_) => {}
         }
         Vec::new()
@@ -1014,12 +1019,8 @@ impl Model {
         }
     }
 
-    fn act_problem(&mut self, env: &Env, id: &str, a: UiAction) -> Vec<Effect> {
+    fn act_problem(&mut self, id: &str, a: UiAction) -> Vec<Effect> {
         match (id, a) {
-            ("again", UiAction::Press) => {
-                self.view = View::Plan;
-                return self.compute_press(env);
-            }
             ("edit", UiAction::Press) => self.view = View::Plan,
             ("limits", UiAction::Press) => self.view = View::Limits,
             ("to", UiAction::SetPosition(p)) => {

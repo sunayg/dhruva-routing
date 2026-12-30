@@ -19,6 +19,7 @@ fn on_the_page(env: &Env) -> Model {
     let mut m = Model::new();
     set_to(&mut m, env);
     m.act(env, "addStop", place(FIRST, None));
+    m.act(env, "back", UiAction::Press);
     m.act(env, "stops", UiAction::PickRow("stop0".into()));
     m
 }
@@ -109,6 +110,7 @@ fn the_stops_go_into_the_request() {
     m.act(&env, "clear", UiAction::SetNumber(0.5));
     m.act(&env, "back", UiAction::Press);
     m.act(&env, "addStop", named(50.0, -4.0, Some("Yarmouth")));
+    m.act(&env, "back", UiAction::Press);
     m.act(&env, "stops", UiAction::PickRow("stop1".into()));
     kind(&mut m, &env, "stop");
     m.act(&env, "stay", UiAction::SetNumber(12.0));
@@ -133,6 +135,7 @@ fn marks_are_there_as_soon_as_they_are_set() {
     let mut m = Model::new();
     assert!(m.marks(&Routes::default()).is_empty());
     m.act(&env, "addStop", place(FIRST, None));
+    m.act(&env, "back", UiAction::Press);
     assert!(
         m.marks(&Routes::default()).is_empty(),
         "passing through needs no mark"

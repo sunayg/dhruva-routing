@@ -614,8 +614,12 @@ fn cancel_keeps_the_finished_ones() {
     let mut m = Model::new();
     m.finish(false, &[], true);
     let t = m.tree(&ready_env());
-    assert_eq!(status_text(&t, "problem"), "Cancelled");
-    assert_eq!(button(&t, "again").label, "Compute again");
+    assert_eq!(status_text(&t, "note"), "Cancelled");
+    assert!(
+        has(&t, "find") && !has(&t, "again"),
+        "the plan: {:?}",
+        ids(&t)
+    );
 }
 
 #[test]
@@ -636,14 +640,16 @@ fn each_problem_is_one_status_and_the_buttons_that_fit() {
 }
 
 #[test]
-fn a_run_cut_short_by_the_background_says_so_and_offers_run_again() {
+fn a_run_cut_short_by_the_background_says_so_over_the_plan_it_left() {
     let env = ready_env();
     let mut m = Model::new();
+    set_to(&mut m, &env);
+    let plan = m.plan().clone();
     m.background_stop();
     let t = m.tree(&env);
-    assert_eq!(status_text(&t, "problem"), "Stopped: app in background");
-    assert_eq!(button(&t, "again").label, "Run again");
-    assert!(has(&t, "clear"));
+    assert_eq!(status_text(&t, "note"), "Stopped: app in background");
+    assert!(has(&t, "find") && !has(&t, "again"), "{:?}", ids(&t));
+    assert_eq!(m.plan(), &plan);
 }
 
 // ------------------------------------------------------------- review fixes
