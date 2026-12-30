@@ -382,3 +382,15 @@ fn add_a_stop_opens_that_stops_page() {
     m.act(&env, "addStop", named(50.0, -4.2, None));
     assert_eq!(button(&m.tree(&env), "back").label, "‹ Point 2");
 }
+
+/// Find route is pinned in view: the warning is at the top, not below the
+/// fold (dhruva-nav #275).
+#[test]
+fn the_new_trip_warning_is_the_first_thing_on_the_plan() {
+    let mut env = ready_env();
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    env.routes = routes_of(&m, &env, 2);
+    m.act(&env, "to", named(49.0, -3.0, None));
+    assert_eq!(ids(&m.tree(&env))[0], "newtrip");
+}

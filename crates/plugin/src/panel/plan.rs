@@ -20,6 +20,12 @@ impl Model {
         let start = start_of(plan, env);
         let mut c = Vec::new();
         let kept = !env.routes.all().is_empty() && !new_trip(plan, env);
+        // first, where it is seen: Find route below is always in view
+        if new_trip(plan, env) {
+            self.warned.set(true);
+            let n = env.routes.all().len();
+            c.push(status("newtrip", Level::Info, &text::new_trip(n)));
+        }
         if kept {
             c.push(quiet(
                 "backres",
@@ -75,11 +81,6 @@ impl Model {
             c.push(position("addStop", text::ADD_STOP, None, None));
         }
         c.push(self.settings_rows(env, no_wind));
-        if new_trip(plan, env) {
-            self.warned.set(true);
-            let n = env.routes.all().len();
-            c.push(status("newtrip", Level::Info, &text::new_trip(n)));
-        }
         // Find route is greyed out with its reason, not warned about after
         // a press.
         let why = why_off(plan, env);
