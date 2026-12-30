@@ -118,7 +118,7 @@ fn why_off_is_the_spec_line() {
     ));
 
     let mut land = env.clone();
-    land.on_land = vec![there()];
+    land.bad = vec![(there(), Verdict::OnLand)];
     assert_eq!(why(&m, &land).as_deref(), Some("Pick a place on the water"));
 
     let stop = Pos {
@@ -128,7 +128,7 @@ fn why_off_is_the_spec_line() {
     m.act(&env, "addStop", place(stop, Some("Cowes")));
     m.act(&env, "back", UiAction::Press);
     let mut land = env.clone();
-    land.on_land = vec![stop];
+    land.bad = vec![(stop, Verdict::OnLand)];
     assert_eq!(why(&m, &land).as_deref(), Some("Cowes is on land"));
 
     let mut no_fix = env.clone();
@@ -183,7 +183,7 @@ fn a_place_on_land_is_said_on_its_line() {
     set_to(&mut m, &env);
     m.act(&env, "addStop", named(50.0, -4.0, None));
     m.act(&env, "back", UiAction::Press);
-    env.on_land = m.plan().places();
+    env.bad = refused(m.plan().places(), Verdict::OnLand);
     let t = m.tree(&env);
     for id in ["fromLand", "toLand"] {
         assert_eq!(status_text(&t, id), "On land. Pick a place on the water");

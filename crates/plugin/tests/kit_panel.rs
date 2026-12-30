@@ -985,6 +985,52 @@ fn a_place_on_land_is_said_when_picked() {
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }
 
+/// Water 2 m deep at 49.3–49.4 N, 3.1–2.9 W, and the land of
+/// [`land_chart`]. The chart's safety depth is 10 m.
+fn shallow_chart() -> String {
+    let shallows = r#"{"type":"Feature","geometry":{"type":"Polygon","coordinates":
+        [[[-3.1,49.3],[-2.9,49.3],[-2.9,49.4],[-3.1,49.4],[-3.1,49.3]]]},
+        "properties":{"kind":"depth-area","chart":"a","depth_m":2.0}}"#;
+    let chart = land_chart();
+    let end = chart.rfind(']').unwrap();
+    format!("{},{shallows}{}", &chart[..end], &chart[end..])
+}
+
+/// The role of the mark whose label starts with `name`.
+fn mark_role(kit: &Kit, name: &str) -> ColourRole {
+    let layer = kit.layer("limits").expect("marks");
+    let found = layer.features.iter().find(
+        |f| matches!(&f.geometry, Geometry::Point { label: Some(l), .. } if l.starts_with(name)),
+    );
+    found.expect("the mark").role
+}
+
+#[test]
+fn a_place_in_shallows_or_close_to_land_is_said_when_picked() {
+    let d = dir("kp-shallow");
+    let mut kit = builder(&d.0)
+        .charts_geojson(&shallow_chart())
+        .start()
+        .unwrap();
+    let off = |kit: &Kit| find(&panel(kit), "find").unwrap().off.clone();
+    set_place(&mut kit, "to", 49.35, -3.0, None);
+    assert_eq!(off(&kit).as_deref(), Some("Pick deeper water"));
+    assert_eq!(marks(&kit), ["To: too shallow"]);
+    assert!(matches!(mark_role(&kit, "To"), ColourRole::Danger));
+    // 100 m north of the land, inside the 0.1 nm kept off it
+    set_place(&mut kit, "to", 49.6009, -3.0, None);
+    assert_eq!(off(&kit).as_deref(), Some("Pick a place further off land"));
+    assert_eq!(marks(&kit), ["To: too close to land"]);
+    // a changed limit clears it at once
+    pick(&mut kit, "settings", "limits");
+    kit.ui("routing", "off", UiAction::SetNumber(0.0)).unwrap();
+    press(&mut kit, "back");
+    assert_eq!(marks(&kit), ["To"]);
+    assert!(matches!(mark_role(&kit, "To"), ColourRole::Primary));
+    assert!(find(&panel(&kit), "toLand").is_none());
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
 #[test]
 fn a_new_trip_clears_the_routes_at_find_route() {
     let d = dir("kp-newtrip");

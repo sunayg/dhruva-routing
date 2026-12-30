@@ -24,6 +24,7 @@ use routing_plugin::job::{
 use routing_plugin::keep::{Boats, MemFiles};
 use routing_plugin::panel::{ComputeRequest, Effect, Env, Model, request_compute};
 use routing_plugin::routes::{Found, Routes};
+use routing_plugin::verdict::Verdict;
 
 pub const H: i64 = 3_600_000;
 
@@ -126,7 +127,7 @@ fn env_with(b: Boats, fc: Vec<ForecastInfo>, fix: Option<Pos>) -> Env {
         gps_old: false,
         limits: Default::default(),
         routes: Routes::default(),
-        on_land: Vec::new(),
+        bad: Vec::new(),
     }
 }
 
@@ -151,6 +152,11 @@ fn named(lat: f64, lon: f64, name: Option<&str>) -> UiAction {
         },
         name: name.map(str::to_string),
     })
+}
+
+/// The charts refuse all of these places for one reason.
+fn refused(places: Vec<Pos>, why: Verdict) -> Vec<(Pos, Verdict)> {
+    places.into_iter().map(|p| (p, why)).collect()
 }
 
 fn set_to(m: &mut Model, env: &Env) {

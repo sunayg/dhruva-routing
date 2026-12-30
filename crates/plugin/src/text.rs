@@ -110,6 +110,14 @@ pub const WHY_ON_LAND: &str = "Pick a place on the water";
 pub fn stop_on_land(name: &str) -> String {
     format!("{name} is on land")
 }
+pub const WHY_TOO_SHALLOW: &str = "Pick deeper water";
+pub const WHY_TOO_CLOSE: &str = "Pick a place further off land";
+pub fn stop_too_shallow(name: &str) -> String {
+    format!("{name} is too shallow")
+}
+pub fn stop_too_close(name: &str) -> String {
+    format!("{name} is too close to land")
+}
 pub const WHY_STOP_UNSET: &str = "Pick the second place";
 pub const WHY_NO_START: &str = "No boat position";
 pub const GPS_OLD: &str = "No GPS fix";
@@ -118,6 +126,21 @@ pub const TIME_PASSED: &str = "That time has passed";
 pub const ROUTES_FULL: &str = "6 routes is the most. Remove one first";
 pub const ON_LAND_PICK: &str = "On land. Pick a place on the water";
 pub const ON_LAND_MOVE: &str = "On land. Move it";
+pub const TOO_SHALLOW_PICK: &str = "Too shallow. Pick deeper water";
+pub const TOO_SHALLOW_MOVE: &str = "Too shallow. Move it";
+pub fn too_close(off_nm: f64) -> String {
+    format!("Closer than {off_nm:.1} nm to land or shallow water")
+}
+// a bad place, named on the chart
+pub fn mark_on_land(name: &str) -> String {
+    format!("{name}: on land")
+}
+pub fn mark_too_shallow(name: &str) -> String {
+    format!("{name}: too shallow")
+}
+pub fn mark_too_close(name: &str) -> String {
+    format!("{name}: too close to land")
+}
 pub const NO_WIND_HERE: &str =
     "No wind forecast here. Get one from a weather plugin, and it shows up here by itself.";
 pub const SET_BY_HAND: &str = "Set the wind by hand";
@@ -596,6 +619,10 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("WHY_NO_END", WHY_NO_END),
         c("WHY_ON_LAND", WHY_ON_LAND),
         ("stop_on_land", stop_on_land("Stop 1")),
+        c("WHY_TOO_SHALLOW", WHY_TOO_SHALLOW),
+        c("WHY_TOO_CLOSE", WHY_TOO_CLOSE),
+        ("stop_too_shallow", stop_too_shallow("Stop 1")),
+        ("stop_too_close", stop_too_close("Stop 1")),
         c("WHY_STOP_UNSET", WHY_STOP_UNSET),
         c("WHY_NO_START", WHY_NO_START),
         c("GPS_OLD", GPS_OLD),
@@ -604,6 +631,12 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("ROUTES_FULL", ROUTES_FULL),
         c("ON_LAND_PICK", ON_LAND_PICK),
         c("ON_LAND_MOVE", ON_LAND_MOVE),
+        c("TOO_SHALLOW_PICK", TOO_SHALLOW_PICK),
+        c("TOO_SHALLOW_MOVE", TOO_SHALLOW_MOVE),
+        ("too_close", too_close(0.1)),
+        ("mark_on_land", mark_on_land(TO)),
+        ("mark_too_shallow", mark_too_shallow(TO)),
+        ("mark_too_close", mark_too_close(TO)),
         c("NO_WIND_HERE", NO_WIND_HERE),
         c("SET_BY_HAND", SET_BY_HAND),
         c("WIND_BY_HAND", WIND_BY_HAND),

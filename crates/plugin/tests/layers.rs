@@ -481,6 +481,7 @@ fn a_place_is_a_symbol_with_its_name() {
         at: ll(50.0, -4.0),
         symbol: PluginSymbol::Flag,
         label: "To".into(),
+        bad: false,
     }]);
     assert_eq!(f.len(), 1);
     assert_eq!(f[0].id.as_deref(), Some("to"));
@@ -494,4 +495,16 @@ fn a_place_is_a_symbol_with_its_name() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_bad_place_is_in_danger() {
+    let f = place_features(&[Place {
+        id: "to".into(),
+        at: ll(50.0, -4.0),
+        symbol: PluginSymbol::Flag,
+        label: "To: on land".into(),
+        bad: true,
+    }]);
+    assert!(matches!(f[0].role, ColourRole::Danger));
 }

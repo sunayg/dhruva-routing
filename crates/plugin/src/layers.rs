@@ -481,6 +481,8 @@ pub struct Place {
     pub at: LatLon,
     pub symbol: PluginSymbol,
     pub label: String,
+    /// The run would refuse it.
+    pub bad: bool,
 }
 
 /// Each place as its symbol, with its name.
@@ -490,7 +492,11 @@ pub fn place_features(places: &[Place]) -> Vec<Feature> {
         .map(|p| Feature {
             id: Some(p.id.clone()),
             details: None,
-            role: ColourRole::Primary,
+            role: if p.bad {
+                ColourRole::Danger
+            } else {
+                ColourRole::Primary
+            },
             geometry: Geometry::Point(PointGeometry {
                 at: wit(p.at),
                 symbol: Symbol::Plugin(p.symbol),

@@ -30,6 +30,12 @@ pub struct Limits {
     pub unreadable: bool,
 }
 
+/// The least depth a run goes by: what is set, but never under the chart's
+/// safety depth, where that can be read.
+pub fn run_min_depth_m(set_m: f64, chart_m: Option<f64>) -> f64 {
+    set_m.max(chart_m.unwrap_or(0.0))
+}
+
 impl Default for Limits {
     fn default() -> Limits {
         Limits {
@@ -120,13 +126,18 @@ impl Limits {
             || other(now.clearance_m, spec.clearance_m)
     }
 
+    /// The clearance a run keeps, metres.
+    pub fn clearance_m(&self) -> f64 {
+        self.held().off_land_nm * M_PER_NM
+    }
+
     /// Puts the limits in a request.
     pub fn apply(&self, spec: &mut RunSpec) {
         let l = self.held();
         spec.currents = l.currents;
         spec.waves = l.waves;
         spec.min_depth_m = l.min_depth_m;
-        spec.clearance_m = Some(l.off_land_nm * M_PER_NM);
+        spec.clearance_m = Some(l.clearance_m());
         spec.avoid_unknown = l.avoid_unknown;
     }
 }

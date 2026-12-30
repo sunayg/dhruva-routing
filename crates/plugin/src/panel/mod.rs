@@ -31,6 +31,7 @@ use crate::layers::{Mark, Place};
 use crate::limits::Limits;
 use crate::routes::{Found, MAX_ROUTES, Routes};
 use crate::text;
+use crate::verdict::Verdict;
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::LatLon as GeoLatLon;
 use serde::{Deserialize, Serialize};
@@ -70,8 +71,8 @@ pub struct Env {
     pub limits: Limits,
     /// The routes found, of one trip.
     pub routes: Routes,
-    /// The places of the plan that the charts say are on land.
-    pub on_land: Vec<Pos>,
+    /// The places of the plan that the charts refuse, and why.
+    pub bad: Vec<(Pos, Verdict)>,
 }
 
 impl Env {
@@ -87,7 +88,7 @@ impl Env {
             gps_old: false,
             limits: Limits::default(),
             routes: Routes::default(),
-            on_land: Vec::new(),
+            bad: Vec::new(),
         }
     }
 
@@ -100,8 +101,48 @@ impl Env {
         self.forecasts.iter().chain(&self.other_times)
     }
 
-    fn is_on_land(&self, at: Pos) -> bool {
-        self.on_land.contains(&at)
+    fn verdict(&self, at: Pos) -> Verdict {
+        let found = self.bad.iter().find(|(p, _)| *p == at);
+        found.map_or(Verdict::Fine, |(_, v)| *v)
+    }
+
+    /// Of a mark to round or a gate's end only land is wrong: a buoy in
+    /// shallow water is where it belongs.
+    fn verdict_at(&self, kind: StopKind, at: Pos) -> Verdict {
+        let v = self.verdict(at);
+        let goes_there = matches!(kind, StopKind::Via | StopKind::Stop);
+        if goes_there || v == Verdict::OnLand {
+            v
+        } else {
+            Verdict::Fine
+        }
+    }
+
+    /// The worst of a stop's places.
+    fn verdict_of(&self, r: &Row) -> Verdict {
+        let b = r.b.filter(|_| r.kind == StopKind::Gate);
+        let b = b.map_or(Verdict::Fine, |b| self.verdict_at(r.kind, b));
+        self.verdict_at(r.kind, r.at).max(b)
+    }
+
+    /// Said under From and To.
+    fn pick_line(&self, v: Verdict) -> Option<String> {
+        match v {
+            Verdict::Fine => None,
+            Verdict::OnLand => Some(text::ON_LAND_PICK.to_string()),
+            Verdict::TooShallow => Some(text::TOO_SHALLOW_PICK.to_string()),
+            Verdict::TooClose => Some(text::too_close(self.limits.off_land_nm)),
+        }
+    }
+
+    /// Said of a stop.
+    fn move_line(&self, v: Verdict) -> Option<String> {
+        match v {
+            Verdict::Fine => None,
+            Verdict::OnLand => Some(text::ON_LAND_MOVE.to_string()),
+            Verdict::TooShallow => Some(text::TOO_SHALLOW_MOVE.to_string()),
+            Verdict::TooClose => Some(text::too_close(self.limits.off_land_nm)),
+        }
     }
 }
 
@@ -408,14 +449,20 @@ fn why_off(plan: &Plan, env: &Env) -> Option<String> {
     let Some(to) = plan.to else {
         return say(text::WHY_NO_END);
     };
-    if env.is_on_land(to) || plan.from.is_some_and(|f| env.is_on_land(f)) {
-        return say(text::WHY_ON_LAND);
+    let from = plan.from.map_or(Verdict::Fine, |f| env.verdict(f));
+    match env.verdict(to).max(from) {
+        Verdict::Fine => {}
+        Verdict::OnLand => return say(text::WHY_ON_LAND),
+        Verdict::TooShallow => return say(text::WHY_TOO_SHALLOW),
+        Verdict::TooClose => return say(text::WHY_TOO_CLOSE),
     }
     for (i, r) in plan.rows.iter().enumerate() {
-        let b_on_land = r.kind == StopKind::Gate && r.b.is_some_and(|b| env.is_on_land(b));
-        if env.is_on_land(r.at) || b_on_land {
-            let name: String = r.name(i).chars().take(MAX_NAME_CHARS).collect();
-            return Some(text::stop_on_land(&name));
+        let name = || -> String { r.name(i).chars().take(MAX_NAME_CHARS).collect() };
+        match env.verdict_of(r) {
+            Verdict::Fine => {}
+            Verdict::OnLand => return Some(text::stop_on_land(&name())),
+            Verdict::TooShallow => return Some(text::stop_too_shallow(&name())),
+            Verdict::TooClose => return Some(text::stop_too_close(&name())),
         }
     }
     if plan
@@ -950,29 +997,43 @@ impl Model {
     /// The places to mark: From, To and each stop but the gates. A start at
     /// the boat is marked only for a route found: the boat has moved on.
     pub fn places(&self, env: &Env) -> Vec<Place> {
-        let (from, to) = match self.shown_route(&env.routes) {
+        let route = self.shown_route(&env.routes);
+        let (from, to) = match route {
             Some(f) => (Some(f.spec.start), Some(f.spec.end)),
             None => (self.plan.from, self.plan.to),
         };
-        let place = |id: String, at: Pos, symbol, label: String| Place {
-            id,
-            at: geo(at),
-            symbol,
-            label,
+        // a route was found, so there is nothing to say of its places
+        let plans = route.is_none();
+        let place = |id: String, at: Pos, symbol, name: String, v: Verdict| {
+            let v = if plans { v } else { Verdict::Fine };
+            let label = match v {
+                Verdict::Fine => name,
+                Verdict::OnLand => text::mark_on_land(&name),
+                Verdict::TooShallow => text::mark_too_shallow(&name),
+                Verdict::TooClose => text::mark_too_close(&name),
+            };
+            Place {
+                id,
+                at: geo(at),
+                symbol,
+                label,
+                bad: v != Verdict::Fine,
+            }
         };
         let mut out = Vec::new();
         if let Some(at) = from {
-            let label = text::FROM.to_string();
-            out.push(place("from".into(), at, PluginSymbol::Dot, label));
+            let (name, v) = (text::FROM.to_string(), env.verdict(at));
+            out.push(place("from".into(), at, PluginSymbol::Dot, name, v));
         }
         if let Some(at) = to {
-            let label = text::TO.to_string();
-            out.push(place("to".into(), at, PluginSymbol::Flag, label));
+            let (name, v) = (text::TO.to_string(), env.verdict(at));
+            out.push(place("to".into(), at, PluginSymbol::Flag, name, v));
         }
         for (i, r) in self.shown_rows(&env.routes).iter().enumerate() {
             if r.kind != StopKind::Gate {
                 let name = r.name(i).chars().take(MAX_NAME_CHARS).collect();
-                out.push(place(format!("stop{i}"), r.at, PluginSymbol::Dot, name));
+                let (id, v) = (format!("stop{i}"), env.verdict_at(r.kind, r.at));
+                out.push(place(id, r.at, PluginSymbol::Dot, name, v));
             }
         }
         out
@@ -1148,7 +1209,7 @@ impl Model {
             View::Boat => self.boat_tree(env),
             View::Wind => self.wind_tree(env),
             View::Limits => self.limits_tree(env),
-            View::Stop(i) => self.stop_tree(*i),
+            View::Stop(i) => self.stop_tree(env, *i),
             View::Running(r) => running::run_tree(r),
             View::Results => match env.routes.picked() {
                 Some(f) if env.routes.all().len() == 1 => self.details_tree(env, f, false),

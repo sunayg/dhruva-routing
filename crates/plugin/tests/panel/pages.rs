@@ -15,7 +15,7 @@ fn every_page() -> Vec<(&'static str, Node)> {
     m.act(&env, "from", named(50.1, -5.1, None));
     m.act(&env, "addStop", named(50.0, -4.0, None));
     m.act(&env, "back", UiAction::Press);
-    env.on_land = m.plan().places();
+    env.bad = refused(m.plan().places(), Verdict::OnLand);
     let mut out = vec![("plan", m.tree(&env))];
     let mut none = env.clone();
     none.forecasts.clear();

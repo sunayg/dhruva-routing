@@ -49,8 +49,8 @@ impl Model {
         if plan.from.is_none() && env.gps_old {
             c.push(status("gps", Level::Warning, text::GPS_OLD));
         }
-        if plan.from.is_some_and(|f| env.is_on_land(f)) {
-            c.push(status("fromLand", Level::Warning, text::ON_LAND_PICK));
+        if let Some(line) = plan.from.and_then(|f| env.pick_line(env.verdict(f))) {
+            c.push(status("fromLand", Level::Warning, &line));
         }
         if plan.from.is_some() {
             c.push(quiet("useboat", text::THE_BOAT));
@@ -61,21 +61,17 @@ impl Model {
                 .iter()
                 .enumerate()
                 .map(|(i, r)| {
-                    let land = env.is_on_land(r.at)
-                        || (r.kind == StopKind::Gate && r.b.is_some_and(|b| env.is_on_land(b)));
-                    let detail = if land {
-                        text::ON_LAND_MOVE.to_string()
-                    } else {
-                        kind_line(r)
-                    };
-                    pick_row(&format!("stop{i}"), &r.name(i), vec![words(&detail)], land)
+                    let line = env.move_line(env.verdict_of(r));
+                    let bad = line.is_some();
+                    let detail = line.unwrap_or_else(|| kind_line(r));
+                    pick_row(&format!("stop{i}"), &r.name(i), vec![words(&detail)], bad)
                 })
                 .collect();
             c.push(rows("stops", text::THEN, list, None).hint("opens", "more"));
         }
         c.push(position("to", text::TO, plan.to, plan.to_name.as_deref()));
-        if plan.to.is_some_and(|t| env.is_on_land(t)) {
-            c.push(status("toLand", Level::Warning, text::ON_LAND_PICK));
+        if let Some(line) = plan.to.and_then(|t| env.pick_line(env.verdict(t))) {
+            c.push(status("toLand", Level::Warning, &line));
         }
         if plan.to.is_some() && plan.rows.len() < MAX_STOPS {
             c.push(position("addStop", text::ADD_STOP, None, None));
