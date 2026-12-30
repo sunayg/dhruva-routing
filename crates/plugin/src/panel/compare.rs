@@ -136,14 +136,7 @@ impl Model {
                 .position(|x| x.field_id == w.field_id)
                 .and_then(|i| forecast_names(&all).into_iter().nth(i))
                 .unwrap_or_default();
-            let detail = vec![
-                Cell::Age(Age {
-                    since_ms: w.run_time_ms,
-                    old_after_ms: None,
-                }),
-                words(text::ENDS),
-                Cell::Time(w.last_valid_ms),
-            ];
+            let detail = super::wind::age_and_end(w).to_vec();
             let line = pick_row("other", &text::same_trip_with(&name), detail, false);
             c.push(rows("other", text::ANOTHER_FORECAST, vec![line], None));
         }

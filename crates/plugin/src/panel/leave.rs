@@ -48,7 +48,9 @@ impl Model {
                 } else {
                     None
                 };
-                d.extend(bad.map(words));
+                let min = (t - env.now_ms + 30_000) / 60_000;
+                let until = (bad.is_none() && min > 0).then(|| words(&text::in_time(min)));
+                d.extend(bad.map(words).or(until));
                 (d, bad.is_some())
             }
         };

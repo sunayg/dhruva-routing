@@ -991,3 +991,25 @@ fn a_route_that_left_now_is_told_from_one_with_a_picked_time() {
     let runs = specs(&m.act(&env, "findmore", UiAction::Press)).runs;
     assert!(runs.iter().all(|r| !r.left_now), "{runs:?}");
 }
+
+#[test]
+fn two_hand_winds_can_be_told_apart() {
+    let hand = |f: &mut Found, tws_kn, from_deg| {
+        f.spec.wind = WindSpec::Hand { tws_kn, from_deg };
+        f.wind = "Set by hand".into();
+    };
+    let mut env = env_one(|f| hand(f, 12.0, 225.0));
+    let mut b = found(result_summary(), T0, 7);
+    hand(&mut b, 18.0, 45.0);
+    env.routes.add(b).unwrap();
+    let t = page(&env);
+    let (a, b) = (detail(&t, "routes", "A"), detail(&t, "routes", "B"));
+    assert!(a.contains("Wind 12 kn from 225°"), "{a}");
+    assert!(b.contains("Wind 18 kn from 045°"), "{b}");
+    // the same hand wind tells nothing apart
+    let mut env = env_one(|f| hand(f, 12.0, 225.0));
+    let mut b = found(result_summary(), T0 + H, 7);
+    hand(&mut b, 12.0, 225.0);
+    env.routes.add(b).unwrap();
+    assert!(!detail(&page(&env), "routes", "B").contains("kn from"));
+}

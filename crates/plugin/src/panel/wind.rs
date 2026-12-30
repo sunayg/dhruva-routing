@@ -12,11 +12,34 @@ const FIELD: &str = "field:";
 const HAND_SPEEDS_KN: (f64, f64, f64) = (0.0, 100.0, 1.0);
 const DIRECTIONS_DEG: (f64, f64, f64) = (0.0, 360.0, 5.0);
 
+/// How old a forecast is and where it ends.
+pub(super) fn age_and_end(f: &ForecastInfo) -> [Cell; 3] {
+    [
+        Cell::Age(Age {
+            since_ms: f.run_time_ms,
+            old_after_ms: None,
+        }),
+        words(text::ENDS),
+        Cell::Time(f.last_valid_ms),
+    ]
+}
+
 impl Model {
     pub(super) fn wind_row(&self, env: &Env) -> UiRow {
         let (detail, warn) = match wind_of(&self.plan, env) {
-            Wind::Forecast(f) => (vec![words(&self.wind_name(env, f))], false),
-            Wind::Hand => (vec![words(text::WIND_BY_HAND)], false),
+            Wind::Forecast(f) => {
+                let mut d = vec![words(&self.wind_name(env, f))];
+                d.extend(age_and_end(f));
+                (d, false)
+            }
+            Wind::Hand => (
+                vec![
+                    Cell::Number((self.plan.hand_kn, Quantity::SpeedKn)),
+                    words(text::WIND_FROM),
+                    Cell::Number((self.plan.hand_from_deg, Quantity::BearingDegTrue)),
+                ],
+                false,
+            ),
             Wind::Calm => (vec![words(text::NO_WIND_USED)], false),
             Wind::Gone => (vec![words(text::WHY_WIND_GONE)], true),
             Wind::NotThen => (vec![words(text::NO_WIND_THEN)], true),
@@ -40,14 +63,7 @@ impl Model {
             .zip(forecast_names(&all))
             .enumerate()
             .map(|(i, (f, name))| {
-                let mut detail = vec![
-                    Cell::Age(Age {
-                        since_ms: f.run_time_ms,
-                        old_after_ms: None,
-                    }),
-                    words(text::ENDS),
-                    Cell::Time(f.last_valid_ms),
-                ];
+                let mut detail = age_and_end(f).to_vec();
                 // those past the first list do not cover the leaving time
                 let then = i >= env.forecasts.len();
                 if then {

@@ -148,7 +148,7 @@ fn wind_by_hand_has_a_speed_and_a_direction() {
         }
     );
     m.act(&env, "back", UiAction::Press);
-    assert_eq!(detail(&m.tree(&env), "settings", "wind"), "Set by hand");
+    assert_eq!(detail(&m.tree(&env), "settings", "wind"), "<15>, from, <0>");
 }
 
 #[test]

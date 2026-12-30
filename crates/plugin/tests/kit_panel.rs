@@ -185,6 +185,7 @@ fn line(kit: &Kit, row: &str) -> Option<String> {
     let cells = r.detail.iter().map(|c| match c {
         Cell::Text(t) => t.clone(),
         Cell::Time(t) => format!("<{t}>"),
+        Cell::Age(a) => format!("<age {}>", a.since_ms),
         other => panic!("{other:?}"),
     });
     Some(cells.collect::<Vec<_>>().join(", "))

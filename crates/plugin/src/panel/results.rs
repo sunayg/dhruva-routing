@@ -22,6 +22,15 @@ fn way_short(way: &Way) -> String {
     }
 }
 
+/// The wind of a route as it tells routes apart: one set by hand is what
+/// was set.
+fn wind_of_route(f: &Found) -> String {
+    match f.spec.wind {
+        WindSpec::Hand { tws_kn, from_deg } => text::hand_wind(tws_kn, from_deg),
+        _ => f.wind.clone(),
+    }
+}
+
 /// The second line's boat and wind are only for what tells routes apart.
 fn list_row(
     f: &Found,
@@ -58,7 +67,7 @@ fn list_row(
     }
     if winds_differ {
         rest.push(if s.wind_looked_at {
-            text::wind_named(&f.wind)
+            text::wind_named(&wind_of_route(f))
         } else {
             text::NO_WIND_USED.to_string()
         });
@@ -89,7 +98,9 @@ impl Model {
             c.push(quiet("again", text::FIND_ALL_AGAIN));
         }
         let boats_differ = all.iter().any(|f| f.boat != all[0].boat);
-        let winds_differ = all.iter().any(|f| f.wind != all[0].wind);
+        let winds_differ = all
+            .iter()
+            .any(|f| wind_of_route(f) != wind_of_route(&all[0]));
         let tags = env.routes.tags();
         let list = all
             .iter()

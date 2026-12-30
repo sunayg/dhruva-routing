@@ -34,7 +34,7 @@ fn the_plan_is_one_list_from_top_to_bottom() {
     );
     assert_eq!(detail(&t, "settings", "leave"), "Now");
     assert_eq!(detail(&t, "settings", "boat"), "cruiser.pol");
-    assert_eq!(detail(&t, "settings", "wind"), "GFS 0.25° 21Z");
+    assert!(detail(&t, "settings", "wind").starts_with("GFS 0.25° 21Z, "));
     assert_eq!(
         detail(&t, "settings", "limits"),
         "0.1 nm off land, Your chart's safety depth"
@@ -333,5 +333,35 @@ fn limits_that_could_not_be_read_are_said() {
     assert_eq!(
         status_text(&m.tree(&env), "limitsBad"),
         "Limits could not be read, using the usual ones"
+    );
+}
+
+#[test]
+fn the_plan_names_the_winds_age_and_end() {
+    let env = ready_env();
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    let f = forecast("w1");
+    assert_eq!(
+        detail(&m.tree(&env), "settings", "wind"),
+        format!(
+            "GFS 0.25° 21Z, <age {}>, ends, <{}>",
+            f.run_time_ms, f.last_valid_ms
+        )
+    );
+    // by hand: what was set
+    open(&mut m, &env, "wind");
+    m.act(&env, "winds", UiAction::PickRow("hand".into()));
+    m.act(&env, "back", UiAction::Press);
+    let t = m.tree(&env);
+    assert_eq!(detail(&t, "settings", "wind"), "<12>, from, <225>");
+    // and how long until a picked time
+    open(&mut m, &env, "leave");
+    let at = T0 + 40 * H + 43 * 60_000;
+    m.act(&env, "date", UiAction::SetDateTime(at));
+    m.act(&env, "back", UiAction::Press);
+    assert_eq!(
+        detail(&m.tree(&env), "settings", "leave"),
+        format!("<{at}>, In 40 h 43 min")
     );
 }
