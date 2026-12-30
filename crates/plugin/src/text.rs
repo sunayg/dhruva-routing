@@ -38,9 +38,6 @@ pub const FIND_ROUTE: &str = "Find route";
 pub const FIND_AND_COMPARE: &str = "Find and compare";
 pub const WHEN_TO_LEAVE: &str = "When to leave";
 pub const NOW: &str = "Now";
-pub const PICK_A_TIME: &str = "Pick a time";
-pub const DAY: &str = "Day";
-pub const ANY_DATE: &str = "Any date";
 pub const DONE: &str = "Done";
 pub const WIND_UNTIL: &str = "Wind forecast until";
 pub const LEAVE_BEFORE_WIND_ENDS: &str = "Leave before the wind ends, or pick other wind";
@@ -539,9 +536,6 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("FIND_AND_COMPARE", FIND_AND_COMPARE),
         c("WHEN_TO_LEAVE", WHEN_TO_LEAVE),
         c("NOW", NOW),
-        c("PICK_A_TIME", PICK_A_TIME),
-        c("DAY", DAY),
-        c("ANY_DATE", ANY_DATE),
         c("DONE", DONE),
         c("WIND_UNTIL", WIND_UNTIL),
         c("LEAVE_BEFORE_WIND_ENDS", LEAVE_BEFORE_WIND_ENDS),

@@ -170,7 +170,7 @@ fn pick_polar(kit: &mut Kit) {
 
 fn leave_at(kit: &mut Kit, ms: i64) {
     pick(kit, "settings", "leave");
-    kit.ui("routing", "date", UiAction::SetDateTime(ms))
+    kit.ui("routing", "when", UiAction::SetDateTime(ms))
         .unwrap();
     press(kit, "back");
 }
@@ -554,12 +554,11 @@ fn from_at(kit: &Kit) -> Option<(f64, f64)> {
     }
 }
 
-/// What "Pick a time" starts at: tomorrow 06:00 by the plugin's clock (the
-/// boat is at 5° W, zone 0).
-fn tomorrow_six(kit: &mut Kit) -> i64 {
+/// The moment the leaving-time control holds while Now is picked: the
+/// plugin's clock.
+fn now_on_page(kit: &mut Kit) -> i64 {
     pick(kit, "settings", "leave");
-    kit.ui("routing", "mode", UiAction::SetChoice(1)).unwrap();
-    let ms = match &find(&panel(kit), "time").unwrap().kind {
+    let ms = match &find(&panel(kit), "when").unwrap().kind {
         UiKind::DateTime { utc_ms, .. } => *utc_ms,
         other => panic!("{other:?}"),
     };
@@ -567,10 +566,9 @@ fn tomorrow_six(kit: &mut Kit) -> i64 {
     ms
 }
 
-const DAY_MS: i64 = 86_400_000;
-
-fn six_after(now_ms: i64) -> i64 {
-    (now_ms.div_euclid(DAY_MS) + 1) * DAY_MS + 6 * 3_600_000
+/// The clock moves while a test runs.
+fn assert_near(got: i64, want: i64) {
+    assert!((got - want).abs() < 10_000, "{got} is not about {want}");
 }
 
 #[test]
@@ -579,7 +577,7 @@ fn a_fresh_real_fix_is_the_start_and_leave_defaults_to_the_wall_clock() {
     let mut kit = builder(&d.0).fix_data(real_fix(10_000)).start().unwrap();
     assert_eq!(from_at(&kit), Some((50.0, -5.0)));
     assert_eq!(line(&kit, "leave").as_deref(), Some("Now"));
-    assert_eq!(tomorrow_six(&mut kit), six_after(wall_ms()));
+    assert_near(now_on_page(&mut kit), wall_ms());
     assert!(!texts(&kit).contains(&"No GPS fix".to_string()));
 }
 
@@ -595,7 +593,7 @@ fn a_lost_gps_is_not_the_start_and_the_panel_says_so() {
     );
     // and the leave time is now, not the old fix's time
     assert_eq!(line(&kit, "leave").as_deref(), Some("Now"));
-    assert_eq!(tomorrow_six(&mut kit), six_after(wall_ms()));
+    assert_near(now_on_page(&mut kit), wall_ms());
 }
 
 #[test]
@@ -606,7 +604,7 @@ fn a_simulated_fix_brings_its_own_clock() {
     f.utc_ms = T0 + 5 * 3_600_000;
     let mut kit = builder(&d.0).fix_data(f).start().unwrap();
     assert_eq!(from_at(&kit), Some((50.0, -5.0)));
-    assert_eq!(tomorrow_six(&mut kit), six_after(T0 + 5 * 3_600_000));
+    assert_near(now_on_page(&mut kit), T0 + 5 * 3_600_000);
     assert!(!texts(&kit).contains(&"No GPS fix".to_string()));
 }
 
@@ -745,10 +743,12 @@ fn when_to_leave_is_a_page_the_app_takes() {
     let d = dir("kp-leave");
     let mut kit = ready(&d);
     pick(&mut kit, "settings", "leave");
-    kit.ui("routing", "mode", UiAction::SetChoice(1)).unwrap();
-    for id in ["days", "time", "date", "caption", "done"] {
+    for id in ["when", "caption", "done"] {
         assert!(find(&panel(&kit), id).is_some(), "{id}: {:?}", ids(&kit));
     }
+    // and with a picked time, which changes the hints
+    kit.ui("routing", "when", UiAction::SetDateTime(T0 + 3_600_000))
+        .unwrap();
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
     assert_eq!(kit.warnings(), Vec::<String>::new());
 }
@@ -778,6 +778,9 @@ fn the_wind_page_and_wind_by_hand_are_taken_by_the_app() {
     for id in ["hand_kn", "hand_from"] {
         assert!(find(&panel(&kit), id).is_some(), "{id}: {:?}", ids(&kit));
     }
+    // and with a picked time, which changes the hints
+    kit.ui("routing", "when", UiAction::SetDateTime(T0 + 3_600_000))
+        .unwrap();
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
     assert_eq!(kit.warnings(), Vec::<String>::new());
     press(&mut kit, "back");

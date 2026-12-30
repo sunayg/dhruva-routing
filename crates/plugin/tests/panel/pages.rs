@@ -24,7 +24,7 @@ fn every_page() -> Vec<(&'static str, Node)> {
     for page in ["leave", "boat", "wind", "limits"] {
         open(&mut m, &env, page);
         if page == "leave" {
-            m.act(&env, "mode", UiAction::SetChoice(1));
+            m.act(&env, "when", UiAction::SetDateTime(T0 + 30 * H));
         }
         if page == "wind" {
             m.act(&env, "winds", UiAction::PickRow("hand".into()));

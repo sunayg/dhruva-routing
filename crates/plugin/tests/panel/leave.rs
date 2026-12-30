@@ -3,120 +3,110 @@
 
 use super::*;
 
-/// The model on the page, with "Pick a time" chosen.
-fn picking(env: &Env) -> Model {
+/// The model on the page.
+fn on_page(env: &Env) -> Model {
     let mut m = Model::new();
     set_to(&mut m, env);
     open(&mut m, env, "leave");
-    m.act(env, "mode", UiAction::SetChoice(1));
     m
 }
 
-fn days(m: &Model, env: &Env) -> Vec<i64> {
-    list(&m.tree(env), "days")
-        .rows
-        .iter()
-        .map(|r| match r.detail[..] {
-            [Cell::Time(t)] => t,
-            _ => panic!("a day is a time: {:?}", r.detail.len()),
-        })
-        .collect()
+/// The control's moment and its hints.
+fn when(m: &Model, env: &Env) -> (i64, Vec<(String, String)>) {
+    let t = m.tree(env);
+    let n = find(&t, "when").expect("the control");
+    let UiKind::DateTime(d) = &n.kind else {
+        panic!("a date and time");
+    };
+    assert_eq!(d.label, "Leave");
+    (d.utc_ms, n.hints.clone())
+}
+
+fn hint(m: &Model, env: &Env, name: &str) -> Option<String> {
+    let (_, hints) = when(m, env);
+    hints.into_iter().find(|(k, _)| k == name).map(|(_, v)| v)
+}
+
+fn pick(m: &mut Model, env: &Env, ms: i64) {
+    m.act(env, "when", UiAction::SetDateTime(ms));
 }
 
 #[test]
-fn now_is_first_and_asks_nothing_more() {
+fn the_page_is_one_control_the_app_draws() {
     let env = ready_env();
-    let mut m = Model::new();
-    open(&mut m, &env, "leave");
+    let mut m = on_page(&env);
     let t = m.tree(&env);
-    assert_eq!(ids(&t), ["back", "mode", "done"]);
+    assert_eq!(ids(&t), ["back", "when", "caption", "done"]);
     assert_eq!(button(&t, "back").label, "‹ When to leave");
-    match &find(&t, "mode").unwrap().kind {
-        UiKind::Choice(c) => {
-            assert_eq!(c.options, ["Now", "Pick a time"]);
-            assert_eq!(c.selected, 0);
-        }
-        _ => panic!("a choice"),
-    }
+    // now: the plugin's own moment
+    assert_eq!(when(&m, &env).0, T0);
+    assert_eq!(hint(&m, &env, "look").as_deref(), Some("when"));
+    assert_eq!(hint(&m, &env, "now").as_deref(), Some("yes"));
+    assert_eq!(hint(&m, &env, "first").as_deref(), Some("06:00"));
+    pick(&mut m, &env, T0 + 31 * H);
+    assert_eq!(m.plan().leave_ms, Some(T0 + 31 * H));
+    assert_eq!(when(&m, &env).0, T0 + 31 * H);
+    assert_eq!(hint(&m, &env, "now").as_deref(), Some("no"));
     m.act(&env, "done", UiAction::Press);
     assert!(has(&m.tree(&env), "find"));
 }
 
-#[test]
-fn picking_a_time_starts_at_tomorrow_six() {
-    // 5° W is zone 0: 06:00 is 06:00 UTC
-    let env = ready_env();
-    let m = picking(&env);
-    assert_eq!(m.plan().leave_ms, Some(T0 + 30 * H));
-    let t = m.tree(&env);
-    assert_eq!(
+/// All the page holds, written out: a node has no `Debug`.
+fn written(m: &Model, env: &Env) -> String {
+    let t = m.tree(env);
+    let (title, line, warns) = caption_of(m, env);
+    format!(
+        "{:?} {} {:?} {title} {line} {warns}",
         ids(&t),
-        ["back", "mode", "days", "time", "date", "caption", "done"]
-    );
-    // 30° E is two hours ahead
-    let mut east = env.clone();
-    east.boat_fix = Some(Pos {
-        lat_deg: 36.0,
-        lon_deg: 30.0,
-    });
-    assert_eq!(picking(&east).plan().leave_ms, Some(T0 + 28 * H));
+        button(&t, "back").label,
+        when(m, env),
+    )
 }
 
 #[test]
-fn now_takes_the_picked_time_away() {
-    let env = ready_env();
-    let mut m = picking(&env);
-    m.act(&env, "mode", UiAction::SetChoice(0));
-    assert_eq!(m.plan().leave_ms, None);
-    // and "Pick a time" again leaves a picked time as it is
-    m.act(&env, "mode", UiAction::SetChoice(1));
-    m.act(&env, "time", UiAction::SetDateTime(T0 + 31 * H));
-    m.act(&env, "mode", UiAction::SetChoice(1));
-    assert_eq!(m.plan().leave_ms, Some(T0 + 31 * H));
-}
-
-#[test]
-fn day_chips_run_from_today_to_the_winds_end() {
-    let env = ready_env();
-    let mut m = picking(&env);
-    // the wind ends 40 h from now: today's and tomorrow's 06:00
-    assert_eq!(days(&m, &env), [T0 + 6 * H, T0 + 30 * H]);
-    assert_eq!(
-        list(&m.tree(&env), "days").selected,
-        Some(format!("day{}", T0 + 30 * H))
-    );
-    m.act(
-        &env,
-        "days",
-        UiAction::PickRow(format!("day{}", T0 + 6 * H)),
-    );
-    assert_eq!(m.plan().leave_ms, Some(T0 + 6 * H));
-    // a longer wind gives more days, ten at most
-    let mut long = env.clone();
-    long.forecasts[0].last_valid_ms = T0 + 1000 * H;
-    let d = days(&m, &long);
-    assert_eq!(d.len(), 10);
-    assert_eq!((d[0], d[9]), (T0 + 6 * H, T0 + (6 + 9 * 24) * H));
-    // no day is gone by, at the time picked
-    let mut later = long.clone();
-    later.now_ms = T0 + 7 * H;
-    assert_eq!(days(&m, &later)[0], T0 + 30 * H);
-}
-
-#[test]
-fn days_are_rows_of_times_so_the_app_writes_them_in_the_persons_zone() {
-    let env = ready_env();
-    let m = picking(&env);
-    let t = m.tree(&env);
-    assert!(list(&t, "days").rows.iter().all(|r| r.title.is_empty()));
-    let UiKind::DateTime(time) = &find(&t, "time").unwrap().kind else {
-        panic!("a time");
+fn no_zone_is_worked_out_from_a_place() {
+    let page = |lon_deg: f64| {
+        let mut env = ready_env();
+        env.boat_fix = Some(Pos {
+            lat_deg: 36.0,
+            lon_deg,
+        });
+        let mut m = on_page(&env);
+        let now = written(&m, &env);
+        pick(&mut m, &env, T0 + 31 * H);
+        (now, written(&m, &env))
     };
-    assert_eq!((time.label.as_str(), time.utc_ms), ("Time", T0 + 30 * H));
-    let UiKind::DateTime(date) = &find(&t, "date").unwrap().kind else {
-        panic!("a date");
-    };
-    assert_eq!(date.label, "Any date");
+    assert_eq!(page(0.0), page(150.0));
+}
+
+#[test]
+fn a_moment_within_60_s_of_now_is_now() {
+    let env = ready_env();
+    let mut m = on_page(&env);
+    for near in [T0, T0 - 60_000, T0 + 60_000] {
+        pick(&mut m, &env, T0 + 31 * H);
+        pick(&mut m, &env, near);
+        assert_eq!(m.plan().leave_ms, None, "{}", near - T0);
+    }
+    pick(&mut m, &env, T0 + 61_000);
+    assert_eq!(m.plan().leave_ms, Some(T0 + 61_000));
+    pick(&mut m, &env, T0 - 61_000);
+    assert_eq!(m.plan().leave_ms, Some(T0 - 61_000));
+    assert_eq!(caption_of(&m, &env).0, "That time has passed");
+}
+
+#[test]
+fn until_is_the_winds_end_and_absent_without_one() {
+    let env = ready_env();
+    let mut m = on_page(&env);
+    let end = (T0 + 40 * H).to_string();
+    assert_eq!(hint(&m, &env, "until"), Some(end.clone()));
+    // a picked time past the end does not move it
+    pick(&mut m, &env, T0 + 50 * H);
+    assert_eq!(hint(&m, &env, "until"), Some(end));
+    let mut none = env.clone();
+    none.forecasts.clear();
+    assert_eq!(hint(&m, &none, "until"), None);
 }
 
 /// The caption's row: its title, its detail and whether it warns.
@@ -133,28 +123,27 @@ fn caption_of(m: &Model, env: &Env) -> (String, String, bool) {
 #[test]
 fn the_caption_says_how_long_or_why_not() {
     let env = ready_env();
-    let mut m = picking(&env);
+    let mut m = on_page(&env);
     let end = T0 + 40 * H;
+    let until = format!("Wind forecast until, <{end}>");
+    assert_eq!(caption_of(&m, &env), ("Now".into(), until.clone(), false));
+    pick(&mut m, &env, T0 + 30 * H);
     assert_eq!(
         caption_of(&m, &env),
-        (
-            "In 30 h".into(),
-            format!("Wind forecast until, <{end}>"),
-            false
-        )
+        ("In 30 h".into(), until.clone(), false)
     );
     // the wind ends before
-    m.act(&env, "date", UiAction::SetDateTime(T0 + 50 * H));
+    pick(&mut m, &env, T0 + 50 * H);
     assert_eq!(
         caption_of(&m, &env),
         (
             "Leave before the wind ends, or pick other wind".into(),
-            format!("Wind forecast until, <{end}>"),
+            until,
             true
         )
     );
     // gone by
-    m.act(&env, "date", UiAction::SetDateTime(T0 - H));
+    pick(&mut m, &env, T0 - H);
     assert_eq!(
         caption_of(&m, &env),
         ("That time has passed".into(), String::new(), true)
@@ -162,7 +151,7 @@ fn the_caption_says_how_long_or_why_not() {
     // minutes, and a wind with no end
     let mut none = env.clone();
     none.forecasts.clear();
-    m.act(&none, "date", UiAction::SetDateTime(T0 + H / 3));
+    pick(&mut m, &none, T0 + H / 3);
     assert_eq!(
         caption_of(&m, &none),
         ("In 20 min".into(), String::new(), false)

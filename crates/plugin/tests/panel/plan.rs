@@ -144,7 +144,7 @@ fn why_off_is_the_spec_line() {
     let mut late = Model::new();
     set_to(&mut late, &env);
     open(&mut late, &env, "leave");
-    late.act(&env, "date", UiAction::SetDateTime(T0 - H));
+    late.act(&env, "when", UiAction::SetDateTime(T0 - H));
     late.act(&env, "back", UiAction::Press);
     assert_eq!(why(&late, &env).as_deref(), Some("That time has passed"));
 
@@ -246,7 +246,7 @@ fn a_time_that_went_by_while_open_is_refused_at_the_press() {
     let mut env = ready_env();
     set_to(&mut m, &env);
     open(&mut m, &env, "leave");
-    m.act(&env, "date", UiAction::SetDateTime(T0 + H));
+    m.act(&env, "when", UiAction::SetDateTime(T0 + H));
     m.act(&env, "back", UiAction::Press);
     assert_eq!(why(&m, &env), None);
     // the panel stands open for two hours
@@ -363,7 +363,7 @@ fn the_plan_names_the_winds_age_and_end() {
     // and how long until a picked time
     open(&mut m, &env, "leave");
     let at = T0 + 40 * H + 43 * 60_000;
-    m.act(&env, "date", UiAction::SetDateTime(at));
+    m.act(&env, "when", UiAction::SetDateTime(at));
     m.act(&env, "back", UiAction::Press);
     assert_eq!(
         detail(&m.tree(&env), "settings", "leave"),

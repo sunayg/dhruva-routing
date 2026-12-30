@@ -986,7 +986,7 @@ fn a_route_that_left_now_is_told_from_one_with_a_picked_time() {
     let runs = specs(&m.act(&env, "find", UiAction::Press)).runs;
     assert!(runs[0].left_now);
     open(&mut m, &env, "leave");
-    m.act(&env, "date", UiAction::SetDateTime(T0 + H));
+    m.act(&env, "when", UiAction::SetDateTime(T0 + H));
     m.act(&env, "back", UiAction::Press);
     let runs = specs(&m.act(&env, "find", UiAction::Press)).runs;
     assert!(!runs[0].left_now);
