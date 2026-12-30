@@ -66,6 +66,8 @@ const BATCH_LEGS: usize = 1_000;
 
 /// A point's fan waiting for its step to be applied.
 struct Ready {
+    /// The node it was made for: a fan is never applied to another.
+    id: u32,
     fan: Fan,
     point: Position,
     /// Its legs are in the batch's call (else `answers` has them already).
@@ -1047,6 +1049,13 @@ pub fn route(
                             return Err(cancelled!());
                         }
                     }
+                    // another point's answers would pass legs nothing
+                    // checked: make the batch again from here
+                    if batch.ready.front().is_some_and(|r| r.id as usize != id_us) {
+                        batch.ready.clear();
+                        batch.segments.clear();
+                        batch.points = 0;
+                    }
                     if batch.ready.is_empty() {
                         // make the fans of this point and the ones after it
                         let room = hazards.points_left().max(1);
@@ -1095,6 +1104,7 @@ pub fn route(
                             };
                             taken.push(next);
                             batch.ready.push_back(Ready {
+                                id: next,
                                 fan: made,
                                 point,
                                 asks,
