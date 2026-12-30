@@ -26,17 +26,6 @@ pub fn day_name(ms: i64) -> &'static str {
     DAYS[(ms.div_euclid(DAY_MS) + 3).rem_euclid(7) as usize]
 }
 
-/// "Wed 14:00 UTC".
-pub fn clock_text(ms: i64) -> String {
-    let rem = ms.rem_euclid(DAY_MS);
-    let day = day_name(ms);
-    format!(
-        "{day} {:02}:{:02} UTC",
-        rem / 3_600_000,
-        rem % 3_600_000 / 60_000
-    )
-}
-
 fn nm_text(nm: f64) -> String {
     if nm < 10.0 {
         format!("{nm:.1}")

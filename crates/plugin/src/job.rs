@@ -18,7 +18,7 @@ use crate::chart::{ChartCalls, ChartHazards, Policy};
 use crate::digest::{self, Digest};
 use crate::fields::{Choice, FieldSource, FieldWeather, Limits, Want, WeatherProblem};
 use crate::panel::round_5_min;
-use crate::progress::{CHECKING_CHARTS, LOADING_WEATHER, Reporter, clock_text};
+use crate::progress::{CHECKING_CHARTS, LOADING_WEATHER, Reporter};
 use crate::text;
 use crate::typical;
 use crate::way::{Way, way_of};
@@ -452,17 +452,11 @@ pub fn describe_trip_warning(w: &TripWarning) -> WarningOut {
         }
         TripWarning::NightArrival { name, time_ms } => WarningOut {
             time_ms: Some(*time_ms),
-            ..out_warning(
-                "night-arrival",
-                text::night_arrival(name, &clock_text(*time_ms)),
-            )
+            ..out_warning("night-arrival", text::night_arrival(name))
         },
         TripWarning::NightDeparture { name, time_ms } => WarningOut {
             time_ms: Some(*time_ms),
-            ..out_warning(
-                "night-departure",
-                text::night_departure(name, &clock_text(*time_ms)),
-            )
+            ..out_warning("night-departure", text::night_departure(name))
         },
         TripWarning::FuelBelowReserve {
             leg,
@@ -483,11 +477,8 @@ pub fn describe_trip_warning(w: &TripWarning) -> WarningOut {
         TripWarning::LegsPastForecast {
             first_leg,
             last_leg,
-            forecast_ends_ms,
-        } => out_warning(
-            "legs-past-forecast",
-            text::legs_past(*first_leg, *last_leg, &clock_text(*forecast_ends_ms)),
-        ),
+            ..
+        } => out_warning("legs-past-forecast", text::legs_past(*first_leg, *last_leg)),
     }
 }
 
@@ -761,37 +752,20 @@ fn blocked_by_charts(c: &Counts) -> bool {
     charts.iter().any(|n| *n > 0) && other.iter().all(|n| *n == 0)
 }
 
-fn status_of(
-    status: &TripStatus,
-    legs: &[trip::LegResult],
-    forecast_starts_ms: i64,
-) -> (&'static str, String) {
+fn status_of(status: &TripStatus, legs: &[trip::LegResult]) -> (&'static str, String) {
     let last = legs.last();
     match status {
-        TripStatus::Complete => {
-            let at = last.and_then(|l| l.arrival_ms);
-            (
-                "reached",
-                match at {
-                    Some(t) => text::arrive(&clock_text(round_5_min(t))),
-                    None => text::ROUTE_FOUND.to_string(),
-                },
-            )
-        }
-        TripStatus::ForecastEnded {
-            forecast_ends_ms, ..
-        } => {
-            let ends = clock_text(*forecast_ends_ms);
-            (
-                "forecast-ended",
-                match last.map(|l| &l.finish) {
-                    Some(Finish::ForecastEnded { short_by_nm, .. }) => {
-                        text::forecast_ends_short(&ends, short_by_nm.round() as i64)
-                    }
-                    _ => text::forecast_ends(&ends),
-                },
-            )
-        }
+        // the message says how long and how far once the route is known
+        TripStatus::Complete => ("reached", text::ROUTE_FOUND.to_string()),
+        TripStatus::ForecastEnded { .. } => (
+            "forecast-ended",
+            match last.map(|l| &l.finish) {
+                Some(Finish::ForecastEnded { short_by_nm, .. }) => {
+                    text::forecast_ends_short(short_by_nm.round() as i64)
+                }
+                _ => text::FORECAST_ENDS_SHORT.to_string(),
+            },
+        ),
         TripStatus::Cancelled { .. } => ("cancelled", text::CANCELLED.to_string()),
         TripStatus::TooBig { .. } => ("too-big", TOO_BIG_TEXT.to_string()),
         TripStatus::Blocked { finish, .. } => match finish {
@@ -807,10 +781,7 @@ fn status_of(
             Finish::Blocked {
                 reason: BlockReason::DepartureBeforeForecast,
                 ..
-            } => (
-                "before-forecast",
-                text::forecast_starts(&clock_text(forecast_starts_ms)),
-            ),
+            } => ("before-forecast", text::NO_WIND_THEN.to_string()),
             _ => ("blocked", text::NO_WAY.to_string()),
         },
         TripStatus::GateFailed { .. } => ("gate-failed", text::GATE_FAILED.to_string()),
@@ -1137,7 +1108,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
     if let TripStatus::Invalid(t) | TripStatus::Unsupported(t) = &out.status {
         return Err(text::cannot_run(t));
     }
-    let (mut status, mut message) = status_of(&out.status, &out.legs, weather.starts_ms);
+    let (mut status, mut message) = status_of(&out.status, &out.legs);
     // a sailing boat goes nowhere with no wind: that is what to say
     let calm = |(u, v): (f64, f64)| libm::hypot(u, v) < CALM_MPS;
     if matches!(status, "blocked" | "no-way")
@@ -1252,6 +1223,15 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
         .filter(|p: &&RoutePoint| p.depth_unchecked)
         .count() as u32;
     let arrival_ms = out.legs.last().and_then(|l| l.arrival_ms);
+    let distance_nm = if route.is_empty() {
+        0.0
+    } else {
+        out.legs.iter().map(|l| l.distance_nm).sum()
+    };
+    if let (true, Some(at)) = (status == "reached", arrival_ms) {
+        let min = (round_5_min(at) - spec.departure_ms + 30_000) / 60_000;
+        message = text::found_in(min, distance_nm);
+    }
     let summary = Summary {
         status: status.to_string(),
         message,
@@ -1261,11 +1241,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
             None
         },
         departure_ms: spec.departure_ms,
-        distance_nm: if route.is_empty() {
-            0.0
-        } else {
-            out.legs.iter().map(|l| l.distance_nm).sum()
-        },
+        distance_nm,
         total_nm: leg_nm.iter().sum(),
         short_nm: match out.legs.last().map(|l| &l.finish) {
             Some(Finish::ForecastEnded { short_by_nm, .. }) if status == "forecast-ended" => {

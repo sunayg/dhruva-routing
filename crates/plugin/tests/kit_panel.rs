@@ -332,7 +332,7 @@ fn the_compute_press_starts_the_job_and_the_panel_shows_the_result() {
     // what it answers is what its chip on the chart says
     let line = text(started[0].result.clone().expect("the job ran to its end"));
     assert!(
-        line.starts_with("Arrive ") && line.ends_with(" UTC"),
+        line.starts_with("Route found, ") && line.ends_with(" nm"),
         "{line}"
     );
     let s = summary(&mut kit);
@@ -433,7 +433,7 @@ fn save_as_route_proposes_a_named_draft_with_etas_and_activates_nothing() {
             .note
             .as_deref()
             .unwrap()
-            .starts_with("Leave ")
+            .contains(" min · ")
     );
     assert!(texts(&kit).contains(&"In drafts".to_string()));
     // pressing again does not propose again

@@ -36,12 +36,12 @@ fn stops_are_named_with_their_stay_and_every_point_has_a_time() {
 }
 
 #[test]
-fn the_draft_has_a_name_and_a_short_note_with_the_times() {
+fn the_draft_has_a_name_and_a_short_note() {
     let s = stop_summary();
     let d = route_draft(&s).unwrap();
     assert!(d.name.starts_with("Weather route to "), "{}", d.name);
-    assert!(d.note.starts_with("Leave "), "{}", d.note);
-    assert!(d.note.contains(" · arrive "), "{}", d.note);
+    assert!(d.note.starts_with(char::is_numeric), "{}", d.note);
+    assert!(d.note.contains(" min · "), "{}", d.note);
     assert!(d.note.chars().count() <= MAX_NOTE_CHARS);
 }
 
@@ -80,8 +80,7 @@ fn short_summary() -> routing_plugin::job::Summary {
 fn a_route_cut_by_the_forecast_says_it_stops_short_and_not_that_it_arrives() {
     let s = short_summary();
     let d = route_draft(&s).expect("what there is can be saved");
-    assert!(d.note.starts_with("Leave "), "{}", d.note);
-    assert!(d.note.contains(" nm short"), "{}", d.note);
+    assert!(d.note.contains(" nm short · "), "{}", d.note);
     assert!(
         !d.note.contains("arrive"),
         "no arrival time for a route that does not arrive: {}",

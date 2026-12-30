@@ -5,8 +5,7 @@
 //! A text is a `const` or a small function. [`catalogue`] lists one sample
 //! of each, so a test can count the words and a file of them can be made.
 //! Pages give times as typed cells, which the app writes in the person's
-//! zone. A job's answer and a draft's note are words only, so their times
-//! are UTC and say so (gap G18).
+//! zone. Words hold no time of day: the plugin does not know that zone.
 
 use crate::way::Way;
 
@@ -341,17 +340,14 @@ pub const LAYER_ROUTE: &str = "Route";
 pub const LAYER_LIMITS: &str = "Marks and gates";
 
 // ---- with numbers
-pub fn arrive(t: &str) -> String {
-    format!("Arrive {t}")
+/// What a job answers: how long and how far, never a time of day (the
+/// plugin does not know the person's zone).
+pub fn found_in(min: i64, nm: f64) -> String {
+    format!("{ROUTE_FOUND}, {}, {nm:.0} nm", duration(min))
 }
-pub fn forecast_ends(t: &str) -> String {
-    format!("Forecast ends {t}")
-}
-pub fn forecast_ends_short(t: &str, short_nm: i64) -> String {
-    format!("Forecast ends {t}, {short_nm} nm short")
-}
-pub fn forecast_starts(t: &str) -> String {
-    format!("Forecast starts {t}")
+pub const FORECAST_ENDS_SHORT: &str = "Forecast ends";
+pub fn forecast_ends_short(short_nm: i64) -> String {
+    format!("{FORECAST_ENDS_SHORT}, {short_nm} nm short")
 }
 pub fn step_limit(n: u32) -> String {
     format!("Step limit: {n} steps")
@@ -437,23 +433,20 @@ pub fn chart_check_wrong(step: u32) -> String {
 pub fn left_late(name: &str) -> String {
     format!("{name}: late, left on arrival")
 }
-pub fn night_arrival(name: &str, t: &str) -> String {
-    format!("Arrive {name} after dark ({t})")
+pub fn night_arrival(name: &str) -> String {
+    format!("Arrive {name} after dark")
 }
-pub fn night_departure(name: &str, t: &str) -> String {
-    format!("Leave {name} in the dark ({t})")
+pub fn night_departure(name: &str) -> String {
+    format!("Leave {name} in the dark")
 }
-pub fn legs_past(first: usize, last: usize, t: &str) -> String {
-    format!("Legs {first}–{last} past forecast ({t})")
+pub fn legs_past(first: usize, last: usize) -> String {
+    format!("Legs {first}–{last} past forecast")
 }
-pub fn draft_note(leave: &str, arrive: &str) -> String {
-    format!("Leave {leave} · arrive {arrive}")
-}
-/// A route the forecast cut short: it does not arrive, and how far short.
-pub fn draft_note_short(leave: &str, short_nm: Option<i64>) -> String {
+/// A route the forecast cut short does not arrive: how far short.
+pub fn draft_note_short(short_nm: Option<i64>) -> String {
     match short_nm {
-        Some(n) => format!("Leave {leave} · {n} nm short"),
-        None => format!("Leave {leave} · stops short"),
+        Some(n) => format!("{n} nm short"),
+        None => "Stops short".to_string(),
     }
 }
 /// Was the way checked (design §5). Sentences, not phrases: these are
@@ -726,13 +719,9 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("LAYER_ISOCHRONES", LAYER_ISOCHRONES),
         c("LAYER_ROUTE", LAYER_ROUTE),
         c("LAYER_LIMITS", LAYER_LIMITS),
-        ("arrive", arrive("Wed 13:28 UTC")),
-        ("forecast_ends", forecast_ends("Wed 12:00 UTC")),
-        (
-            "forecast_ends_short",
-            forecast_ends_short("Wed 12:00 UTC", 7),
-        ),
-        ("forecast_starts", forecast_starts("Wed 06:00 UTC")),
+        ("found_in", found_in(485, 42.0)),
+        c("FORECAST_ENDS_SHORT", FORECAST_ENDS_SHORT),
+        ("forecast_ends_short", forecast_ends_short(7)),
         ("step_limit", step_limit(2000)),
         ("hazard_near", hazard_near("Land", "50.12°N 4.30°W")),
         (
@@ -767,14 +756,10 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("limit_broken", limit_broken(2)),
         ("chart_check_wrong", chart_check_wrong(12)),
         ("left_late", left_late("Cowes")),
-        ("night_arrival", night_arrival("Cowes", "Wed 23:40 UTC")),
-        ("night_departure", night_departure("Cowes", "Wed 04:00 UTC")),
-        ("legs_past", legs_past(3, 4, "Fri 06:00 UTC")),
-        ("draft_note", draft_note("Wed 06:00 UTC", "Wed 13:28 UTC")),
-        (
-            "draft_note_short",
-            draft_note_short("Wed 06:00 UTC", Some(42)),
-        ),
+        ("night_arrival", night_arrival("Cowes")),
+        ("night_departure", night_departure("Cowes")),
+        ("legs_past", legs_past(3, 4)),
+        ("draft_note_short", draft_note_short(Some(42))),
         c("WAY_CLEAR", WAY_CLEAR),
         c("WAY_NOT_CHECKED", WAY_NOT_CHECKED),
         (

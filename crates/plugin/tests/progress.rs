@@ -8,7 +8,7 @@ use isochrone::geo::LatLon;
 use isochrone::result::{Control, Isochrone, Progress, Ring};
 use routing_plugin::job::JobIo;
 use routing_plugin::progress::{
-    CHECKING_CHARTS, LOADING_WEATHER, Reporter, clock_text, left_text, progress_line, time_left_s,
+    CHECKING_CHARTS, LOADING_WEATHER, Reporter, day_name, left_text, progress_line, time_left_s,
 };
 use std::cell::{Cell, RefCell};
 use trip::TripControl;
@@ -73,15 +73,10 @@ fn step(n: u32, time_ms: i64, nm_to_go: f64) -> Progress {
 const FRI_0000: i64 = 1_798_761_600_000;
 
 #[test]
-fn clock_text_is_weekday_hour_minute_utc() {
-    assert_eq!(clock_text(FRI_0000), "Fri 00:00 UTC");
-    assert_eq!(
-        clock_text(FRI_0000 + 5 * 86_400_000 + 14 * 3_600_000),
-        "Wed 14:00 UTC"
-    );
-    assert_eq!(clock_text(FRI_0000 + 59 * 60_000 + 59_999), "Fri 00:59 UTC");
-    // before 1970 still gives a weekday
-    assert_eq!(clock_text(-86_400_000), "Wed 00:00 UTC");
+fn day_name_is_the_utc_weekday() {
+    assert_eq!(day_name(FRI_0000), "Fri");
+    assert_eq!(day_name(FRI_0000 + 5 * 86_400_000 + 14 * 3_600_000), "Wed");
+    assert_eq!(day_name(-86_400_000), "Wed");
 }
 
 #[test]

@@ -8,7 +8,6 @@
 
 use crate::job::Summary;
 use crate::panel::round_5_min;
-use crate::progress::clock_text;
 use crate::text;
 
 /// The longest note the host takes, characters.
@@ -68,14 +67,12 @@ pub fn route_draft(s: &Summary) -> Option<DraftRoute> {
         // the route stops where the forecast ends: not the end it was asked for
         p.name.get_or_insert_with(|| text::FORECAST_END.to_string());
     }
-    let leave = clock_text(s.departure_ms);
-    let end_ms = s.draft.points[s.draft.points.len() - 1].time_ms;
-    let last = clock_text(round_5_min(end_ms));
     let note = if short {
-        // never an arrival time for a route that does not arrive
-        text::draft_note_short(&leave, s.short_nm.map(|n| n.round() as i64))
+        // never how long it takes for a route that does not arrive
+        text::draft_note_short(s.short_nm.map(|n| n.round() as i64))
     } else {
-        text::draft_note(&leave, &last)
+        let end_ms = s.draft.points[s.draft.points.len() - 1].time_ms;
+        text::duration((round_5_min(end_ms) - s.departure_ms + 30_000) / 60_000)
     };
     // the check line is never the part that is cut
     let way = text::way_line(&s.way);

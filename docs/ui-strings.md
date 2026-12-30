@@ -211,10 +211,9 @@
 | 1 | LAYER_ISOCHRONES | Isochrones |
 | 1 | LAYER_ROUTE | Route |
 | 3 | LAYER_LIMITS | Marks and gates |
-| 4 | arrive | Arrive Wed 13:28 UTC |
-| 5 | forecast_ends | Forecast ends Wed 12:00 UTC |
-| 8 | forecast_ends_short | Forecast ends Wed 12:00 UTC, 7 nm short |
-| 5 | forecast_starts | Forecast starts Wed 06:00 UTC |
+| 8 | found_in | Route found, 8 h 5 min, 42 nm |
+| 2 | FORECAST_ENDS_SHORT | Forecast ends |
+| 5 | forecast_ends_short | Forecast ends, 7 nm short |
 | 4 | step_limit | Step limit: 2000 steps |
 | 4 | hazard_near | Land near 50.12°N 4.30°W |
 | 6 | land_or_shallows_near | Land or shallows near 50.12°N 4.30°W |
@@ -243,11 +242,10 @@
 | 5 | limit_broken | Limit broken on leg 2 |
 | 8 | chart_check_wrong | Chart check failed at step 12: legs refused |
 | 5 | left_late | Cowes: late, left on arrival |
-| 7 | night_arrival | Arrive Cowes after dark (Wed 23:40 UTC) |
-| 8 | night_departure | Leave Cowes in the dark (Wed 04:00 UTC) |
-| 7 | legs_past | Legs 3–4 past forecast (Fri 06:00 UTC) |
-| 8 | draft_note | Leave Wed 06:00 UTC · arrive Wed 13:28 UTC |
-| 7 | draft_note_short | Leave Wed 06:00 UTC · 42 nm short |
+| 4 | night_arrival | Arrive Cowes after dark |
+| 5 | night_departure | Leave Cowes in the dark |
+| 4 | legs_past | Legs 3–4 past forecast |
+| 3 | draft_note_short | 42 nm short |
 | 16 | WAY_CLEAR | Clear of land and shallow water. On the charts on this device. Not for primary navigation. |
 | 20 | WAY_NOT_CHECKED | Not checked for land or depth. No detailed chart covers this route. Check every leg yourself. Not for primary navigation. |
 | 21 | way_depth_unknown | Depth not known for 5 nm. The dashed part. No detailed chart there, so check it yourself. Not for primary navigation. |

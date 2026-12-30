@@ -595,21 +595,6 @@ fn some_not_found_is_said_over_the_routes() {
 }
 
 #[test]
-fn a_miss_over_the_routes_writes_no_time() {
-    let env = env_of(2);
-    for status in ["before-forecast", "forecast-ended"] {
-        let mut m = Model::new();
-        m.finish(
-            true,
-            &[miss(status, "Forecast starts Wed 06:00 UTC")],
-            false,
-        );
-        let t = m.tree(&env);
-        assert_eq!(status_text(&t, "note"), "1 not found: no wind at that time");
-    }
-}
-
-#[test]
 fn a_tap_on_a_line_of_the_chart_picks_its_row() {
     let t = page(&env_of(2));
     let hints = &find(&t, "routes").unwrap().hints;
@@ -635,21 +620,17 @@ fn cancel_keeps_the_finished_ones() {
 
 #[test]
 fn each_problem_is_one_status_and_the_buttons_that_fit() {
-    for (status, message, shown) in [
-        ("route-unsafe", "Land or shallows near 50.12°N 4.30°W", None),
-        ("charts-failed", "Charts unchecked: busy for 300 s", None),
-        ("too-big", "Too big: larger step or area", None),
-        (
-            "before-forecast",
-            "Forecast starts Wed 06:00 UTC",
-            Some("No wind at that time"),
-        ),
-        ("error", "No wind forecast here", None),
+    for (status, message) in [
+        ("route-unsafe", "Land or shallows near 50.12°N 4.30°W"),
+        ("charts-failed", "Charts unchecked: busy for 300 s"),
+        ("too-big", "Too big: larger step or area"),
+        ("before-forecast", "No wind at that time"),
+        ("error", "No wind forecast here"),
     ] {
         let mut m = Model::new();
         m.finish(false, &[miss(status, message)], false);
         let t = m.tree(&ready_env());
-        assert_eq!(status_text(&t, "problem"), shown.unwrap_or(message));
+        assert_eq!(status_text(&t, "problem"), message);
         assert!(has(&t, "edit") && has(&t, "clear") && !has(&t, "save"));
     }
 }

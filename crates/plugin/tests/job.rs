@@ -129,7 +129,7 @@ fn the_job_answers_with_one_short_line_for_the_person() {
     let mut s = run(&FakeHost::uniform_w(), &uniform_w_spec("")).unwrap();
     let line = s.answer().unwrap();
     assert!(
-        line.starts_with("Arrive ") && line.ends_with(" UTC"),
+        line.starts_with("Route found, ") && line.ends_with(" nm"),
         "{line}"
     );
     // No route to offer is the reason, in the caution colour (an error).
@@ -447,11 +447,7 @@ fn a_departure_before_the_forecast_says_so_not_every_heading_blocked() {
     let picked = r#","wind":{"field":"w1"}"#;
     let s = run(&h, &spec_at(first - 5 * 3_600_000, picked)).unwrap();
     assert_eq!(s.status, "before-forecast", "{}", s.message);
-    assert!(
-        s.message.starts_with("Forecast starts ") && s.message.ends_with(" UTC"),
-        "{}",
-        s.message
-    );
+    assert_eq!(s.message, "No wind at that time");
     assert!(!s.message.contains("every heading"), "{}", s.message);
     assert!(s.route.is_empty());
 }
@@ -601,7 +597,7 @@ fn the_summary_has_the_figures_the_panel_shows() {
         s.distance_nm,
         s.total_nm
     );
-    assert!(s.message.starts_with("Arrive "), "{}", s.message);
+    assert!(s.message.starts_with("Route found, "), "{}", s.message);
 }
 
 #[test]
@@ -891,4 +887,68 @@ fn land_found_by_the_second_look_is_no_route() {
     let s = run(&h, &uniform_w_spec("")).unwrap();
     assert_eq!(s.status, "route-unsafe", "{}", s.message);
     assert!(s.route.is_empty());
+}
+
+/// The plugin cannot know the person's zone, so words hold no time of day
+/// (#219): the app shows the times it is sent.
+#[test]
+fn no_answer_or_note_holds_a_clock_time_or_utc() {
+    let timeless = |t: &str| {
+        let clock = t
+            .as_bytes()
+            .windows(5)
+            .any(|w| w[2] == b':' && [w[0], w[1], w[3], w[4]].iter().all(u8::is_ascii_digit));
+        assert!(!t.contains("UTC") && !clock, "{t}");
+    };
+    // one that arrives: how long and how far
+    let arrives = run(&FakeHost::uniform_w(), &uniform_w_spec("")).unwrap();
+    let draft = routing_plugin::drafts::route_draft(&arrives).unwrap();
+    let min = (routing_plugin::panel::round_5_min(arrives.arrival_ms.unwrap()) - T0) / 60_000;
+    let long = routing_plugin::text::duration(min);
+    assert_eq!(
+        arrives.message,
+        format!("Route found, {long}, {:.0} nm", arrives.distance_nm)
+    );
+    assert_eq!(
+        draft.note,
+        format!("{long} · {}", routing_plugin::text::way_line(&arrives.way))
+    );
+    // one the forecast cuts short, and one that leaves before it starts
+    let mut h = FakeHost::uniform_w();
+    let times = vec![T0 - 3_600_000, T0 + 3 * 3_600_000];
+    h.fields[0].meta.valid_times_ms = times.clone();
+    h.sets[0].1.valid_times_ms = times;
+    let short = run(&h, &uniform_w_spec("")).unwrap();
+    assert_eq!(short.status, "forecast-ended");
+    let cut = routing_plugin::drafts::route_draft(&short).unwrap();
+    let early = spec_at(T0 - 5 * 3_600_000, r#","wind":{"field":"w1"}"#);
+    let early = run(&h, &early).unwrap();
+    assert_eq!(early.status, "before-forecast");
+    for s in [&arrives, &short, &early] {
+        timeless(&s.message);
+        s.warnings.iter().for_each(|w| timeless(&w.text));
+        s.notes.iter().for_each(|n| timeless(n));
+    }
+    timeless(&draft.note);
+    timeless(&cut.note);
+    // the dark arrivals and departures, and legs past the forecast
+    use routing_plugin::job::describe_trip_warning;
+    use trip::TripWarning;
+    for w in [
+        TripWarning::NightArrival {
+            name: "Cowes".into(),
+            time_ms: T0,
+        },
+        TripWarning::NightDeparture {
+            name: "Cowes".into(),
+            time_ms: T0,
+        },
+        TripWarning::LegsPastForecast {
+            first_leg: 1,
+            last_leg: 2,
+            forecast_ends_ms: T0,
+        },
+    ] {
+        timeless(&describe_trip_warning(&w).text);
+    }
 }
