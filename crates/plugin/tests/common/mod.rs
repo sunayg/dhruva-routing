@@ -133,6 +133,10 @@ pub struct FakeHost {
     /// The depth the last leg check asked for.
     pub asked_depth_m: Cell<f64>,
     pub reads: Cell<u32>,
+    /// Every leg the charts answered about, in order: how many, and a
+    /// running hash of their ends. The same however they were batched.
+    pub legs_asked: Cell<u64>,
+    pub legs_hash: Cell<u64>,
     /// `(elapsed, features)` of each isochrone layer shown.
     pub layers: RefCell<Vec<(f64, usize)>>,
 }
@@ -159,6 +163,8 @@ impl FakeHost {
             turns_bad_asked: Cell::new(0),
             asked_depth_m: Cell::new(f64::NAN),
             reads: Cell::new(0),
+            legs_asked: Cell::new(0),
+            legs_hash: Cell::new(0xcbf2_9ce4_8422_2325),
             layers: RefCell::new(Vec::new()),
         }
     }
@@ -236,6 +242,15 @@ impl ChartCalls for FakeHost {
         self.segment_calls.set(self.segment_calls.get() + 1);
         let land = self.land_on_call.get() == Some(self.segment_calls.get());
         self.asked_depth_m.set(options.min_depth_m);
+        let mut h = self.legs_hash.get();
+        for s in segments {
+            for v in [s.from.lat_deg, s.from.lon_deg, s.to.lat_deg, s.to.lon_deg] {
+                h = (h ^ v.to_bits()).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        self.legs_hash.set(h);
+        self.legs_asked
+            .set(self.legs_asked.get() + segments.len() as u64);
         let segs: Vec<kq::Segment> = segments
             .iter()
             .map(|s| kq::Segment {
