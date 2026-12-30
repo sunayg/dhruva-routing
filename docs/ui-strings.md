@@ -164,6 +164,11 @@
 | 1 | percent | 50% |
 | 18 | no_way_to | No way through to Roscoff. Every way in is closer than 0.1 nm to land, or too shallow. |
 | 5 | no_way | No way through to Roscoff |
+| 2 | THE_START | The start |
+| 2 | THE_DESTINATION | The destination |
+| 13 | end_bad | The boat is closer than 0.1 nm to land, or in shallow water |
+| 9 | end_by_world_map | The boat is too close to the world-map coast |
+| 4 | not_found_named | 1 not found: Roscoff |
 | 6 | not_found | 1 not found: no way through |
 | 1 | CANCELLED | Cancelled |
 | 4 | BACKGROUND_STOP | Stopped: app in background |

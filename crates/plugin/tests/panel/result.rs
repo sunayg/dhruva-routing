@@ -1140,3 +1140,56 @@ fn a_saved_route_with_newer_wind_still_offers_find_again() {
         [Effect::Again(..)]
     ));
 }
+
+#[test]
+fn a_bad_end_says_which_and_offers_another_place_for_it() {
+    let env = ready_env();
+    let said = "The boat is closer than 0.1 nm to land, or in shallow water";
+    for (status, button) in [("bad-start", "from"), ("bad-end", "to")] {
+        let mut m = Model::new();
+        m.act(&env, "to", named(49.9, -3.4, Some("Roscoff")));
+        m.finish(false, &[miss(status, said)], false);
+        let t = m.tree(&env);
+        assert_eq!(status_text(&t, "problem"), said);
+        match &find(&t, button).unwrap().kind {
+            UiKind::Position(p) => assert_eq!(p.label, "Pick another place"),
+            other => panic!("{other:?}"),
+        }
+        assert!(has(&t, "limits") && has(&t, "edit"));
+        m.act(&env, button, named(50.1, -4.5, Some("Fowey")));
+        assert!(has(&m.tree(&env), "find"), "back to the plan");
+        let (at, name) = if button == "from" {
+            (m.plan().from, m.plan().from_name.as_deref())
+        } else {
+            (m.plan().to, m.plan().to_name.as_deref())
+        };
+        assert_eq!((at.unwrap().lat_deg, name), (50.1, Some("Fowey")));
+    }
+}
+
+#[test]
+fn a_bad_stop_is_moved_from_the_problem() {
+    let env = ready_env();
+    let mut m = Model::new();
+    m.act(&env, "to", named(49.9, -3.4, None));
+    m.act(&env, "addStop", named(50.0, -4.0, None));
+    m.act(&env, "back", UiAction::Press);
+    m.finish(false, &[miss("bad-stop-0", "Stop 1 is by land")], false);
+    let t = m.tree(&env);
+    assert!(has(&t, "stopAt") && has(&t, "limits"));
+    m.act(&env, "stopAt", named(50.2, -4.1, Some("Fowey")));
+    assert_eq!(m.plan().rows[0].at.lat_deg, 50.2);
+    assert_eq!(m.plan().rows[0].at_name.as_deref(), Some("Fowey"));
+    assert!(has(&m.tree(&env), "find"));
+}
+
+#[test]
+fn a_bad_end_among_found_routes_keeps_its_name() {
+    let mut m = Model::new();
+    let env = env_of(2);
+    m.finish(true, &[miss("bad-end", "Roscoff is by land")], false);
+    assert_eq!(
+        status_text(&m.tree(&env), "note"),
+        "1 not found: Roscoff is by land"
+    );
+}

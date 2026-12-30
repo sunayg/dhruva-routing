@@ -519,8 +519,10 @@ pub fn longest_passage_ms(step: &Step, max_steps: u32, legs: usize) -> i64 {
 pub struct Summary {
     /// `reached`, `forecast-ended`, `blocked` (by land or depth), `no-way`,
     /// `needs-wind`, `step-limit`, `gate-failed`,
-    /// `cancelled`, `too-big`, `charts-failed`, `before-forecast` or
-    /// `route-unsafe` (the last check found land or shallow water).
+    /// `cancelled`, `too-big`, `charts-failed`, `before-forecast`,
+    /// `route-unsafe` (the last check found land or shallow water), or
+    /// `bad-start`, `bad-stop-<n>` (the waypoint's number from 0),
+    /// `bad-via`, `bad-end`: that place is by land or in shallow water.
     pub status: String,
     /// A line for the person.
     pub message: String,
@@ -751,6 +753,69 @@ fn draft_of(out: &trip::TripOutcome) -> DraftOut {
             })
             .collect(),
     }
+}
+
+/// The first of the start, the places the boat goes through and the end
+/// that is closer to land than the clearance, or in water too shallow: its
+/// status (`bad-start`, `bad-stop-<n>`, `bad-end`) and what to say. Marks to
+/// round and gates are not places the boat goes to. Each is asked as a leg
+/// of no length, with the run's own limits. Unknown depth is not bad, and
+/// with no full answer nothing is said here: the run then fails as it does
+/// for any chart that does not answer.
+fn bad_end(
+    spec: &RunSpec,
+    hazards: &ChartHazards,
+    settings: &Settings,
+) -> Option<(String, String)> {
+    let mut places = Vec::new();
+    let start = if spec.from_boat {
+        text::THE_BOAT
+    } else {
+        text::THE_START
+    };
+    places.push(("bad-start".to_string(), start.to_string(), spec.start.ll()));
+    for (i, p) in spec.via.iter().enumerate() {
+        // no row of the panel: nothing to move but the plan
+        places.push(("bad-via".to_string(), text::default_via(i + 1), p.ll()));
+    }
+    for (i, w) in spec.waypoints.iter().enumerate() {
+        let (at, unnamed) = match w {
+            WaypointSpec::Via { at, .. } => (at, text::default_via(i + 1)),
+            WaypointSpec::Stop { at, .. } => (at, text::default_stop(i + 1)),
+            WaypointSpec::Round { .. } | WaypointSpec::Between { .. } => continue,
+        };
+        let name = w.name().unwrap_or(unnamed);
+        places.push((format!("bad-stop-{i}"), name, at.ll()));
+    }
+    let end = spec.end_name.clone().filter(|n| !n.trim().is_empty());
+    let end = end.unwrap_or_else(|| text::THE_DESTINATION.to_string());
+    places.push(("bad-end".to_string(), end, spec.end.ll()));
+
+    let points: Vec<isochrone::hazards::Segment> = places
+        .iter()
+        .map(|(_, _, at)| isochrone::hazards::Segment { from: *at, to: *at })
+        .collect();
+    let options = isochrone::hazards::CheckOptions {
+        min_depth_m: settings.config.hazard.min_depth_m,
+        clearance_m: settings.config.hazard.clearance_m,
+    };
+    let answers = hazards.check_segments(&points, &options);
+    if answers.len() != points.len() {
+        return None;
+    }
+    let (status, name, at) = places
+        .into_iter()
+        .zip(answers)
+        .find(|(_, a)| matches!(a.class, SegmentClass::Land | SegmentClass::Shallow))?
+        .0;
+    let ends = [(at.lat_deg, at.lon_deg); 2];
+    let message = if hazards.base_map_only_on(&ends) {
+        // the world map's coast is kept further off than the setting
+        text::end_by_world_map(&name)
+    } else {
+        text::end_bad(&name, options.clearance_m / 1852.0)
+    };
+    Some((status, message))
 }
 
 /// Were the legs refused by the charts, and nothing about wind, waves or
@@ -1101,6 +1166,24 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
     if let Some(chart) = hazards.safety_depth_m() {
         let set = &mut settings.config.hazard.min_depth_m;
         *set = set.max(chart);
+    }
+
+    // an end the run could never leave or reach is said by name, before
+    // any search
+    if let Some((status, message)) = bad_end(spec, &hazards, &settings) {
+        let s = no_route(
+            &status,
+            message,
+            &weather.wind,
+            &weather.choices,
+            weather.notes.clone(),
+            Vec::new(),
+            hazards.safety_depth_m().unwrap_or(0.0),
+        );
+        return Ok(Done {
+            summary: s,
+            used: weather.used.clone(),
+        });
     }
 
     // 3. the run, with the weather counted against the budget

@@ -490,7 +490,34 @@ enum ProblemKind {
     NoWay {
         land: bool,
     },
+    /// An end of the trip is by land or in shallow water.
+    BadEnd(BadEnd),
     Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BadEnd {
+    Start,
+    /// A stop of the plan, by its row.
+    Stop(usize),
+    End,
+    /// No control of its own: Change.
+    Other,
+}
+
+impl BadEnd {
+    /// From a run's status.
+    fn of(status: &str) -> Option<BadEnd> {
+        match status {
+            "bad-start" => Some(BadEnd::Start),
+            "bad-end" => Some(BadEnd::End),
+            "bad-via" => Some(BadEnd::Other),
+            _ => status
+                .strip_prefix("bad-stop-")
+                .and_then(|i| i.parse().ok())
+                .map(BadEnd::Stop),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -826,7 +853,11 @@ impl Model {
         if have_routes {
             self.view = View::Results;
             if let Some(m) = misses.first() {
-                let line = text::not_found(misses.len(), &m.message);
+                let line = if BadEnd::of(&m.status).is_some() {
+                    text::not_found_named(misses.len(), &m.message)
+                } else {
+                    text::not_found(misses.len(), &m.message)
+                };
                 self.note = Some((Level::Warning, line));
             }
             return;
@@ -840,7 +871,10 @@ impl Model {
             Some(m) => match m.status.as_str() {
                 "blocked" => (String::new(), ProblemKind::NoWay { land: true }),
                 "no-way" => (String::new(), ProblemKind::NoWay { land: false }),
-                _ => (m.message.clone(), ProblemKind::Other),
+                s => {
+                    let kind = BadEnd::of(s).map_or(ProblemKind::Other, ProblemKind::BadEnd);
+                    (m.message.clone(), kind)
+                }
             },
             None => (text::NO_ROUTE.to_string(), ProblemKind::Other),
         };
@@ -1031,6 +1065,23 @@ impl Model {
                 self.plan.to = Some(pos(p.at));
                 self.plan.to_name = clean_name(p.name);
                 self.view = View::Plan;
+            }
+            ("from", UiAction::SetPosition(p)) => {
+                self.plan.from = Some(pos(p.at));
+                self.plan.from_name = clean_name(p.name);
+                self.view = View::Plan;
+            }
+            ("stopAt", UiAction::SetPosition(p)) => {
+                if let View::Problem {
+                    kind: ProblemKind::BadEnd(BadEnd::Stop(i)),
+                    ..
+                } = self.view
+                    && let Some(r) = self.plan.rows.get_mut(i)
+                {
+                    r.at = pos(p.at);
+                    r.at_name = clean_name(p.name);
+                    self.view = View::Plan;
+                }
             }
             ("clear", UiAction::Press) => {
                 self.view = View::Plan;

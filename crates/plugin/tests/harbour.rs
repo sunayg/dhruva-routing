@@ -82,3 +82,105 @@ fn a_basin_that_opens_away_from_the_destination_is_left() {
     let s = run(&h, &spec((0.0, 0.0), (3.0, -4.0), ""));
     assert_eq!(s.status, "reached", "{}", s.message);
 }
+
+// An end too close to land or in shallow water (#271). A block of land
+// from x = 0.05 to 0.3 is 0.05 nm east of (0, 0).
+
+fn block_by(x: f64, y: f64) -> Value {
+    land(x + 0.05, y - 0.2, x + 0.3, y + 0.2)
+}
+
+fn end_is_named(s: &Summary, status: &str, who: &str) {
+    assert_eq!(
+        (s.status.as_str(), s.message.as_str()),
+        (
+            status,
+            format!("{who} is closer than 0.1 nm to land, or in shallow water").as_str()
+        )
+    );
+    assert!(s.route.is_empty());
+    assert_eq!(s.isochrones, 0, "nothing was searched");
+}
+
+#[test]
+fn a_boat_in_its_berth_is_named_not_the_destination() {
+    let h = host(vec![block_by(0.0, 0.0)]);
+    let s = run(&h, &spec((0.0, 0.0), (0.0, 3.0), r#","from_boat":true"#));
+    end_is_named(&s, "bad-start", "The boat");
+    let s = run(&h, &spec((0.0, 0.0), (0.0, 3.0), ""));
+    end_is_named(&s, "bad-start", "The start");
+}
+
+#[test]
+fn a_destination_by_land_is_named() {
+    let h = host(vec![block_by(0.0, 3.0)]);
+    let s = run(
+        &h,
+        &spec((0.0, 0.0), (0.0, 3.0), r#","end_name":"Roscoff""#),
+    );
+    end_is_named(&s, "bad-end", "Roscoff");
+    let s = run(&h, &spec((0.0, 0.0), (0.0, 3.0), ""));
+    end_is_named(&s, "bad-end", "The destination");
+}
+
+#[test]
+fn a_destination_in_shallow_water_is_named() {
+    let (lat, lon) = lat_lon(0.0, 3.0);
+    let (w, s_, e, n) = (lon - 0.005, lat - 0.003, lon + 0.005, lat + 0.003);
+    let shoal = json!({"type":"Feature",
+        "properties":{"kind":"depth-area","chart":"enc","depth_m":1.0},
+        "geometry":{"type":"Polygon","coordinates":[[[w,s_],[e,s_],[e,n],[w,n],[w,s_]]]}});
+    let h = host(vec![shoal]);
+    let s = run(&h, &spec((0.0, 0.0), (0.0, 3.0), r#","min_depth_m":3"#));
+    end_is_named(&s, "bad-end", "The destination");
+}
+
+#[test]
+fn a_stop_by_land_is_named_by_its_name_or_number() {
+    let h = host(vec![block_by(0.0, 2.0)]);
+    let (lat, lon) = lat_lon(0.0, 2.0);
+    let stops = |name: &str| {
+        format!(
+            r#","waypoints":[{{"kind":"stop","at":{{"lat_deg":{lat},"lon_deg":{lon}}},"stay_h":1{name}}}]"#
+        )
+    };
+    let s = run(&h, &spec((0.0, 0.0), (0.0, 4.0), &stops("")));
+    end_is_named(&s, "bad-stop-0", "Stop 1");
+    let s = run(
+        &h,
+        &spec((0.0, 0.0), (0.0, 4.0), &stops(r#","name":"Fowey""#)),
+    );
+    end_is_named(&s, "bad-stop-0", "Fowey");
+}
+
+/// A mark to round is often a rock or a buoy off one: it is not an end.
+#[test]
+fn a_mark_to_round_on_land_is_not_an_end() {
+    let h = host(vec![land(-0.05, 1.95, 0.05, 2.05)]);
+    let (lat, lon) = lat_lon(0.0, 2.0);
+    let mark = format!(
+        r#","waypoints":[{{"kind":"round","at":{{"lat_deg":{lat},"lon_deg":{lon}}},"side":"port"}}]"#
+    );
+    let s = run(&h, &spec((0.0, 0.0), (0.0, 4.0), &mark));
+    assert!(!s.status.starts_with("bad-"), "{}", s.message);
+}
+
+#[test]
+fn charts_that_do_not_answer_about_the_ends_are_still_the_problem_said() {
+    let mut h = host(vec![block_by(0.0, 0.0)]);
+    h.busy_after_depth = true;
+    let s = run(&h, &spec((0.0, 0.0), (0.0, 3.0), ""));
+    assert_eq!(s.status, "charts-failed", "{}", s.message);
+}
+
+/// The world map's coast is kept 2 nm off, so the setting is not the reason.
+#[test]
+fn an_end_by_the_world_map_coast_is_not_said_to_be_within_the_setting() {
+    let mut h = host(vec![block_by(0.0, 3.0)]);
+    h.base_map_only = true;
+    let s = run(&h, &spec((0.0, 0.0), (0.0, 3.0), ""));
+    assert_eq!(
+        s.message,
+        "The destination is too close to the world-map coast"
+    );
+}

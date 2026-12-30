@@ -30,6 +30,16 @@ pub(super) fn run_tree(r: &RunView) -> Node {
 impl Model {
     pub(super) fn problem_tree(&self, env: &Env, why: &str, kind: ProblemKind) -> Node {
         let clear = btn("clear", text::CLEAR, ButtonStyle::Normal);
+        // another place for the end that is at fault, the limits, the plan
+        let another = |id: &str, line: &str| {
+            let mut c = vec![status("problem", Level::Warning, line)];
+            if !id.is_empty() {
+                c.push(position(id, text::PICK_ANOTHER, None, None));
+            }
+            c.push(btn("limits", text::LIMITS, ButtonStyle::Normal));
+            c.push(quiet("edit", text::CHANGE));
+            column("root", c)
+        };
         let children = match kind {
             ProblemKind::NoWay { land } => {
                 let to = self.plan.to_name.as_deref().unwrap_or(text::THAT_PLACE);
@@ -38,15 +48,16 @@ impl Model {
                 } else {
                     text::no_way(to)
                 };
-                return column(
-                    "root",
-                    vec![
-                        status("problem", Level::Warning, &line),
-                        position("to", text::PICK_ANOTHER, None, None),
-                        btn("limits", text::LIMITS, ButtonStyle::Normal),
-                        quiet("edit", text::CHANGE),
-                    ],
-                );
+                return another("to", &line);
+            }
+            ProblemKind::BadEnd(end) => {
+                let id = match end {
+                    BadEnd::Start => "from",
+                    BadEnd::Stop(_) => "stopAt",
+                    BadEnd::End => "to",
+                    BadEnd::Other => "",
+                };
+                return another(id, why);
             }
             ProblemKind::Other => vec![btn("edit", text::CHANGE, ButtonStyle::Primary), clear],
         };

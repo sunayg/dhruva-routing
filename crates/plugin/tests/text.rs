@@ -23,6 +23,7 @@ fn from_the_design(name: &str) -> bool {
             "WIND_ENDS_FIRST",
             "OTHER_CHANGES",
             "no_way_to",
+            "end_bad",
         ]
         .contains(&name)
 }

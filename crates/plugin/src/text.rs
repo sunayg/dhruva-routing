@@ -273,9 +273,27 @@ pub fn no_way_to(to: &str, off_nm: f64) -> String {
          shallow."
     )
 }
+pub const THE_START: &str = "The start";
+pub const THE_DESTINATION: &str = "The destination";
+/// An end of the trip that no route could leave or reach.
+pub fn end_bad(who: &str, off_nm: f64) -> String {
+    if off_nm < 0.05 {
+        format!("{who} is on land, or in shallow water")
+    } else {
+        format!("{who} is closer than {off_nm:.1} nm to land, or in shallow water")
+    }
+}
+/// The same, where only the world map knows the coast.
+pub fn end_by_world_map(who: &str) -> String {
+    format!("{who} is too close to the world-map coast")
+}
 /// No way through, and not for land or depth.
 pub fn no_way(to: &str) -> String {
     format!("No way through to {to}")
+}
+/// [`not_found`] with `why` as it is: it starts with a name.
+pub fn not_found_named(n: usize, why: &str) -> String {
+    format!("{n} not found: {why}")
 }
 pub fn not_found(n: usize, why: &str) -> String {
     let mut c = why.chars();
@@ -672,6 +690,11 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("percent", percent(0.5)),
         ("no_way_to", no_way_to("Roscoff", 0.1)),
         ("no_way", no_way("Roscoff")),
+        c("THE_START", THE_START),
+        c("THE_DESTINATION", THE_DESTINATION),
+        ("end_bad", end_bad(THE_BOAT, 0.1)),
+        ("end_by_world_map", end_by_world_map(THE_BOAT)),
+        ("not_found_named", not_found_named(1, "Roscoff")),
         ("not_found", not_found(1, NO_WAY)),
         c("CANCELLED", CANCELLED),
         c("BACKGROUND_STOP", BACKGROUND_STOP),
