@@ -284,7 +284,7 @@ fn at_the_start_the_plan_is_set_and_the_layers_are_offered() {
         ["nowind", "byhand", "from", "to", "settings", "find"]
     );
     let layers: Vec<_> = kit.offers().layers.iter().map(|l| l.id.as_str()).collect();
-    assert_eq!(layers, ["isochrones", "route", "limits"]);
+    assert_eq!(layers, ["route", "limits"]);
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }
 
@@ -371,17 +371,14 @@ fn a_run_sets_the_run_panel_the_isochrones_then_the_result_and_the_route() {
     let mut kit = ready(&d);
     let s = run_job(&mut kit, 3);
     assert_eq!(s.status, "reached", "{}", s.message);
-    // the search lines were drawn, and are gone
-    assert!(kit.layer_replacements("isochrones") >= 1);
-    assert!(kit.layer("isochrones").is_none());
-    // the route: primary, one line when depths are known
+    // the route: primary, one line when depths are known, over its
+    // isochrones
     let route = kit.layer("route").expect("the route");
-    assert!(
-        route
-            .features
-            .iter()
-            .all(|f| matches!(f.role, ColourRole::Primary | ColourRole::Caution))
-    );
+    assert!(route.features.iter().all(|f| matches!(
+        f.role,
+        ColourRole::Primary | ColourRole::Caution | ColourRole::Muted
+    )));
+    assert!(isochrone_lines(&kit) > 0);
     // the route's own places are marked (the run had a stop at Cowes)
     assert_eq!(marks(&kit), ["From", "To", "Cowes"]);
     // the panel now shows the result
@@ -1210,6 +1207,8 @@ fn a_job_sends_the_routes_once_for_each_route_it_makes() {
     let mut kit = ready(&d);
     leave_at(&mut kit, T0);
     press(&mut kit, "find");
+    // with no search lines, the routes' own draws can be counted
+    set_switch(&mut kit, false);
     pick(&mut kit, "more", "compare");
     kit.ui("routing", "every", UiAction::SetChoice(0)).unwrap();
     let before = kit.layer_replacements("route");
@@ -1354,4 +1353,83 @@ fn change_finds_the_forecast_where_the_route_starts() {
     press(&mut kit, "edit");
     let wind = line(&kit, "wind").unwrap();
     assert!(wind.starts_with("GFS test "), "{wind}");
+}
+
+// ------------------------------------------------------------- isochrones
+
+/// The isochrone lines on the chart: faint lines with no id.
+fn isochrone_lines(kit: &Kit) -> usize {
+    let lines = |l: dhruva_plugin_testkit::protocol::LayerData| {
+        l.features
+            .iter()
+            .filter(|f| matches!(f.role, ColourRole::Muted) && f.id.is_none())
+            .filter(|f| matches!(f.geometry, Geometry::Polyline { .. }))
+            .count()
+    };
+    kit.layer("route").map_or(0, lines)
+}
+
+/// The Isochrones switch on the panel, if it has one.
+fn switch(kit: &Kit) -> Option<bool> {
+    match &find(&panel(kit), "isochrones")?.kind {
+        UiKind::Toggle { on, .. } => Some(*on),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn set_switch(kit: &mut Kit, on: bool) {
+    kit.ui("routing", "isochrones", UiAction::SetBool(on))
+        .unwrap();
+}
+
+#[test]
+fn the_switch_takes_the_isochrones_off_the_route_and_puts_them_back() {
+    let d = dir("kp-iso");
+    let mut kit = ready(&d);
+    run_job(&mut kit, 1);
+    assert_eq!(switch(&kit), Some(true));
+    let (all, lines) = (kit.layer("route").unwrap(), isochrone_lines(&kit));
+    assert!(lines > 5, "{lines}");
+    assert_eq!(all.times.len(), all.features.len(), "timed, as the routes");
+    set_switch(&mut kit, false);
+    assert_eq!(switch(&kit), Some(false));
+    assert_eq!(isochrone_lines(&kit), 0);
+    let off = kit.layer("route").unwrap();
+    assert_eq!(off.features[..], all.features[lines..], "only the routes");
+    set_switch(&mut kit, true);
+    assert_eq!(kit.layer("route").unwrap(), all);
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn switched_off_before_a_run_it_stays_off() {
+    let d = dir("kp-iso-off");
+    let mut kit = ready(&d);
+    set_switch(&mut kit, false);
+    run_job(&mut kit, 1);
+    assert_eq!(switch(&kit), Some(false));
+    assert_eq!(isochrone_lines(&kit), 0);
+    assert!(kit.layer("route").is_some());
+}
+
+#[test]
+fn the_isochrones_and_the_switch_are_remembered_over_a_restart() {
+    let d = dir("kp-iso-restart");
+    let lines = {
+        let mut kit = ready(&d);
+        run_job(&mut kit, 1);
+        let lines = isochrone_lines(&kit);
+        set_switch(&mut kit, false);
+        lines
+    };
+    let mut kit = builder(&d.0).start().unwrap();
+    assert_eq!(switch(&kit), Some(false));
+    assert_eq!(isochrone_lines(&kit), 0);
+    set_switch(&mut kit, true);
+    assert_eq!(isochrone_lines(&kit), lines);
+    assert!(lines > 0);
+    // Clear takes them away with the route
+    press(&mut kit, "clear");
+    assert!(kit.layer("route").is_none());
+    assert!(!d.0.join("isochrones.json").exists());
 }

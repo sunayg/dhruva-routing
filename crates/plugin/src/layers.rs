@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the plugin draws on the chart (design §8.2, §8.5), as pure
-//! functions: the isochrones, the routes and boat (a timed layer),
-//! the chart button, and the marks and gates. Replacing a layer is the host's call and is done by the glue,
+//! functions: the isochrones of a search, the routes and boat with the
+//! picked route's isochrones (a timed layer), the chart button, and the
+//! marks and gates. Replacing a layer is the host's call and is done by the glue,
 //! never faster than [`Throttle`] allows.
 
-use crate::fronts::{self, Front as Line};
+use crate::fronts::{self, Front as Line, Fronts};
 use crate::job::RoutePt;
 use crate::offers;
 use crate::panel::round_5_min;
@@ -19,7 +20,6 @@ use isochrone::geo::{LatLon, gc_destination, gc_distance_nm};
 use isochrone::result::Isochrone;
 
 /// The layer ids (they are named in the offers).
-pub const ISOCHRONES: &str = "isochrones";
 pub const ROUTE: &str = "route";
 pub const LIMITS: &str = "limits";
 
@@ -490,6 +490,44 @@ pub fn routes_features(routes: &Routes) -> Vec<TimedFeature> {
     if let Some(f) = routes.picked() {
         boat(&f.summary.route, &mut out);
     }
+    out
+}
+
+/// The picture of the routes: [`routes_features`], and under it the picked
+/// route's isochrones when `isochrones` is on, all faint.
+pub fn picture(routes: &Routes, kept: &Fronts, isochrones: bool) -> Vec<TimedFeature> {
+    let Some(always) = always(routes.all().iter()) else {
+        return Vec::new();
+    };
+    let lines = routes
+        .picked()
+        .filter(|_| isochrones)
+        .map_or(&[][..], |f| kept.of(f));
+    let mut out: Vec<TimedFeature> = lines
+        .iter()
+        .flatten()
+        .map(|ring| {
+            let points = ring
+                .iter()
+                .map(|p| WitLatLon {
+                    lat_deg: p[0],
+                    lon_deg: p[1],
+                })
+                .collect();
+            always(Feature {
+                id: None,
+                details: None,
+                role: ColourRole::Muted,
+                geometry: Geometry::Polyline(PolylineGeometry {
+                    points,
+                    width_mm: OLDER_MM,
+                    style: LineStyle::Solid,
+                    label: None,
+                }),
+            })
+        })
+        .collect();
+    out.extend(routes_features(routes));
     out
 }
 

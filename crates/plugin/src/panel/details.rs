@@ -293,6 +293,9 @@ impl Model {
             UiKind::Section(text::HOUR_BY_HOUR.to_string()),
             vec![rows("hourrows", "", hour_rows(f), None)],
         ));
+        if env.lined.contains(&f.letter) {
+            c.push(self.switch());
+        }
         c.push(if of_many {
             quiet(&format!("remove{}", f.letter), text::REMOVE_THIS)
         } else {

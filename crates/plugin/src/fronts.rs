@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const FILE: &str = "isochrones.json";
+/// The Isochrones switch: `true` or `false`.
+const SWITCH_FILE: &str = "show-isochrones.json";
 
 /// A line: `[lat, lon]` points, degrees.
 pub type Ring = Vec<[f64; 2]>;
@@ -31,6 +33,20 @@ struct Kept {
     letter: char,
     found_ms: i64,
     fronts: Vec<Front>,
+}
+
+/// Is the switch on? It is, unless it was kept as off.
+pub fn load_switch(files: &dyn Files) -> bool {
+    files
+        .read(SWITCH_FILE)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(true)
+}
+
+pub fn save_switch(files: &dyn Files, on: bool) -> Result<(), String> {
+    let bytes = serde_json::to_vec(&on).map_err(|e| e.to_string())?;
+    files.write(SWITCH_FILE, &bytes)
 }
 
 /// What the plugin writes: at most so much, rounded to about a metre.

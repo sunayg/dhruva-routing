@@ -5,7 +5,7 @@
 mod common;
 
 use common::*;
-use routing_plugin::fronts::{Front, Fronts, MAX_ROUTE_POINTS};
+use routing_plugin::fronts::{Front, Fronts, MAX_ROUTE_POINTS, load_switch, save_switch};
 use routing_plugin::job::{Summary, run_compute};
 use routing_plugin::keep::{Boats, Files, MemFiles};
 use routing_plugin::routes::{Found, Routes};
@@ -205,4 +205,16 @@ fn a_failed_save_is_tried_again() {
     let files = MemFiles::new();
     f.save(&files).unwrap();
     assert!(files.exists(FILE));
+}
+
+#[test]
+fn the_switch_is_on_at_first_and_remembered() {
+    let files = MemFiles::new();
+    assert!(load_switch(&files));
+    save_switch(&files, false).unwrap();
+    assert!(!load_switch(&files));
+    save_switch(&files, true).unwrap();
+    assert!(load_switch(&files));
+    files.write("show-isochrones.json", b"{nope").unwrap();
+    assert!(load_switch(&files), "unreadable is on");
 }

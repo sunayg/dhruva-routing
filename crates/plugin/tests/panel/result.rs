@@ -99,7 +99,7 @@ fn a_run_says_finding_route_and_how_far_with_the_hosts_cancel() {
     m.start_run(7);
     m.run_report(None, "Loading weather…");
     let t = m.tree(&env);
-    assert_eq!(ids(&t), ["stage", "sub", "progress"]);
+    assert_eq!(ids(&t), ["stage", "sub", "progress", "isochrones"]);
     assert_eq!(all_texts(&t)[0], "Finding route");
     assert_eq!(all_texts(&t)[1], "Loading weather…");
     match &find(&t, "progress").unwrap().kind {
@@ -129,7 +129,10 @@ fn a_press_while_running_changes_nothing() {
     let env = ready_env();
     m.start_run(1);
     assert!(m.act(&env, "find", UiAction::Press).is_empty());
-    assert_eq!(ids(&m.tree(&env)), ["stage", "sub", "progress"]);
+    assert_eq!(
+        ids(&m.tree(&env)),
+        ["stage", "sub", "progress", "isochrones"]
+    );
 }
 
 // ----------------------------------------------------------------- details

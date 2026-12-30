@@ -10,10 +10,10 @@ use dhruva_plugin_sdk::prelude::timed_layers::TimedFeature;
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::{LatLon, gc_distance_nm};
 use isochrone::result::{Isochrone, Ring};
-use routing_plugin::fronts::Front;
+use routing_plugin::fronts::{Front, Fronts};
 use routing_plugin::job::{RoutePt, Summary, run_compute};
 use routing_plugin::layers::{
-    IsoLayer, Mark, Place, Throttle, limit_features, place_features, routes_buttons,
+    IsoLayer, Mark, Place, Throttle, limit_features, picture, place_features, routes_buttons,
     routes_features, so_far_features,
 };
 use routing_plugin::routes::{Found, Routes};
@@ -629,4 +629,59 @@ fn the_lines_kept_are_the_fronts_drawn_without_the_way() {
     assert_eq!(l.kept()[0][0].len(), 201);
     assert_eq!(l.kept()[0][0].first(), l.kept()[0][0].last());
     assert!(IsoLayer::new().kept().is_empty());
+}
+
+/// Lines kept for each route, told apart by their latitude: A at 51, B at 52.
+fn lines_of(r: &Routes) -> Fronts {
+    let mut f = Fronts::default();
+    for (i, x) in r.all().iter().enumerate() {
+        let lat = 51.0 + i as f64;
+        let ring = vec![[lat, -5.0], [lat, -4.9], [lat, -5.0]];
+        f.put(x.letter, x.found_ms, &[vec![ring.clone()], vec![ring]]);
+    }
+    f
+}
+
+fn seen(f: &[TimedFeature]) -> String {
+    format!("{f:?}")
+}
+
+#[test]
+fn the_picked_routes_isochrones_lie_faint_under_the_routes() {
+    let mut r = routes(&[&[], &[]]);
+    let kept = lines_of(&r);
+    for (pick, lat) in [('A', 51.0), ('B', 52.0)] {
+        r.pick(pick);
+        let on = picture(&r, &kept, true);
+        let off = picture(&r, &kept, false);
+        assert_eq!(
+            seen(&off),
+            seen(&routes_features(&r)),
+            "off: only the routes"
+        );
+        assert_eq!(on.len(), off.len() + 2);
+        assert_eq!(
+            seen(&on[2..]),
+            seen(&off),
+            "the lines first, under the routes"
+        );
+        for t in &on[..2] {
+            let (role, style, width, label, id) = look(&t.feature);
+            assert!(matches!(role, ColourRole::Muted) && matches!(style, LineStyle::Solid));
+            assert_eq!((width, label, id), (0.25, None, None));
+            assert_eq!((t.from_ms, t.to_ms), (off[0].from_ms, off[0].to_ms));
+            match &t.feature.geometry {
+                Geometry::Polyline(p) => assert_eq!(p.points[0].lat_deg, lat),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+    assert!(picture(&Routes::default(), &kept, true).is_empty());
+}
+
+#[test]
+fn the_isochrones_have_no_layer_of_their_own() {
+    let o = routing_plugin::offers::offers();
+    let ids: Vec<_> = o.layers.iter().map(|l| l.id.as_str()).collect();
+    assert_eq!(ids, ["route", "limits"]);
 }

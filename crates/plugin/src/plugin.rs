@@ -8,10 +8,11 @@
 use crate::chart::ChartCalls;
 use crate::drafts::route_draft;
 use crate::fields::{FieldSource, all_winds, wind_choices, winds_at};
+use crate::fronts::{self, Front, Fronts};
 use crate::gps;
 use crate::job::{BatchSpec, Done, Failure, ForecastInfo, Host, JobIo, Pos, RunSpec, run_batch};
 use crate::keep::{self, Boats, Files};
-use crate::layers::{self as lay, limit_features, place_features, routes_buttons, routes_features};
+use crate::layers::{self as lay, limit_features, picture, place_features, routes_buttons};
 use crate::limits::{Limits, run_min_depth_m};
 use crate::offers;
 use crate::panel::{Effect, Env, Miss, Model};
@@ -44,9 +45,11 @@ thread_local! {
     static BOATS: RefCell<Boats> = RefCell::new(Boats::default());
     /// The routes of the trip.
     static ROUTES: RefCell<Routes> = RefCell::new(Routes::default());
-    /// The routes as the chart has them now, so they are sent only when
-    /// they change.
-    static DRAWN: RefCell<Option<Routes>> = const { RefCell::new(None) };
+    /// The isochrones of those routes.
+    static FRONTS: RefCell<Fronts> = RefCell::new(Fronts::default());
+    /// The routes and the lines under them as the chart has them now, so
+    /// they are sent only when they change.
+    static DRAWN: RefCell<Option<(Routes, Vec<Front>)>> = const { RefCell::new(None) };
     /// What the charts said of the places picked.
     static CHECKER: RefCell<Checker> = RefCell::new(Checker::default());
 }
@@ -187,7 +190,15 @@ fn env() -> Env {
         }
     }
     let limits = Limits::load(&StorageFiles, Some(&settings::get()));
+    let lined = ROUTES.with(|r| {
+        FRONTS.with(|f| {
+            let (r, f) = (r.borrow(), f.borrow());
+            let lined = r.all().iter().filter(|x| !f.of(x).is_empty());
+            lined.map(|x| x.letter).collect()
+        })
+    });
     Env {
+        lined,
         boat_fix,
         now_ms: now,
         boats: BOATS.with(|b| b.borrow().clone()),
@@ -255,14 +266,21 @@ fn show_limits(env: &Env) {
     set_layer(lay::LIMITS, features);
 }
 
-/// The routes of the trip on the chart, and the button that names when
-/// the picked one arrives.
+/// The routes of the trip on the chart, the picked one's isochrones under
+/// them, and the button that names when it arrives.
 fn show_routes() {
     let routes = ROUTES.with(|r| r.borrow().clone());
-    if DRAWN.with(|d| d.borrow().as_ref() == Some(&routes)) {
+    let on = MODEL.with(|m| m.borrow().isochrones());
+    let lines = FRONTS.with(|f| {
+        let f = f.borrow();
+        let picked = routes.picked().filter(|_| on);
+        picked.map_or_else(Vec::new, |p| f.of(p).to_vec())
+    });
+    let drawn = |d: &(Routes, Vec<Front>)| d.0 == routes && d.1 == lines;
+    if DRAWN.with(|d| d.borrow().as_ref().is_some_and(drawn)) {
         return;
     }
-    let features = routes_features(&routes);
+    let features = FRONTS.with(|f| picture(&routes, &f.borrow(), on));
     let sent = if features.is_empty() {
         patiently(|| layers::remove_layer(lay::ROUTE))
     } else {
@@ -278,29 +296,7 @@ fn show_routes() {
         warn(format!("Cannot show the routes: {e:?}"));
         return;
     }
-    DRAWN.with(|d| *d.borrow_mut() = Some(routes));
-}
-
-/// The routes under `letters`, on the chart while the job searches for the
-/// next. They do not count as drawn: the end of the job draws it all.
-fn show_so_far(letters: &[char]) {
-    let features = ROUTES.with(|r| {
-        let r = r.borrow();
-        let found: Vec<&Found> = r
-            .all()
-            .iter()
-            .filter(|f| letters.contains(&f.letter))
-            .collect();
-        lay::so_far_features(&found)
-    });
-    let data = timed_layers::TimedLayerData {
-        layer: lay::ROUTE.to_string(),
-        features,
-    };
-    if let Err(e) = patiently(|| timed_layers::set_timed_layer(&data)) {
-        warn(format!("Cannot show the routes: {e:?}"));
-    }
-    DRAWN.with(|d| *d.borrow_mut() = None);
+    DRAWN.with(|d| *d.borrow_mut() = Some((routes, lines)));
 }
 
 /// The routes and their button go from the chart.
@@ -417,15 +413,24 @@ fn save_route(letter: char) {
     }
 }
 
-/// Keeps the routes of the trip in the folder.
+/// Keeps the routes of the trip in the folder, and the lines of those.
 fn keep_routes() {
     if let Err(e) = ROUTES.with(|r| r.borrow().save(&StorageFiles)) {
         warn(format!("Cannot keep the result: {e}"));
     }
+    let kept = ROUTES.with(|r| {
+        FRONTS.with(|f| {
+            let mut f = f.borrow_mut();
+            f.prune(&r.borrow());
+            f.save(&StorageFiles)
+        })
+    });
+    if let Err(e) = kept {
+        warn(format!("Cannot keep the isochrones: {e}"));
+    }
 }
 
 fn clear_all() {
-    let _ = patiently(|| layers::remove_layer(lay::ISOCHRONES));
     hide_routes();
     ROUTES.with(|r| r.borrow_mut().clear());
     keep_routes();
@@ -437,6 +442,52 @@ fn clear_all() {
 struct WasmHost {
     job: u64,
     started: Instant,
+    /// The search lines as last made, and the routes found so far: what the
+    /// chart is drawn from while the job runs.
+    search: RefCell<Vec<Feature>>,
+    so_far: RefCell<Vec<Feature>>,
+}
+
+impl WasmHost {
+    fn new(job: u64) -> WasmHost {
+        WasmHost {
+            job,
+            started: Instant::now(),
+            search: RefCell::default(),
+            so_far: RefCell::default(),
+        }
+    }
+
+    /// While the job runs: the search lines, if the switch is on, and the
+    /// routes found so far over them. A plain layer, so no time bar comes
+    /// up.
+    fn draw(&self) {
+        let on = MODEL.with(|m| m.borrow().isochrones());
+        let mut features = if on {
+            self.search.borrow().clone()
+        } else {
+            Vec::new()
+        };
+        features.extend(self.so_far.borrow().iter().cloned());
+        set_layer(lay::ROUTE, features);
+        DRAWN.with(|d| *d.borrow_mut() = None);
+    }
+
+    /// The routes under `letters`, on the chart while the job searches for
+    /// the next. The end of the job draws it all.
+    fn show_so_far(&self, letters: &[char]) {
+        let features = ROUTES.with(|r| {
+            let r = r.borrow();
+            let found: Vec<&Found> = r
+                .all()
+                .iter()
+                .filter(|f| letters.contains(&f.letter))
+                .collect();
+            lay::so_far_features(&found)
+        });
+        *self.so_far.borrow_mut() = features.into_iter().map(|t| t.feature).collect();
+        self.draw();
+    }
 }
 
 impl JobIo for WasmHost {
@@ -453,7 +504,11 @@ impl JobIo for WasmHost {
     }
 
     fn show_isochrones(&self, features: Vec<Feature>) {
-        set_layer(lay::ISOCHRONES, features);
+        *self.search.borrow_mut() = features;
+        // switched off, they are only kept, and nothing is sent for them
+        if MODEL.with(|m| m.borrow().isochrones()) {
+            self.draw();
+        }
     }
 
     fn elapsed_s(&self) -> f64 {
@@ -563,6 +618,15 @@ fn route_ended(
             }
         }
     });
+    if let Some(l) = letter {
+        let found_ms = ROUTES.with(|r| {
+            let r = r.borrow();
+            r.all().iter().find(|f| f.letter == l).map(|f| f.found_ms)
+        });
+        if let Some(at) = found_ms {
+            FRONTS.with(|f| f.borrow_mut().put(l, at, &done.lines));
+        }
+    }
     keep_routes();
     letter
 }
@@ -595,6 +659,13 @@ impl Guest for Routing {
         BOATS.with(|b| *b.borrow_mut() = Boats::load(&files));
         // The routes are still there after a restart, with their age.
         ROUTES.with(|r| *r.borrow_mut() = Routes::load(&files));
+        let on = fronts::load_switch(&files);
+        MODEL.with(|m| m.borrow_mut().set_isochrones(on));
+        FRONTS.with(|f| {
+            let mut f = f.borrow_mut();
+            *f = Fronts::load(&files);
+            ROUTES.with(|r| f.prune(&r.borrow()));
+        });
         // what an older version kept
         let _ = files.remove("last.json");
         if ROUTES.with(|r| r.borrow().picked().is_some()) {
@@ -669,6 +740,12 @@ impl Guest for Routing {
                     }
                 }
                 Effect::Save(l) => save_route(l),
+                Effect::Isochrones(on) => {
+                    if let Err(e) = fronts::save_switch(&StorageFiles, on) {
+                        warn(format!("Cannot keep the switch: {e}"));
+                    }
+                    show_routes();
+                }
                 Effect::Clear => {
                     keep::drop_plan(&StorageFiles);
                     clear_all();
@@ -705,14 +782,10 @@ impl Guest for Routing {
         match name.as_str() {
             offers::JOB_COMPUTE => {
                 let spec = text_arg(&args, "spec")?;
-                let host = WasmHost {
-                    job,
-                    started: Instant::now(),
-                };
+                let host = WasmHost::new(job);
                 keep::mark_running(&StorageFiles);
                 MODEL.with(|m| m.borrow_mut().start_run(job));
-                // the last run's lines go; the new isochrones come
-                let _ = patiently(|| layers::remove_layer(lay::ISOCHRONES));
+                // the routes and lines go; the new search's lines come
                 hide_routes();
                 set_panel(&Env::bare(now_ms()));
                 let runs =
@@ -739,13 +812,11 @@ impl Guest for Routing {
                     let letter = route_ended(runs.get(i), done, again, runs.len() > 1);
                     made.extend(letter);
                     if letter.is_some() && i + 1 < runs.len() {
-                        show_so_far(&made);
+                        host.show_so_far(&made);
                     }
                 });
                 keep::clear_running(&StorageFiles);
                 keep::drop_plan(&StorageFiles);
-                // the search lines were for the run, however it ended
-                let _ = patiently(|| layers::remove_layer(lay::ISOCHRONES));
                 let (mut misses, mut cancelled) = (Vec::new(), false);
                 let answer = match result {
                     Ok(batch) => {
@@ -790,6 +861,9 @@ impl Guest for Routing {
                 }
                 let have = ROUTES.with(|r| !r.borrow().all().is_empty());
                 MODEL.with(|m| m.borrow_mut().finish(have, &misses, cancelled));
+                // the search's lines are still on the chart: draw over them,
+                // or take them off
+                DRAWN.with(|d| *d.borrow_mut() = None);
                 show_routes();
                 show_all();
                 // the panel may say less: keep every reason in the log
@@ -898,10 +972,7 @@ fn test_isochrones() -> Value {
             nodes: vec![0, 1],
         }],
     });
-    let host = WasmHost {
-        job: 0,
-        started: Instant::now(),
-    };
+    let host = WasmHost::new(0);
     host.show_isochrones(fronts.features());
     Value::Text(String::new())
 }

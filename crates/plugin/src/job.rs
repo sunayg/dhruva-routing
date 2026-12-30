@@ -55,8 +55,8 @@ pub trait JobIo {
     fn elapsed_s(&self) -> f64;
     /// Waits. The real one checks for cancel in slices.
     fn sleep_ms(&self, ms: u64);
-    /// Replaces the isochrone layer (a plain layer). Called at most once a
-    /// second. The default shows nothing.
+    /// Replaces the search lines on the chart. Called at most once a
+    /// second; empty takes them off. The default shows nothing.
     fn show_isochrones(&self, _features: Vec<Feature>) {}
 }
 

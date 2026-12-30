@@ -20,8 +20,8 @@ pub const COMMAND_STATUS: &str = "status";
 pub const COMMAND_TEST_SEED: &str = "test-seed";
 /// Test only: the last run's whole summary, as JSON.
 pub const COMMAND_TEST_SUMMARY: &str = "test-summary";
-/// Test only: send one front to the chart and leave it there (a run takes
-/// its fronts off before it returns, so the kit cannot see them).
+/// Test only: send one front to the chart and leave it there (a run draws
+/// over its fronts before it returns, so the kit cannot see them).
 pub const COMMAND_TEST_ISOCHRONES: &str = "test-isochrones";
 
 /// The answer to `init`.
@@ -29,10 +29,6 @@ pub fn offers() -> Offers {
     #[allow(unused_mut)]
     let mut o = Offers {
         layers: vec![
-            LayerInfo {
-                id: layers::ISOCHRONES.to_string(),
-                name: text::LAYER_ISOCHRONES.to_string(),
-            },
             LayerInfo {
                 id: layers::ROUTE.to_string(),
                 name: text::LAYER_ROUTE.to_string(),

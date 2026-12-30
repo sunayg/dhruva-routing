@@ -169,7 +169,7 @@ impl<'a> Reporter<'a> {
     }
 }
 
-/// The isochrone layer is replaced at most this often (design §7.4).
+/// The search lines are replaced at most this often (design §7.4).
 const LAYER_GAP_S: f64 = 1.0;
 
 impl Control for Reporter<'_> {

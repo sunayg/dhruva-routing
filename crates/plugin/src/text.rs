@@ -387,9 +387,11 @@ pub const PANEL_TITLE: &str = "Routing";
 pub const CMD_COMPUTE: &str = "Compute a route";
 pub const ROUTE_HERE: &str = "Route here";
 pub const CMD_STATUS: &str = "Routing status";
-pub const LAYER_ISOCHRONES: &str = "Search lines";
 pub const LAYER_ROUTE: &str = "Route";
 pub const LAYER_LIMITS: &str = "Stops";
+
+/// The switch that shows the lines of the search.
+pub const ISOCHRONES: &str = "Isochrones";
 
 // ---- with numbers
 /// What a job answers: how long and how far, never a time of day (the
@@ -814,7 +816,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("CMD_COMPUTE", CMD_COMPUTE),
         c("CMD_STATUS", CMD_STATUS),
         c("ROUTE_HERE", ROUTE_HERE),
-        c("LAYER_ISOCHRONES", LAYER_ISOCHRONES),
+        c("ISOCHRONES", ISOCHRONES),
         c("LAYER_ROUTE", LAYER_ROUTE),
         c("LAYER_LIMITS", LAYER_LIMITS),
         ("found_in", found_in(485, 42.0)),
