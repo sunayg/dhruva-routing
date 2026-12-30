@@ -1005,3 +1005,90 @@ fn the_caller_is_shown_each_new_front_as_the_run_goes() {
     let same = run_ok(&request(start, end, config(start, end)), &w);
     assert_eq!(same.arrival_ms, out.arrival_ms);
 }
+
+/// Keeps each way shown, with the front it came after.
+#[derive(Default)]
+struct Tracks {
+    front: Option<isochrone::result::Isochrone>,
+    shows: usize,
+    seen: Vec<(isochrone::result::Isochrone, Vec<LatLon>)>,
+}
+
+impl Control for Tracks {
+    fn cancelled(&mut self) -> bool {
+        false
+    }
+    fn progress(&mut self, _p: &Progress) {}
+    fn isochrone(&mut self, iso: &isochrone::result::Isochrone) {
+        self.front = Some(iso.clone());
+        self.shows += 1;
+    }
+    fn best_so_far(&mut self, track: &[LatLon]) {
+        let front = self.front.clone().expect("a front first");
+        self.seen.push((front, track.to_vec()));
+    }
+}
+
+#[test]
+fn the_best_way_so_far_comes_once_a_front_and_ends_nearest_the_goal() {
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 60.0);
+    let w = uniform_wind(6.0, 90.0, 40);
+    let mut cfg = config(start, end);
+    cfg.by_deg = 3.0; // many headings: progress comes inside a step too
+    let mut t = Tracks::default();
+    let out = route(&request(start, end, cfg.clone()), &w, &NoHazards, &mut t).expect("a run");
+    assert_eq!(out.finish, Finish::Reached);
+    assert!(t.shows > out.isochrones.len(), "some front was shown again");
+    assert_eq!(t.seen.len(), out.isochrones.len(), "one way a front");
+    for (k, (front, track)) in t.seen.iter().enumerate() {
+        assert_eq!(front.time_ms, out.isochrones[k].time_ms);
+        assert_eq!(track.first(), Some(&start));
+        assert!(track.len() <= k + 1, "front {k}: {} points", track.len());
+        let last = *track.last().expect("a point");
+        let points: Vec<LatLon> = front
+            .rings
+            .iter()
+            .flat_map(|r| r.points.iter().copied())
+            .collect();
+        assert!(points.contains(&last), "front {k}");
+        let nearest = points
+            .iter()
+            .map(|&p| gc_inverse(p, end).1)
+            .fold(f64::INFINITY, f64::min);
+        assert_eq!(gc_inverse(last, end).1, nearest, "front {k}");
+    }
+    // Reached, the route is found by another search than the last way, so
+    // only this is sure here: with the wind abeam both run up the meridian.
+    let way = &t.seen.last().expect("ways").1;
+    for p in way.iter().chain(out.route.iter().map(|p| &p.at)) {
+        assert!((p.lon_deg + 5.0).abs() < 1e-6, "off the meridian: {p:?}");
+    }
+    // the same run as one nobody watches
+    let same = run_ok(&request(start, end, cfg), &w);
+    assert_eq!(same, out);
+}
+
+#[test]
+fn the_last_way_is_the_route_of_a_run_that_stops_short_of_a_line() {
+    // for a line the run picks its end point by the same distance
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 60.0);
+    let w = uniform_wind(6.0, 90.0, 4);
+    let line = isochrone::run::End::Line {
+        a: gc_destination(end, 270.0, 5.0),
+        b: gc_destination(end, 90.0, 5.0),
+        forward_deg: 0.0,
+    };
+    let req = request(start, end, config(start, end)).with_end(line);
+    let mut t = Tracks::default();
+    let out = route(&req, &w, &NoHazards, &mut t).expect("a run");
+    assert!(
+        matches!(out.finish, Finish::ForecastEnded { .. }),
+        "{:?}",
+        out.finish
+    );
+    let way = &t.seen.last().expect("ways").1;
+    let route_at: Vec<LatLon> = out.route.iter().map(|p| p.at).collect();
+    assert_eq!(way, &route_at);
+}
