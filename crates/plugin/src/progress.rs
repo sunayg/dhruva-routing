@@ -7,6 +7,7 @@
 use crate::job::JobIo;
 use crate::layers::{IsoLayer, Throttle};
 use crate::text;
+use isochrone::geo::LatLon;
 use isochrone::result::{Control, Isochrone, Progress};
 use trip::TripControl;
 
@@ -112,6 +113,8 @@ pub struct Reporter<'a> {
     layer_gate: Throttle,
     /// A front came that the layer does not show yet.
     layer_stale: bool,
+    /// The layer has been sent once.
+    layer_shown: bool,
 }
 
 impl<'a> Reporter<'a> {
@@ -136,6 +139,7 @@ impl<'a> Reporter<'a> {
             leg_fronts: 0,
             layer_gate: Throttle::new(LAYER_GAP_S),
             layer_stale: false,
+            layer_shown: false,
         }
     }
 
@@ -144,23 +148,18 @@ impl<'a> Reporter<'a> {
         self.io.report(None, text);
     }
 
+    /// Replaces the layer if something is new on it and its second is up.
     fn show_layer(&mut self) {
-        self.io.show_isochrones(self.iso.features());
-        self.layer_stale = false;
-    }
-
-    /// The run is over (or stopped): shows the fronts made since the layer
-    /// was last replaced, after what is left of the second.
-    pub fn finish(&mut self) {
-        if !self.layer_stale || self.iso.is_empty() {
+        // Nothing to draw and nothing drawn: the first front is the start
+        // alone, and must not use up the second.
+        if !self.layer_stale || !(self.layer_shown || self.iso.has_lines()) {
             return;
         }
-        let wait = self.layer_gate.wait_s(self.io.elapsed_s());
-        if wait > 0.0 {
-            self.io.sleep_ms((wait * 1000.0).ceil() as u64);
+        if self.layer_gate.ready(self.io.elapsed_s()) {
+            self.io.show_isochrones(self.iso.features());
+            self.layer_shown = true;
+            self.layer_stale = false;
         }
-        let _ = self.layer_gate.ready(self.io.elapsed_s());
-        self.show_layer();
     }
 }
 
@@ -175,12 +174,17 @@ impl Control for Reporter<'_> {
     fn isochrone(&mut self, iso: &Isochrone) {
         self.iso.push(iso);
         self.layer_stale = true;
-        if self.layer_gate.ready(self.io.elapsed_s()) {
-            self.show_layer();
-        }
+    }
+
+    fn best_so_far(&mut self, track: &[LatLon]) {
+        self.iso.set_track(track);
+        self.layer_stale = true;
     }
 
     fn progress(&mut self, p: &Progress) {
+        // Here, not as a front comes: its way comes after it, and both are
+        // in by now.
+        self.show_layer();
         let now = self.io.elapsed_s();
         let step = self.steps_before + p.step;
         self.last_leg_step = p.step;
@@ -214,6 +218,7 @@ impl TripControl for Reporter<'_> {
     fn leg_started(&mut self, leg: usize, _legs: usize, _departure_ms: i64) {
         if leg > self.leg {
             self.steps_before += self.last_leg_step;
+            self.iso.end_leg();
         }
         self.leg = leg;
         self.again = false;
@@ -228,6 +233,7 @@ impl TripControl for Reporter<'_> {
         self.last_step = None;
         self.last_leg_step = 0;
         self.iso.truncate(self.leg_fronts);
+        self.iso.drop_track();
         self.layer_stale = true;
     }
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the plugin draws on the chart (design §8.2, §8.5), as pure
-//! functions: the isochrones as a timed layer, the routes and the boat,
+//! functions: the isochrones, the routes and boat (a timed layer),
 //! the chart button, and the marks and gates. Replacing a layer is the host's call and is done by the glue,
 //! never faster than [`Throttle`] allows.
 
@@ -22,9 +22,11 @@ pub const ISOCHRONES: &str = "isochrones";
 pub const ROUTE: &str = "route";
 pub const LIMITS: &str = "limits";
 
-const HOUR_MS: i64 = 3_600_000;
-/// A label every this many hours.
-const LABEL_EVERY_H: f64 = 6.0;
+/// Older fronts drawn at most, behind the newest.
+const MAX_OLDER_FRONTS: usize = 12;
+const NEWEST_MM: f32 = 0.55;
+const OLDER_MM: f32 = 0.25;
+const WAY_MM: f32 = 0.7;
 /// Points kept in a ring on the chart.
 const MAX_RING_POINTS: usize = 200;
 /// Fronts kept; past this every other one is dropped.
@@ -47,19 +49,11 @@ impl Throttle {
 
     /// May it happen now? If so, this counts as the last time.
     pub fn ready(&mut self, now_s: f64) -> bool {
-        if self.wait_s(now_s) > 0.0 {
+        if self.last.is_some_and(|l| now_s - l < self.min_gap_s) {
             return false;
         }
         self.last = Some(now_s);
         true
-    }
-
-    /// How long until it may happen again (0: now).
-    pub fn wait_s(&self, now_s: f64) -> f64 {
-        match self.last {
-            None => 0.0,
-            Some(l) => (self.min_gap_s - (now_s - l)).max(0.0),
-        }
     }
 }
 
@@ -72,14 +66,19 @@ fn wit(p: LatLon) -> WitLatLon {
 
 struct Front {
     time_ms: i64,
-    delta_s: f64,
     rings: Vec<Vec<LatLon>>,
 }
 
-/// The fronts of a run so far, thinned for the chart.
+/// The search of a run so far, thinned for the chart: its fronts and the
+/// best way so far.
 #[derive(Default)]
 pub struct IsoLayer {
     fronts: Vec<Front>,
+    /// The ways of the legs finished, joined.
+    done: Vec<LatLon>,
+    /// This leg's best way, and whether it is the newest front's.
+    way: Vec<LatLon>,
+    way_fresh: bool,
 }
 
 fn thin_ring(points: &[LatLon]) -> Vec<LatLon> {
@@ -115,12 +114,33 @@ impl IsoLayer {
         self.fronts.truncate(len);
     }
 
+    /// Is there anything to draw?
+    pub fn has_lines(&self) -> bool {
+        let way = if self.way_fresh { self.way.len() } else { 0 };
+        self.done.len() + way >= 2 || self.fronts.iter().any(|f| !f.rings.is_empty())
+    }
+
+    /// The best way to the newest front, start first.
+    pub fn set_track(&mut self, track: &[LatLon]) {
+        self.way = track.to_vec();
+        self.way_fresh = true;
+    }
+
+    /// This leg is over: its last way stays, and the next leg's follows it.
+    pub fn end_leg(&mut self) {
+        self.done.append(&mut self.way);
+    }
+
+    /// Drops this leg's way.
+    pub fn drop_track(&mut self) {
+        self.way.clear();
+    }
+
     /// A new front. The same time again replaces the last one (the engine
     /// shows a front more than once while it works).
     pub fn push(&mut self, iso: &Isochrone) {
         let f = Front {
             time_ms: iso.time_ms,
-            delta_s: iso.delta_s,
             rings: iso
                 .rings
                 .iter()
@@ -139,62 +159,65 @@ impl IsoLayer {
                     self.fronts = kept;
                 }
                 self.fronts.push(f);
+                // the way there was is to an older front
+                self.way_fresh = false;
             }
         }
     }
 
-    /// One line for each ring of each front, with the time it is shown
-    /// from and to.
-    pub fn features(&self) -> Vec<TimedFeature> {
-        let first_ms = match self.fronts.first() {
-            Some(f) => f.time_ms,
-            None => return Vec::new(),
+    /// What is drawn while a route is searched for: the newest front, at
+    /// most [`MAX_OLDER_FRONTS`] older ones, faint, and the best way so far
+    /// on top, dotted as nothing else is: it has not had its last check
+    /// against the charts. No ids (a tap picks nothing) and no time ranges
+    /// (the chart shows now, and the fronts are times to come).
+    pub fn features(&self) -> Vec<Feature> {
+        let line = |points: Vec<WitLatLon>, role, width_mm, style| Feature {
+            id: None,
+            details: None,
+            role,
+            geometry: Geometry::Polyline(PolylineGeometry {
+                points,
+                width_mm,
+                style,
+                label: None,
+            }),
         };
-        let ramp = |i: usize| match i % 10 {
-            0 => ColourRole::Ramp0,
-            1 => ColourRole::Ramp1,
-            2 => ColourRole::Ramp2,
-            3 => ColourRole::Ramp3,
-            4 => ColourRole::Ramp4,
-            5 => ColourRole::Ramp5,
-            6 => ColourRole::Ramp6,
-            7 => ColourRole::Ramp7,
-            8 => ColourRole::Ramp8,
-            _ => ColourRole::Ramp9,
-        };
-        let hours = |ms: i64| (ms - first_ms) as f64 / HOUR_MS as f64;
+        let drawn: Vec<&Front> = self.fronts.iter().filter(|f| !f.rings.is_empty()).collect();
         let mut out = Vec::new();
-        for (i, f) in self.fronts.iter().enumerate() {
-            let to_ms = match self.fronts.get(i + 1) {
-                Some(n) => n.time_ms,
-                None => f.time_ms + (f.delta_s * 1000.0) as i64,
-            };
-            let prev_h = if i == 0 {
-                -1.0
-            } else {
-                hours(self.fronts[i - 1].time_ms)
-            };
-            let h = hours(f.time_ms);
-            let label = ((h / LABEL_EVERY_H).floor() > (prev_h / LABEL_EVERY_H).floor()
-                && h >= LABEL_EVERY_H)
-                .then(|| format!("+{}h", ((h / LABEL_EVERY_H).floor() * LABEL_EVERY_H) as i64));
-            for (k, ring) in f.rings.iter().enumerate() {
-                out.push(TimedFeature {
-                    feature: Feature {
-                        id: None,
-                        details: None,
-                        role: ramp(i),
-                        geometry: Geometry::Polyline(PolylineGeometry {
-                            points: ring.iter().map(|p| wit(*p)).collect(),
-                            width_mm: if label.is_some() { 0.5 } else { 0.25 },
-                            style: LineStyle::Solid,
-                            label: if k == 0 { label.clone() } else { None },
-                        }),
-                    },
-                    from_ms: f.time_ms,
-                    to_ms,
-                });
+        if let Some((newest, older)) = drawn.split_last() {
+            // Every k-th from the start, k a power of two: a line once
+            // drawn stays until k doubles.
+            let mut k = 1;
+            while older.len().div_ceil(k) > MAX_OLDER_FRONTS {
+                k *= 2;
             }
+            let older = older.iter().step_by(k);
+            let fronts = older.map(|f| (f, ColourRole::Muted, OLDER_MM)).chain([(
+                newest,
+                ColourRole::Secondary,
+                NEWEST_MM,
+            )]);
+            for (f, role, width_mm) in fronts {
+                for ring in &f.rings {
+                    let points = ring.iter().map(|p| wit(*p)).collect();
+                    out.push(line(points, role, width_mm, LineStyle::Solid));
+                }
+            }
+        }
+        let now: &[LatLon] = if self.way_fresh { &self.way } else { &[] };
+        let n = self.done.len() + now.len();
+        if n >= 2 {
+            // thinned by index if over the limit of a line, the end kept
+            let step = n.div_ceil(MAX_LINE_POINTS - 1);
+            let points = self
+                .done
+                .iter()
+                .chain(now)
+                .enumerate()
+                .filter(|(i, _)| i % step == 0 || *i + 1 == n)
+                .map(|(_, p)| wit(*p))
+                .collect();
+            out.push(line(points, ColourRole::Primary, WAY_MM, LineStyle::Dot));
         }
         out
     }
@@ -380,25 +403,56 @@ fn boat(route: &[RoutePt], out: &mut Vec<TimedFeature>) {
     }
 }
 
+/// A route's letter, `i` places along the list, apart from the others
+/// though the routes run together.
+fn letter_at(f: &Found, i: usize) -> Option<Feature> {
+    let at = along(&f.summary.route, 0.24 + 0.105 * i as f64)?;
+    Some(Feature {
+        id: None,
+        details: None,
+        role: ColourRole::Primary,
+        geometry: Geometry::Text(TextGeometry {
+            at,
+            text: f.letter.to_string(),
+        }),
+    })
+}
+
+/// A feature of these routes, on the chart whatever the chart time is: from
+/// before now (a route was found before now) and from before the earliest
+/// leaving, without a step far in the past. None with no routes.
+fn always<'a>(routes: impl Iterator<Item = &'a Found>) -> Option<impl Fn(Feature) -> TimedFeature> {
+    let since_ms = routes
+        .map(|f| f.found_ms.min(f.summary.departure_ms))
+        .min()?;
+    let from_ms = (since_ms - 60_000).max(0);
+    Some(move |feature| TimedFeature {
+        feature,
+        from_ms,
+        to_ms: ALWAYS_MS,
+    })
+}
+
+/// The routes a job has so far, while it searches for the next: all thin,
+/// each with its letter, and no boat.
+pub fn so_far_features(found: &[&Found]) -> Vec<TimedFeature> {
+    let Some(always) = always(found.iter().copied()) else {
+        return Vec::new();
+    };
+    let lines = found.iter().flat_map(|f| route_lines(f, OTHER_MM));
+    let letters = found
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| letter_at(f, i));
+    lines.chain(letters).map(always).collect()
+}
+
 /// The routes on the chart, as a timed layer: the picked one bold and on
 /// top, the others thin, each with its letter when there are several, and
 /// a boat that moves along the picked one with the time bar.
 pub fn routes_features(routes: &Routes) -> Vec<TimedFeature> {
-    // The lines are there from before now (a route was found before now)
-    // and from before the earliest leaving, without a step far in the past.
-    let Some(since_ms) = routes
-        .all()
-        .iter()
-        .map(|f| f.found_ms.min(f.summary.departure_ms))
-        .min()
-    else {
+    let Some(always) = always(routes.all().iter()) else {
         return Vec::new();
-    };
-    let since_ms = (since_ms - 60_000).max(0);
-    let always = |feature| TimedFeature {
-        feature,
-        from_ms: since_ms,
-        to_ms: ALWAYS_MS,
     };
     let picked = routes.picked().map(|f| f.letter);
     let is_picked = |f: &Found| Some(f.letter) == picked;
@@ -407,23 +461,11 @@ pub fn routes_features(routes: &Routes) -> Vec<TimedFeature> {
     let mut out: Vec<TimedFeature> = order
         .iter()
         .flat_map(|f| route_lines(f, if is_picked(f) { PICKED_MM } else { OTHER_MM }))
-        .map(always)
+        .map(&always)
         .collect();
     if routes.all().len() > 1 {
-        // apart from one another, though the routes run together
-        for (i, f) in routes.all().iter().enumerate() {
-            if let Some(at) = along(&f.summary.route, 0.24 + 0.105 * i as f64) {
-                out.push(always(Feature {
-                    id: None,
-                    details: None,
-                    role: ColourRole::Primary,
-                    geometry: Geometry::Text(TextGeometry {
-                        at,
-                        text: f.letter.to_string(),
-                    }),
-                }));
-            }
-        }
+        let letters = routes.all().iter().enumerate();
+        out.extend(letters.filter_map(|(i, f)| letter_at(f, i)).map(&always));
     }
     if let Some(f) = routes.picked() {
         boat(&f.summary.route, &mut out);

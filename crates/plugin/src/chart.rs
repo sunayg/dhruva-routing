@@ -9,11 +9,16 @@
 //! - **Busy is waited for, never skipped.** A busy service gets a growing
 //!   pause and a smaller batch, and the progress line says "Checking
 //!   charts…". Only a cancel, or a service that stays busy for minutes,
-//!   ends the wait.
+//!   ends the wait (the mask, below, gives up sooner and harms nothing).
 //! - **Over the rate limit is waited for too** ([`crate::rate`]). The engine
 //!   takes 100 calls a second and a run near a coast makes more, so this is
 //!   normal: a short pause, the same batch again (the limit is on calls, not
 //!   legs), and no word unless it lasts.
+//! - **The mask is asked in blocks** of at most a degree a side, nearest
+//!   to the passage first, so that no call runs out of the host's time (a
+//!   call that does is asked again in smaller parts). The mask only saves
+//!   calls, so an unfinished one never fails a run: what was not answered
+//!   stays `check`, after at most [`Policy::mask_budget_ms`].
 //! - **What cannot be answered is a short answer.** The engine refuses an
 //!   answer of the wrong length whole (every leg counts as failed), so
 //!   nothing is ever padded with `Clear`; the reason is kept in
@@ -33,9 +38,9 @@ use isochrone::geo::LatLon;
 use isochrone::hazards::{
     Cell, CheckOptions, Hazards, MaskRequest, Segment, SegmentCheck, SegmentClass,
 };
-use isochrone::mask::Mask;
+use isochrone::mask::{MAX_MASK_CELLS, Mask};
 use std::cell::{Cell as StdCell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 /// Most legs in one `check-segments` call (the service's limit).
 pub const MAX_BATCH: usize = 10_000;
@@ -65,6 +70,8 @@ pub struct Policy {
     pub give_up_after_ms: u64,
     /// A busy service gets smaller batches, down to this.
     pub min_batch: usize,
+    /// The longest one mask may take, calls and pauses both.
+    pub mask_budget_ms: u64,
 }
 
 impl Default for Policy {
@@ -74,6 +81,7 @@ impl Default for Policy {
             max_backoff_ms: 2_000,
             give_up_after_ms: 300_000,
             min_batch: 100,
+            mask_budget_ms: 60_000,
         }
     }
 }
@@ -121,6 +129,9 @@ pub struct ChartHazards<'a> {
     /// The legs the service flagged `base-map-only`, by their end points.
     base_map: RefCell<HashSet<[u64; 4]>>,
     base_map_full: StdCell<bool>,
+    /// The last mask and what it was asked for: the second run of a leg
+    /// asks for the same one.
+    last_mask: RefCell<Option<(MaskRequest, Option<Mask>)>>,
 }
 
 /// Most legs remembered as base-map-only; past it every route is said to
@@ -130,6 +141,14 @@ const BASE_MAP_CAP: usize = 100_000;
 /// The longest the progress row stays silent while waiting on a busy
 /// service, apart from the call itself: a pause and a call stay within 2 s.
 const MAX_SILENCE_MS: u64 = 1_000;
+
+/// The most one side of a block of the mask spans, degrees (at least one
+/// cell).
+const MASK_BLOCK_DEG: f64 = 1.0;
+
+/// A call that was busy after this long ran out of its own time: the block
+/// is too big for one call. A busy at once is the host's CPU budget.
+const SLOW_CALL_S: f64 = 2.0;
 
 fn leg_key(a: (f64, f64), b: (f64, f64)) -> [u64; 4] {
     [a.0.to_bits(), a.1.to_bits(), b.0.to_bits(), b.1.to_bits()]
@@ -177,6 +196,7 @@ impl<'a> ChartHazards<'a> {
             cancelled: StdCell::new(false),
             base_map: RefCell::new(HashSet::new()),
             base_map_full: StdCell::new(false),
+            last_mask: RefCell::new(None),
         };
         let mut wait = h.backoff();
         let depth = loop {
@@ -296,19 +316,27 @@ impl<'a> ChartHazards<'a> {
             self.fail(text::charts_busy_for(wait.waited_ms / 1000));
             return false;
         }
+        self.pause(why, wait, u64::MAX)
+    }
+
+    /// The pause before a call is made again, at most `most_ms` long. False:
+    /// cancelled.
+    fn pause(&self, why: Again, wait: &mut Backoff, most_ms: u64) -> bool {
         if why == Again::Rate {
             // The limit is per second, so it passes within one. Only a wait
             // that goes on past that is worth a word.
             if wait.waited_ms >= MAX_SILENCE_MS {
                 self.io.report(None, CHECKING_CHARTS);
             }
-            self.io.sleep_ms(rate::PAUSE_MS);
-            wait.waited_ms += rate::PAUSE_MS;
+            let ms = rate::PAUSE_MS.min(most_ms);
+            self.io.sleep_ms(ms);
+            wait.waited_ms += ms;
             return true;
         }
         // The pause in pieces, each with its line, so the row never goes
         // quiet for long (a call takes time too).
-        let mut left = wait.pause_ms;
+        let pause_ms = wait.pause_ms.min(most_ms);
+        let mut left = pause_ms;
         while left > 0 {
             self.io.report(None, CHECKING_CHARTS);
             let ms = left.min(MAX_SILENCE_MS);
@@ -319,9 +347,182 @@ impl<'a> ChartHazards<'a> {
                 return false;
             }
         }
-        wait.waited_ms += wait.pause_ms;
+        wait.waited_ms += pause_ms;
         wait.pause_ms = (wait.pause_ms * 2).min(self.policy.max_backoff_ms);
         true
+    }
+}
+
+/// A rectangle of the whole grid's cells; `row` counts from the north, as
+/// the service's rows do.
+#[derive(Clone, Copy)]
+struct Block {
+    col: u32,
+    row: u32,
+    columns: u32,
+    rows: u32,
+}
+
+impl Block {
+    /// In up to four parts; none for a single cell.
+    fn split(self) -> Vec<Block> {
+        if self.columns <= 1 && self.rows <= 1 {
+            return Vec::new();
+        }
+        let halves = |from: u32, n: u32| {
+            let first = n.div_ceil(2);
+            [(from, first), (from + first, n - first)]
+        };
+        let mut out = Vec::with_capacity(4);
+        for (row, rows) in halves(self.row, self.rows) {
+            for (col, columns) in halves(self.col, self.columns) {
+                if rows > 0 && columns > 0 {
+                    out.push(Block {
+                        col,
+                        row,
+                        columns,
+                        rows,
+                    });
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The whole mask as one call would have it, and what of it can be asked.
+struct Whole {
+    request: MaskRequest,
+    /// The request's east edge, east of its west edge (past 180 if need be).
+    east_deg: f64,
+    columns: u32,
+    rows: u32,
+    /// The cells inside the asked box. The rest stick out past its south or
+    /// east edge: the service says `check` for them, so they are not asked.
+    ask_columns: u32,
+    ask_rows: u32,
+}
+
+impl Whole {
+    fn of(request: &MaskRequest) -> Option<Whole> {
+        let area = wit_area(request)?;
+        // the service refuses a full circle and an area with no height
+        if area.west_deg == area.east_deg || area.south_deg >= area.north_deg {
+            return None;
+        }
+        let cell = request.cell_deg;
+        let east_u = east_of(&area);
+        let columns = snapped_cells((east_u - area.west_deg) / cell) as u32;
+        let rows = snapped_cells((area.north_deg - area.south_deg) / cell) as u32;
+        // bounds the counts before anything walks them
+        if u64::from(columns) * u64::from(rows) > MAX_MASK_CELLS {
+            return None;
+        }
+        // the service's own rule for a cell that sticks out
+        let ask_columns = (0..columns)
+            .rev()
+            .find(|&c| area.west_deg + f64::from(c) * cell + cell <= east_u + 1e-12)
+            .map_or(0, |c| c + 1);
+        let ask_rows = (0..rows)
+            .rev()
+            .find(|&r| area.north_deg - f64::from(r) * cell - cell >= area.south_deg - 1e-12)
+            .map_or(0, |r| r + 1);
+        Some(Whole {
+            request: *request,
+            east_deg: if request.east_deg > request.west_deg {
+                request.east_deg
+            } else {
+                request.east_deg + 360.0
+            },
+            columns,
+            rows,
+            ask_columns,
+            ask_rows,
+        })
+    }
+
+    /// The blocks to ask, nearest to the passage line first.
+    fn blocks(&self) -> VecDeque<Block> {
+        let side = ((MASK_BLOCK_DEG / self.request.cell_deg + 1e-9).floor() as u32).max(1);
+        let mut out = Vec::new();
+        let mut row = 0;
+        while row < self.ask_rows {
+            let rows = side.min(self.ask_rows - row);
+            let mut col = 0;
+            while col < self.ask_columns {
+                let columns = side.min(self.ask_columns - col);
+                out.push(Block {
+                    col,
+                    row,
+                    columns,
+                    rows,
+                });
+                col += columns;
+            }
+            row += rows;
+        }
+        self.sort(&mut out);
+        out.into()
+    }
+
+    /// Nearest to the passage first; equals stay as they are.
+    fn sort(&self, blocks: &mut [Block]) {
+        blocks.sort_by(|a, b| self.off_passage(a).total_cmp(&self.off_passage(b)));
+    }
+
+    /// How far a block's middle is from the passage line, in degrees of
+    /// latitude on a flat map: only used to order the blocks.
+    fn off_passage(&self, b: &Block) -> f64 {
+        let r = &self.request;
+        let (from, to) = r.passage;
+        let k = libm::cos(((from.lat_deg + to.lat_deg) / 2.0).to_radians()).max(0.01);
+        let near = |lon: f64, to: f64| lon - 360.0 * ((lon - to) / 360.0).round();
+        let mid_lon = r.west_deg + (f64::from(b.col) + f64::from(b.columns) / 2.0) * r.cell_deg;
+        let mid_lat = r.north_deg - (f64::from(b.row) + f64::from(b.rows) / 2.0) * r.cell_deg;
+        let from_lon = near(from.lon_deg, (r.west_deg + self.east_deg) / 2.0);
+        let (dx, dy) = (
+            (near(to.lon_deg, from_lon) - from_lon) * k,
+            to.lat_deg - from.lat_deg,
+        );
+        let (px, py) = (
+            (near(mid_lon, from_lon) - from_lon) * k,
+            mid_lat - from.lat_deg,
+        );
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 {
+            ((px * dx + py * dy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        libm::hypot(px - t * dx, py - t * dy)
+    }
+
+    /// What to ask for a block: a quarter cell more to the south and east
+    /// than it needs (so a service that rounds up has all its cells), and
+    /// never past the request's own edges. A block at the last cells asks
+    /// to those edges, so a mask of one block is asked as it is.
+    fn area(&self, b: &Block) -> Option<wit::MaskArea> {
+        let r = &self.request;
+        let cell = r.cell_deg;
+        let north = r.north_deg - f64::from(b.row) * cell;
+        let west = r.west_deg + f64::from(b.col) * cell;
+        let south = if b.row + b.rows == self.ask_rows {
+            r.south_deg
+        } else {
+            (north - (f64::from(b.rows) + 0.25) * cell).max(r.south_deg)
+        };
+        let east = if b.col + b.columns == self.ask_columns {
+            self.east_deg
+        } else {
+            (west + (f64::from(b.columns) + 0.25) * cell).min(self.east_deg)
+        };
+        wit_area(&MaskRequest {
+            south_deg: south,
+            west_deg: west,
+            north_deg: north,
+            east_deg: east,
+            ..*r
+        })
     }
 }
 
@@ -353,6 +554,83 @@ fn engine_class(c: wit::SegmentClass) -> SegmentClass {
         wit::SegmentClass::Shallow => SegmentClass::Shallow,
         wit::SegmentClass::Unknown => SegmentClass::Unknown,
         wit::SegmentClass::Clear => SegmentClass::Clear,
+    }
+}
+
+impl ChartHazards<'_> {
+    /// The safety mask, asked in blocks. What was not answered stays
+    /// `check`. `None`: nothing was answered, an answer was not what was
+    /// asked, or the job was cancelled. Never sets a failure.
+    fn mask_in_blocks(&self, request: &MaskRequest) -> Option<Mask> {
+        let whole = Whole::of(request)?;
+        let cell = request.cell_deg;
+        // hangs from the north edge, so it may reach past the asked south
+        let south = request.north_deg - f64::from(whole.rows) * cell;
+        let mut mask = Mask::new(south, request.west_deg, cell, whole.columns, whole.rows).ok()?;
+        let opts = wit_options(&request.options);
+        let mut queue = whole.blocks();
+        let mut answered = false;
+        let mut wait = self.backoff();
+        let started_s = self.io.elapsed_s();
+        let left_ms = || {
+            let gone = ((self.io.elapsed_s() - started_s) * 1000.0) as u64;
+            self.policy.mask_budget_ms.saturating_sub(gone)
+        };
+        // the job has just said what it is doing: no second line at once
+        let mut said_s = started_s;
+        while let Some(&block) = queue.front() {
+            if self.io.cancelled() {
+                self.cancelled.set(true);
+                return None;
+            }
+            if left_ms() == 0 {
+                break;
+            }
+            let asked_s = self.io.elapsed_s();
+            // half the silence allowed, as a call follows
+            if (asked_s - said_s) * 1000.0 >= MAX_SILENCE_MS as f64 / 2.0 {
+                self.io.report(None, CHECKING_CHARTS);
+                said_s = asked_s;
+            }
+            let area = whole.area(&block)?;
+            let why = match self.calls.safety_mask(area, cell, &opts) {
+                Ok(g) => {
+                    decode_block(&g, &area, &block, &mut mask)?;
+                    answered = true;
+                    queue.pop_front();
+                    wait = self.backoff();
+                    continue;
+                }
+                Err(e) => {
+                    let too_large = matches!(e, HostError::TooLarge);
+                    let too_slow = matches!(e, HostError::Busy)
+                        && self.io.elapsed_s() - asked_s >= SLOW_CALL_S;
+                    if too_slow || too_large {
+                        // in parts, next; a single cell stays `check`
+                        queue.pop_front();
+                        let mut parts = block.split();
+                        whole.sort(&mut parts);
+                        for part in parts.into_iter().rev() {
+                            queue.push_front(part);
+                        }
+                    }
+                    match again(&e) {
+                        Some(why) => why,
+                        None if too_large => continue,
+                        // the rest is left to `check-segments`
+                        None => break,
+                    }
+                }
+            };
+            if !self.pause(why, &mut wait, left_ms()) {
+                return None;
+            }
+        }
+        if self.io.cancelled() {
+            self.cancelled.set(true);
+            return None;
+        }
+        answered.then_some(mask)
     }
 }
 
@@ -422,22 +700,16 @@ impl Hazards for ChartHazards<'_> {
         if self.stopped() {
             return None;
         }
-        let area = wit_area(request)?;
-        let opts = wit_options(&request.options);
-        let mut wait = self.backoff();
-        let grid = loop {
-            match self.calls.safety_mask(area, request.cell_deg, &opts) {
-                Ok(g) => break g,
-                Err(e) if let Some(why) = again(&e) => {
-                    if !self.wait(why, &mut wait) {
-                        return None;
-                    }
-                }
-                // No mask is safe: every leg is then checked.
-                Err(_) => return None,
-            }
-        };
-        decode_mask(&grid, request.west_deg, &area, request.cell_deg)
+        if let Some((asked, mask)) = &*self.last_mask.borrow()
+            && asked == request
+        {
+            return mask.clone();
+        }
+        let mask = self.mask_in_blocks(request);
+        if !self.cancelled.get() {
+            *self.last_mask.borrow_mut() = Some((*request, mask.clone()));
+        }
+        mask
     }
 
     fn safety_depth_m(&self) -> Option<f64> {
@@ -478,22 +750,39 @@ fn wit_area(r: &MaskRequest) -> Option<wit::MaskArea> {
     })
 }
 
-/// The service's grid (row 0 north, 2 bits a cell with `check` 0, `land`
-/// 1, `open` 2, `open-uncharted` 3) as the engine's mask (row 0 south,
-/// its own codes). The grid hangs from the north edge, so the engine's
-/// south edge is `north - rows * cell`, which may lie past the asked
-/// south (those rows are `check` from the service).
-fn decode_mask(
+/// The east edge of an area, east of its west edge.
+fn east_of(a: &wit::MaskArea) -> f64 {
+    if a.east_deg > a.west_deg {
+        a.east_deg
+    } else {
+        a.east_deg + 360.0
+    }
+}
+
+/// How many cells cover `x` cell widths, a hair over a whole number taken
+/// as that number.
+fn snapped_cells(x: f64) -> f64 {
+    if (x - x.round()).abs() < 1e-9 {
+        x.round()
+    } else {
+        x.ceil()
+    }
+}
+
+/// Puts the service's answer for a block (row 0 north, 2 bits a cell with
+/// `check` 0, `land` 1, `open` 2, `open-uncharted` 3) into the engine's
+/// mask (row 0 south, its own codes). `None`: the answer is not what was
+/// asked. The cells are placed by the area, the size and the counts, so any
+/// difference puts land in the wrong place.
+fn decode_block(
     g: &wit::SafetyGrid,
-    engine_west_deg: f64,
     asked: &wit::MaskArea,
-    asked_cell_deg: f64,
-) -> Option<Mask> {
-    // What came back must be what was asked: the cells are placed by the
-    // area, the size and the counts, so any difference puts land in the
-    // wrong place. Then there is no mask, and every leg is checked.
+    block: &Block,
+    mask: &mut Mask,
+) -> Option<()> {
+    let cell_deg = mask.cell_deg();
     let near = |a: f64, b: f64| (a - b).abs() <= 1e-9;
-    if !near(g.cell_deg, asked_cell_deg)
+    if !near(g.cell_deg, cell_deg)
         || !near(g.area.south_deg, asked.south_deg)
         || !near(g.area.west_deg, asked.west_deg)
         || !near(g.area.north_deg, asked.north_deg)
@@ -501,35 +790,26 @@ fn decode_mask(
     {
         return None;
     }
-    let width = if asked.east_deg > asked.west_deg {
-        asked.east_deg - asked.west_deg
-    } else {
-        asked.east_deg + 360.0 - asked.west_deg
-    };
-    let height = asked.north_deg - asked.south_deg;
+    // The service rounds up; a count a hair over a whole number may also
+    // be taken as that number. Either places every cell the same.
     let count_ok = |n: u32, len: f64| {
-        let x = len / asked_cell_deg;
-        let n = f64::from(n);
-        let snapped = if (x - x.round()).abs() < 1e-9 {
-            x.round()
-        } else {
-            x.ceil()
-        };
-        n == snapped
+        let x = len / cell_deg;
+        f64::from(n) == x.ceil() || f64::from(n) == snapped_cells(x)
     };
-    if !count_ok(g.columns, width) || !count_ok(g.rows, height) {
+    if !count_ok(g.columns, east_of(asked) - asked.west_deg)
+        || !count_ok(g.rows, asked.north_deg - asked.south_deg)
+        || g.columns < block.columns
+        || g.rows < block.rows
+    {
         return None;
     }
-    let (columns, rows) = (g.columns, g.rows);
-    let cells = u64::from(columns) * u64::from(rows);
-    if cells == 0 || g.cells.len() as u64 != cells.div_ceil(4) {
+    let cells = u64::from(g.columns) * u64::from(g.rows);
+    if g.cells.len() as u64 != cells.div_ceil(4) {
         return None;
     }
-    let south = g.area.north_deg - f64::from(rows) * g.cell_deg;
-    let mut mask = Mask::new(south, engine_west_deg, g.cell_deg, columns, rows).ok()?;
-    for row in 0..rows {
-        for col in 0..columns {
-            let i = (u64::from(row) * u64::from(columns) + u64::from(col)) as usize;
+    for row in 0..block.rows {
+        for col in 0..block.columns {
+            let i = (u64::from(row) * u64::from(g.columns) + u64::from(col)) as usize;
             let code = (g.cells[i / 4] >> ((i % 4) * 2)) & 3;
             let cell = match code {
                 0 => Cell::Check,
@@ -537,8 +817,8 @@ fn decode_mask(
                 2 => Cell::Open,
                 _ => Cell::OpenUncharted,
             };
-            mask.set(col, rows - 1 - row, cell);
+            mask.set(block.col + col, mask.rows() - 1 - (block.row + row), cell);
         }
     }
-    Some(mask)
+    Some(())
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! B4: what is drawn on the chart. Pure functions: the isochrones as a
-//! timed layer (replaced at most once a second), the route (unchecked legs
-//! dashed in `caution`), the marks and gates.
+//! B4: what is drawn on the chart. Pure functions: the isochrones (replaced
+//! at most once a second), the route (unchecked legs dashed in `caution`),
+//! the marks and gates.
 
 mod common;
 
@@ -13,7 +13,7 @@ use isochrone::result::{Isochrone, Ring};
 use routing_plugin::job::{RoutePt, Summary, run_compute};
 use routing_plugin::layers::{
     IsoLayer, Mark, Place, Throttle, limit_features, place_features, routes_buttons,
-    routes_features,
+    routes_features, so_far_features,
 };
 use routing_plugin::routes::{Found, Routes};
 
@@ -69,52 +69,120 @@ fn the_layer_is_replaced_at_most_once_a_second() {
     assert!(t.ready(2.6));
 }
 
-#[test]
-fn how_long_to_wait_before_the_last_replacement() {
-    let mut t = Throttle::new(1.0);
-    assert_eq!(t.wait_s(0.0), 0.0, "nothing sent yet: no wait");
-    assert!(t.ready(10.0));
-    let w = t.wait_s(10.25);
-    assert!((w - 0.75).abs() < 1e-9, "{w}");
-    assert_eq!(t.wait_s(12.0), 0.0);
-}
-
 // -------------------------------------------------------------- isochrones
 
 #[test]
-fn each_front_is_a_line_with_the_time_range_until_the_next() {
+fn each_front_is_a_line() {
     let mut l = IsoLayer::new();
     l.push(&iso(0, vec![ring(8, 0.1)]));
     l.push(&iso(1, vec![ring(8, 0.2)]));
     l.push(&iso(3, vec![ring(8, 0.3)]));
     let f = l.features();
     assert_eq!(f.len(), 3);
-    assert_eq!((f[0].from_ms, f[0].to_ms), (T0, T0 + H));
-    assert_eq!((f[1].from_ms, f[1].to_ms), (T0 + H, T0 + 3 * H));
-    // the newest lasts one step
-    assert_eq!((f[2].from_ms, f[2].to_ms), (T0 + 3 * H, T0 + 4 * H));
     // a ring is closed
-    assert_eq!(line_points(&f[0].feature), 9);
+    assert_eq!(line_points(&f[0]), 9);
+}
+
+/// Role, style, width, label and id of a line.
+fn look(f: &Feature) -> (ColourRole, LineStyle, f32, Option<String>, Option<String>) {
+    match &f.geometry {
+        Geometry::Polyline(p) => (f.role, p.style, p.width_mm, p.label.clone(), f.id.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Fronts of `n` hours; front `h` is the ring round 50°N of radius
+/// `0.01 (h + 1)`.
+fn fronts(n: i64) -> IsoLayer {
+    let mut l = IsoLayer::new();
+    for h in 0..n {
+        l.push(&iso(h, vec![ring(4, 0.01 * (h + 1) as f64)]));
+    }
+    l
+}
+
+/// Which fronts of [`fronts`] are drawn, in the order drawn.
+fn hours_drawn(f: &[Feature]) -> Vec<i64> {
+    f.iter()
+        .map(|f| match &f.geometry {
+            // the second point of a ring of four is its northmost
+            Geometry::Polyline(p) => ((p.points[1].lat_deg - 50.0) / 0.01).round() as i64 - 1,
+            other => panic!("{other:?}"),
+        })
+        .collect()
 }
 
 #[test]
-fn fronts_use_the_ramp_and_every_sixth_hour_is_labelled() {
-    let mut l = IsoLayer::new();
-    for h in 0..=13 {
-        l.push(&iso(h, vec![ring(6, 0.05 * (h + 1) as f64)]));
+fn the_newest_front_stands_out_and_the_older_ones_are_faint() {
+    let f = fronts(20).features();
+    let (newest, older) = f.split_last().unwrap();
+    let (role, style, width, label, id) = look(newest);
+    assert!(matches!(role, ColourRole::Secondary) && matches!(style, LineStyle::Solid));
+    assert_eq!((width, label, id), (0.55, None, None));
+    for o in older {
+        let (role, style, width, label, id) = look(o);
+        assert!(matches!(role, ColourRole::Muted) && matches!(style, LineStyle::Solid));
+        assert_eq!((width, label, id), (0.25, None, None));
     }
+}
+
+#[test]
+fn at_most_twelve_older_fronts_are_kept_every_kth_from_the_start() {
+    let every = |k: i64, last_older: i64, newest: i64| {
+        let mut v: Vec<i64> = (0..=last_older).step_by(k as usize).collect();
+        v.push(newest);
+        v
+    };
+    for (n, k) in [(1, 1), (13, 1), (14, 2), (25, 2), (26, 4), (49, 4), (50, 8)] {
+        let drawn = hours_drawn(&fronts(n).features());
+        assert_eq!(drawn, every(k, n - 2, n - 1), "{n} fronts");
+        assert!(drawn.len() <= 13, "{n}");
+    }
+}
+
+#[test]
+fn the_best_way_so_far_is_one_dotted_line_on_top() {
+    let mut l = fronts(3);
+    let way = [ll(50.0, -5.0), ll(50.1, -4.9), ll(50.2, -4.8)];
+    l.set_track(&way);
     let f = l.features();
-    let labels: Vec<_> = f
-        .iter()
-        .filter_map(|t| match &t.feature.geometry {
-            Geometry::Polyline(p) => p.label.clone(),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(labels, ["+6h", "+12h"]);
-    assert!(matches!(f[0].feature.role, ColourRole::Ramp0));
-    assert!(matches!(f[1].feature.role, ColourRole::Ramp1));
-    assert!(matches!(f[10].feature.role, ColourRole::Ramp0), "it cycles");
+    assert_eq!(f.len(), 4);
+    let top = f.last().unwrap();
+    let (role, style, width, label, id) = look(top);
+    assert!(matches!(role, ColourRole::Primary) && matches!(style, LineStyle::Dot));
+    assert_eq!((width, label, id), (0.7, None, None));
+    assert_eq!(line_points(top), 3);
+    // nothing else is dotted
+    for o in &f[..3] {
+        assert!(!matches!(look(o).1, LineStyle::Dot));
+    }
+}
+
+#[test]
+fn nothing_to_draw_is_no_features() {
+    assert!(IsoLayer::new().features().is_empty());
+    let mut l = IsoLayer::new();
+    let mut hole = ring(6, 0.05);
+    hole.inverted = true;
+    l.push(&iso(0, vec![hole]));
+    l.set_track(&[ll(50.0, -5.0)]);
+    assert!(l.features().is_empty(), "a hole and one point");
+    l.set_track(&[ll(50.0, -5.0), ll(50.1, -5.0)]);
+    assert_eq!(l.features().len(), 1);
+}
+
+#[test]
+fn a_new_front_is_never_drawn_with_an_old_way() {
+    let mut l = fronts(1);
+    l.set_track(&[ll(50.0, -5.0), ll(50.1, -5.0)]);
+    assert_eq!(l.features().len(), 2);
+    // the same front again keeps its way
+    l.push(&iso(0, vec![ring(4, 0.01)]));
+    assert_eq!(l.features().len(), 2);
+    l.push(&iso(1, vec![ring(4, 0.02)]));
+    let f = l.features();
+    assert_eq!(f.len(), 2, "two fronts, no way yet");
+    assert!(f.iter().all(|f| !matches!(look(f).1, LineStyle::Dot)));
 }
 
 #[test]
@@ -134,17 +202,16 @@ fn holes_are_left_out_and_big_rings_are_thinned() {
     l.push(&iso(0, vec![ring(5000, 0.5), hole]));
     let f = l.features();
     assert_eq!(f.len(), 1, "the hole is not drawn");
-    assert!(line_points(&f[0].feature) <= 201);
-    assert!(line_points(&f[0].feature) >= 100);
+    assert!(line_points(&f[0]) <= 201);
+    assert!(line_points(&f[0]) >= 100);
 }
 
 #[test]
-fn a_front_with_many_rings_is_many_features_with_the_same_range() {
+fn a_front_with_many_rings_is_many_features() {
     let mut l = IsoLayer::new();
     l.push(&iso(0, vec![ring(8, 0.1), ring(8, 0.3)]));
     let f = l.features();
     assert_eq!(f.len(), 2);
-    assert_eq!(f[0].from_ms, f[1].from_ms);
 }
 
 // ------------------------------------------------------------------ routes
@@ -440,6 +507,35 @@ fn six_long_routes_fit_the_layer_limits() {
         }
     }
     assert!(bytes < 16 << 20, "{bytes}");
+}
+
+// -------------------------------------------------- while more are searched
+
+#[test]
+fn routes_found_so_far_are_all_thin_each_with_its_letter_and_no_boat() {
+    let mut r = routes(&[&[3, 4], &[]]);
+    r.pick('B');
+    let found: Vec<&Found> = r.all().iter().collect();
+    let f = so_far_features(&found);
+    assert!(lines(&f).iter().all(|l| l.width_mm <= 0.5), "none bold");
+    assert_eq!(letters(&f), ["A", "B"]);
+    assert!(
+        !f.iter()
+            .any(|t| matches!(t.feature.geometry, Geometry::Point(_))),
+        "no boat"
+    );
+    // unchecked legs stay dashed
+    assert!(
+        of(&f, 'A')
+            .iter()
+            .any(|l| l.dash && matches!(l.role, ColourRole::Caution))
+    );
+    assert!(f.iter().all(|t| t.from_ms < T0 && t.to_ms > T0 + 1000 * H));
+    // one route has its letter too, and only the routes given are drawn
+    let one = so_far_features(&found[1..]);
+    assert_eq!(letters(&one), ["B"]);
+    assert!(of(&one, 'A').is_empty());
+    assert!(so_far_features(&[]).is_empty());
 }
 
 // ------------------------------------------------------------ marks, gates

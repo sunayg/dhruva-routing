@@ -344,6 +344,7 @@ fn a_cancelled_run_is_not_a_result_and_leaves_the_state_as_it_was() {
 fn search_lines_go_when_the_run_ends() {
     let mut r = rig("lines", None);
     // an error: there is no wind yet
+    r.kit.command("test-isochrones", &[]).unwrap();
     compute(&mut r.kit, 1, &uniform_w_spec("")).unwrap_err();
     assert!(r.kit.layer("isochrones").is_none());
     seed(&mut r.kit, "gfs-00", RUN_MS);
@@ -355,8 +356,81 @@ fn search_lines_go_when_the_run_ends() {
     );
     assert!(r.kit.layer("isochrones").is_none(), "and are gone");
     assert!(r.kit.layer("route").is_some(), "the route stays");
+    r.kit.command("test-isochrones", &[]).unwrap();
+    assert!(r.kit.layer("isochrones").is_some());
     r.kit.cancel_job(3);
     let s = compute(&mut r.kit, 3, &uniform_w_spec("")).unwrap();
     assert_eq!(s.status, "cancelled");
     assert!(r.kit.layer("isochrones").is_none());
+}
+
+/// The app draws a feature with a time range only when the chart time is in
+/// it, and the chart shows now: the isochrones have no range.
+#[test]
+fn isochrones_show_whatever_the_chart_time_is() {
+    let mut r = rig("untimed", None);
+    r.kit.command("test-isochrones", &[]).unwrap();
+    let l = r.kit.layer("isochrones").expect("drawn");
+    assert!(!l.features.is_empty());
+    assert_eq!(l.times, [], "a plain layer");
+}
+
+#[test]
+fn search_lines_go_when_a_run_that_drew_them_gets_nowhere() {
+    // land all round the start: a few fronts, then no point can move
+    let rect = |lon0: f64, lat0: f64, lon1: f64, lat1: f64| json!({"type":"Polygon","coordinates":[[[lon0,lat0],[lon1,lat0],[lon1,lat1],[lon0,lat1],[lon0,lat0]]]});
+    let mut features = vec![
+        json!({"type":"Feature","properties":{"kind":"coverage","chart":"enc","finest":5},"geometry":rect(-8.0,48.0,-2.0,52.0)}),
+    ];
+    for g in [
+        rect(-5.05, 50.02, -4.95, 50.05),
+        rect(-5.05, 49.95, -4.95, 49.98),
+        rect(-4.98, 49.95, -4.95, 50.05),
+        rect(-5.05, 49.95, -5.02, 50.05),
+    ] {
+        features.push(
+            json!({"type":"Feature","properties":{"kind":"land","chart":"enc"},"geometry":g}),
+        );
+    }
+    let charts = json!({"type":"FeatureCollection","features":features}).to_string();
+    let mut r = rig("shutin", Some(charts));
+    seed(&mut r.kit, "gfs-00", RUN_MS);
+    let s = compute(&mut r.kit, 1, &uniform_w_spec(""));
+    assert_eq!(status(&mut r.kit), "none", "{s:?}");
+    assert!(r.kit.layer_replacements("isochrones") >= 1, "drawn");
+    assert!(r.kit.layer("isochrones").is_none(), "and gone");
+}
+
+/// A job of the routes `specs`.
+fn compare(kit: &mut Kit, job: u64, specs: &[String]) {
+    let runs = format!(r#"{{"runs":[{}]}}"#, specs.join(","));
+    kit.job(job, "compute", &[("spec", Value::Text(runs))])
+        .unwrap();
+}
+
+/// Each route of a comparison shows as soon as it is found, the last with
+/// the finished picture. The kit sees only how often the layer was set.
+#[test]
+fn a_comparison_draws_the_routes_it_has_while_it_searches_for_the_next() {
+    let mut r = rig("compare", None);
+    seed(&mut r.kit, "gfs-00", RUN_MS);
+    compare(&mut r.kit, 1, &[uniform_w_spec("")]);
+    assert_eq!(
+        r.kit.layer_replacements("route"),
+        1,
+        "one route: at the end"
+    );
+    let three: Vec<String> = (0..3).map(|i| spec_at(T0 + i * 3_600_000, "")).collect();
+    compare(&mut r.kit, 2, &three);
+    assert_eq!(r.kit.layer_replacements("route"), 1 + 3);
+    let l = r.kit.layer("route").expect("drawn");
+    assert!(!r.kit.chart_buttons().is_empty());
+    assert!(format!("{l:?}").contains("Boat"), "the finished picture");
+    // the second run gets nowhere: the finished picture is still drawn
+    let mut bad: Vec<String> = three.clone();
+    bad[1] = uniform_w_spec("").replace("cruiser-35ft.pol", "gone.pol");
+    bad.truncate(2);
+    compare(&mut r.kit, 3, &bad);
+    assert_eq!(r.kit.layer_replacements("route"), 1 + 3 + 2);
+    assert!(!r.kit.chart_buttons().is_empty());
 }

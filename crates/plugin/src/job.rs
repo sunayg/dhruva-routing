@@ -28,7 +28,7 @@ use dhruva_plugin_sdk::dhruva::plugin::chart_query::{
 };
 use dhruva_plugin_sdk::dhruva::plugin::fields::{Bbox, FieldInfo, GridSet};
 use dhruva_plugin_sdk::dhruva::plugin::types::HostError;
-use dhruva_plugin_sdk::prelude::timed_layers::TimedFeature;
+use dhruva_plugin_sdk::prelude::Feature;
 use isochrone::config::{BoatModel, Config, Step};
 use isochrone::geo::{LatLon, gc_distance_nm};
 use isochrone::hazards::Hazards;
@@ -38,6 +38,7 @@ use isochrone::result::{BlockReason, Finish, FuelField, RoutePoint, Warning};
 use isochrone::weather::Weather;
 use polar::{Boat, Polar, PowerProfile};
 use serde::{Deserialize, Serialize};
+use std::cell::{Cell, RefCell};
 use trip::{CALM_MPS, Leave, PointKind, Settings, Side, Trip, TripStatus, TripWarning, Waypoint};
 
 /// What a running job can do: say how it is going, ask whether to stop,
@@ -53,9 +54,9 @@ pub trait JobIo {
     fn elapsed_s(&self) -> f64;
     /// Waits. The real one checks for cancel in slices.
     fn sleep_ms(&self, ms: u64);
-    /// Replaces the isochrone layer (a timed layer). Called at most once a
+    /// Replaces the isochrone layer (a plain layer). Called at most once a
     /// second. The default shows nothing.
-    fn show_isochrones(&self, _features: Vec<TimedFeature>) {}
+    fn show_isochrones(&self, _features: Vec<Feature>) {}
 }
 
 /// Everything the job needs from the host.
@@ -955,13 +956,15 @@ struct Part<'a, H: Host> {
     index: usize,
     of: usize,
     started_s: f64,
+    /// The last thing the search itself said.
+    searched: RefCell<Option<(Option<f32>, String)>>,
+    /// This run has search lines on the chart.
+    drawn: Cell<bool>,
 }
 
-impl<H: Host> JobIo for Part<'_, H> {
-    fn cancelled(&self) -> bool {
-        self.host.cancelled()
-    }
-    fn report(&self, fraction: Option<f32>, line: &str) {
+impl<H: Host> Part<'_, H> {
+    /// A report of this run as a part of the job's.
+    fn say(&self, fraction: Option<f32>, line: &str) {
         if self.of == 1 {
             return self.host.report(fraction, line);
         }
@@ -971,13 +974,33 @@ impl<H: Host> JobIo for Part<'_, H> {
             &text::finding_route(self.index + 1, self.of),
         );
     }
+}
+
+impl<H: Host> JobIo for Part<'_, H> {
+    fn cancelled(&self) -> bool {
+        self.host.cancelled()
+    }
+    fn report(&self, fraction: Option<f32>, line: &str) {
+        if line == CHECKING_CHARTS {
+            // Busy charts in the middle of a search: the row still gets a
+            // word, but the bar keeps its place.
+            let searched = self.searched.borrow();
+            if let Some((f, l)) = searched.as_ref() {
+                return self.say(*f, l);
+            }
+        } else if line != LOADING_WEATHER {
+            *self.searched.borrow_mut() = Some((fraction, line.to_string()));
+        }
+        self.say(fraction, line);
+    }
     fn elapsed_s(&self) -> f64 {
         self.host.elapsed_s() - self.started_s
     }
     fn sleep_ms(&self, ms: u64) {
         self.host.sleep_ms(ms);
     }
-    fn show_isochrones(&self, features: Vec<TimedFeature>) {
+    fn show_isochrones(&self, features: Vec<Feature>) {
+        self.drawn.set(!features.is_empty());
         self.host.show_isochrones(features);
     }
 }
@@ -1049,8 +1072,17 @@ pub fn run_batch<H: Host>(
             index,
             of,
             started_s: host.elapsed_s(),
+            searched: RefCell::new(None),
+            drawn: Cell::new(false),
         };
-        match run_one(&part, spec) {
+        let ran = run_one(&part, spec);
+        // The search is over, however it ended: its lines go now, before
+        // the route is shown beside them or the next run's first lines,
+        // which can be long in coming.
+        if part.drawn.get() {
+            host.show_isochrones(Vec::new());
+        }
+        match ran {
             Ok(done) => {
                 each(index, &done);
                 if done.summary.status == "cancelled" {
@@ -1217,8 +1249,6 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
         .collect();
     settings.budget_bytes = engine_budget_bytes(weather.bytes);
     let out = trip::plan(&trip, &settings, &weather, &hazards, &mut reporter);
-    // the fronts made last, even if the run was cancelled
-    reporter.finish();
 
     if let TripStatus::Invalid(t) | TripStatus::Unsupported(t) = &out.status {
         return Err(text::cannot_run(t));

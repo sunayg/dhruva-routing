@@ -57,7 +57,7 @@ fn from_and_to_are_marked_when_set_and_never_the_boat() {
 }
 
 #[test]
-fn each_stop_is_a_dot_with_its_name_and_a_gate_has_none() {
+fn each_stop_is_a_dot_with_its_name_and_a_gate_until_it_is_a_line() {
     let env = ready_env();
     let mut m = Model::new();
     add(&mut m, &env, FIRST, None, "via");
@@ -72,8 +72,24 @@ fn each_stop_is_a_dot_with_its_name_and_a_gate_has_none() {
             ("stop1", "Cowes"),
             ("stop2", "East buoy"),
             ("stop3", "Point 4"),
+            ("stop4", "Point 5"),
         ])
     );
+    // its second place makes the gate a line, which needs no dot
+    m.act(&env, "stops", UiAction::PickRow("stop4".into()));
+    m.act(
+        &env,
+        "second",
+        place(
+            Pos {
+                lat_deg: 50.01,
+                lon_deg: -4.2,
+            },
+            None,
+        ),
+    );
+    assert_eq!(m.places(&env).len(), 4);
+    m.act(&env, "back", UiAction::Press);
     assert!(matches!(one(&m, &env, "stop1").symbol, PluginSymbol::Dot));
     // the round marks keep their circles
     let circles = m

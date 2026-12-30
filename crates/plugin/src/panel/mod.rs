@@ -1000,7 +1000,7 @@ impl Model {
         out
     }
 
-    /// The places to mark: From, To and each stop but the gates. A start at
+    /// The places to mark: From, To and each stop but a whole gate. A start at
     /// the boat is marked only for a route found: the boat has moved on.
     pub fn places(&self, env: &Env) -> Vec<Place> {
         let route = self.shown_route(&env.routes);
@@ -1036,7 +1036,8 @@ impl Model {
             out.push(place("to".into(), at, PluginSymbol::Flag, name, v));
         }
         for (i, r) in self.shown_rows(&env.routes).iter().enumerate() {
-            if r.kind != StopKind::Gate {
+            // a gate is a line once it has both ends
+            if r.kind != StopKind::Gate || r.b.is_none() {
                 let name = r.name(i).chars().take(MAX_NAME_CHARS).collect();
                 let (id, v) = (format!("stop{i}"), env.verdict_at(r.kind, r.at));
                 out.push(place(id, r.at, PluginSymbol::Dot, name, v));

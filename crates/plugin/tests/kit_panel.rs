@@ -1198,7 +1198,7 @@ fn routes_are_compared_picked_saved_and_removed_in_the_app() {
 }
 
 #[test]
-fn the_layer_is_not_sent_faster_than_once_a_second() {
+fn a_job_sends_the_routes_once_for_each_route_it_makes() {
     let d = dir("kp-rate");
     let mut kit = ready(&d);
     leave_at(&mut kit, T0);
@@ -1216,8 +1216,10 @@ fn the_layer_is_not_sent_faster_than_once_a_second() {
             .expect("the job ran"),
     );
     assert_ne!(said, "1 routes found", "{said}");
-    // one job, however many routes it makes: the chart's lines once
-    assert_eq!(kit.layer_replacements("route"), before + 1);
+    // each route as it is found, the last with the finished picture
+    let made: u32 = said.split(' ').next().unwrap().parse().unwrap();
+    assert!(made > 1, "{said}");
+    assert_eq!(kit.layer_replacements("route"), before + made);
 }
 
 #[test]

@@ -471,11 +471,36 @@ fn closest_node(goal: &Goal, isos: &[Isochrone], fronts: &[Front]) -> Option<u32
 }
 
 fn nearest_nm(iso: &Isochrone, goal: &Goal) -> f64 {
-    iso.rings
-        .iter()
-        .flat_map(|r| r.points.iter())
-        .map(|&p| goal.inverse_nm(p))
-        .fold(f64::INFINITY, |a, b| if b < a { b } else { a })
+    nearest(iso, goal).0
+}
+
+/// The distance to the goal of the front's nearest point, and that point's
+/// node. Infinite and `None` with no point to measure.
+fn nearest(iso: &Isochrone, goal: &Goal) -> (f64, Option<u32>) {
+    let mut best = (f64::INFINITY, None);
+    for ring in &iso.rings {
+        for (&p, &id) in ring.points.iter().zip(&ring.nodes) {
+            let d = goal.inverse_nm(p);
+            if d.is_finite() && d < best.0 {
+                best = (d, Some(id));
+            }
+        }
+    }
+    best
+}
+
+/// The way from the start to node `id`, start first, back along the parents
+/// (never more points than there are nodes).
+fn track_to(nodes: &[Node], id: u32) -> Vec<LatLon> {
+    let mut track: Vec<LatLon> = std::iter::successors(nodes.get(id as usize), |n| {
+        // NO_NODE is past every node
+        nodes.get(n.parent as usize)
+    })
+    .take(nodes.len())
+    .map(|n| n.at)
+    .collect();
+    track.reverse();
+    track
 }
 
 /// What a pool of `fan` more points needs in the moment it grows.
@@ -602,6 +627,7 @@ fn mask_request(
                 east_deg: west + (cols - 0.25) * cell,
                 cell_deg: cell,
                 options,
+                passage: (s, e),
             });
         }
         cell *= (cells / MAX_MASK_CELLS as f64).sqrt() * 1.01;
@@ -812,26 +838,35 @@ pub fn route(
         }};
     }
 
-    let finish_step =
-        |k: u32, isos: &[Isochrone], work: &Work, last_report: &mut u64, ctl: &mut dyn Control| {
-            let nm = isos.last().map_or(total_nm, |i| nearest_nm(i, &goal));
-            let fraction = if total_nm > 0.0 && nm.is_finite() {
-                (1.0 - nm / total_nm).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            if let Some(iso) = isos.last() {
-                ctl.isochrone(iso);
-            }
-            ctl.progress(&Progress {
-                step: k,
-                time_ms: isos.last().map_or(req.departure_ms, |i| i.time_ms),
-                fraction,
-                nm_to_go: nm,
-                candidates: work.candidates,
-            });
-            *last_report = work.candidates;
+    let finish_step = |k: u32,
+                       isos: &[Isochrone],
+                       nodes: &[Node],
+                       work: &Work,
+                       last_report: &mut u64,
+                       ctl: &mut dyn Control| {
+        let (nm, node) = isos.last().map_or((total_nm, None), |i| nearest(i, &goal));
+        let fraction = if total_nm > 0.0 && nm.is_finite() {
+            (1.0 - nm / total_nm).clamp(0.0, 1.0)
+        } else {
+            0.0
         };
+        if let Some(iso) = isos.last() {
+            ctl.isochrone(iso);
+        }
+        // inside step `k` the newest front is still `k - 1`, shown before
+        let new_front = isos.len() == k as usize + 1;
+        if let Some(id) = node.filter(|_| new_front) {
+            ctl.best_so_far(&track_to(nodes, id));
+        }
+        ctl.progress(&Progress {
+            step: k,
+            time_ms: isos.last().map_or(req.departure_ms, |i| i.time_ms),
+            fraction,
+            nm_to_go: nm,
+            candidates: work.candidates,
+        });
+        *last_report = work.candidates;
+    };
 
     let finish: Finish;
     loop {
@@ -904,7 +939,7 @@ pub fn route(
             stored += iso_bytes(&iso);
             isos.push(iso);
             work.isochrones = 1;
-            finish_step(0, &isos, &work, &mut last_report, ctl);
+            finish_step(0, &isos, &nodes, &work, &mut last_report, ctl);
             continue;
         }
 
@@ -1000,7 +1035,7 @@ pub fn route(
                     );
                     // progress and cancel every 2,000 headings
                     if work.candidates - last_report + fan > 2000 {
-                        finish_step(k, &isos, &work, &mut last_report, ctl);
+                        finish_step(k, &isos, &nodes, &work, &mut last_report, ctl);
                         if ctl.cancelled() {
                             return Err(cancelled!());
                         }
@@ -1300,7 +1335,7 @@ pub fn route(
         let after = held!(&pool);
         live = Live { pool, roots };
         check!(k, after);
-        finish_step(k, &isos, &work, &mut last_report, ctl);
+        finish_step(k, &isos, &nodes, &work, &mut last_report, ctl);
         if contains {
             finish = Finish::Reached;
             break;
