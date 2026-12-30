@@ -137,6 +137,15 @@ fn shut_off(o: &mut Outcome, end: LatLon, config: &Config, hazards: &dyn Hazards
     o.warnings.retain(|w| *w != Warning::ArrivalEstimated);
 }
 
+/// What a run's result holds while another is made, bytes.
+fn held_by(o: &Outcome) -> u64 {
+    o.isochrones
+        .iter()
+        .map(isochrone_bytes)
+        .sum::<u64>()
+        .saturating_add(o.route.len() as u64 * ROUTE_POINT_BYTES)
+}
+
 fn add_work(to: &mut Work, w: Work) {
     to.isochrones += w.isochrones;
     to.candidates += w.candidates;
@@ -630,6 +639,9 @@ pub fn plan(
                 && (req.config.max_diverted_course_deg < 180.0 || step != req.config.step)
                 && !becalmed
             {
+                // the first result is kept, so what it holds is not free
+                first.isochrones = thin_all(&first.isochrones);
+                req.budget_bytes = req.budget_bytes.saturating_sub(held_by(first));
                 req.config.step = step;
                 req.config.max_diverted_course_deg = 180.0;
                 ctl.leg_again(k);
@@ -934,4 +946,55 @@ pub fn plan(
         out.draft.note = crate::thin::draft_note(trip, &out.points, Some(&entry));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use isochrone::result::Ring;
+
+    #[test]
+    fn a_kept_result_counts_its_fronts_and_route() {
+        let at = LatLon {
+            lat_deg: 0.0,
+            lon_deg: 0.0,
+        };
+        let iso = Isochrone {
+            time_ms: 0,
+            delta_s: 60.0,
+            rings: vec![Ring {
+                inverted: false,
+                parent: None,
+                points: vec![at; 10],
+                nodes: vec![0; 10],
+            }],
+        };
+        let point = RoutePoint {
+            node: None,
+            depth: 0,
+            time_ms: 0,
+            at,
+            leg: None,
+            fuel_used_l: None,
+            tacked: false,
+            jibed: false,
+            sail_plan_changed: false,
+            depth_unchecked: false,
+            data_mask: 0,
+        };
+        let o = Outcome {
+            finish: Finish::Reached,
+            isochrones: vec![iso.clone(), iso.clone()],
+            route: vec![point; 3],
+            arrival_ms: None,
+            warnings: Vec::new(),
+            counts: Counts::default(),
+            work: Work::default(),
+            route_check: None,
+        };
+        assert_eq!(
+            held_by(&o),
+            2 * isochrone_bytes(&iso) + 3 * ROUTE_POINT_BYTES
+        );
+    }
 }
