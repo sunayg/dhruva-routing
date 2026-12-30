@@ -203,12 +203,15 @@ pub fn route_letter(l: char) -> String {
 }
 pub const FIND_AGAIN: &str = "Find again";
 pub const FIND_ALL_AGAIN: &str = "Find them all again";
-pub const ARRIVE: &str = "Arrive";
+/// Over an arrival, which is rounded up to 5 minutes.
+pub const ARRIVE_ABOUT: &str = "Arrive about";
+/// The chart button's, with one route.
+pub const ARRIVES_ABOUT: &str = "Arrives about";
 pub const FORECAST_ENDS: &str = "Forecast ends";
 pub const TIME: &str = "Time";
 pub const DISTANCE: &str = "Distance";
 /// The list's headings.
-pub const HEADS: &str = "Leave|Arrive|Time|Top wind";
+pub const HEADS: &str = "Leave|Arrive about|Time|Top wind";
 /// In a column that has nothing to say.
 pub const NONE_HERE: &str = "–";
 /// "7 h 5 min"; past two days the minutes say nothing.
@@ -221,7 +224,7 @@ pub fn duration(min: i64) -> String {
 }
 /// The chart button.
 pub fn routes_arrive(n: usize, picked: char) -> String {
-    format!("{n} routes, {picked} arrives")
+    format!("{n} routes, {picked} arrives about")
 }
 pub const ROUTE_PART_WAY: &str = "Route, part way";
 pub fn routes_part_way(n: usize, picked: char) -> String {
@@ -485,6 +488,27 @@ pub fn night_departure(name: &str) -> String {
 pub fn legs_past(first: usize, last: usize) -> String {
     format!("Legs {first}–{last} past forecast")
 }
+/// A saved route's name, from what the trip's ends are called.
+pub fn route_between(from: &str, to: &str) -> String {
+    format!("{from} to {to}")
+}
+pub fn route_to(to: &str) -> String {
+    format!("Weather route to {to}")
+}
+pub fn route_from(from: &str) -> String {
+    format!("Weather route from {from}")
+}
+/// A nameless end, to the whole minute: "50°45′N 1°18′W".
+pub fn whole_minutes(lat_deg: f64, lon_deg: f64) -> String {
+    let lon_deg = (lon_deg + 180.0).rem_euclid(360.0) - 180.0;
+    // rounded as minutes, so that 60 of them make the next degree
+    let part = |deg: f64, plus: char, minus: char| {
+        let min = (deg.abs() * 60.0).round() as u32;
+        let side = if deg < 0.0 && min > 0 { minus } else { plus };
+        format!("{}°{:02}′{side}", min / 60, min % 60)
+    };
+    format!("{} {}", part(lat_deg, 'N', 'S'), part(lon_deg, 'E', 'W'))
+}
 /// A route the forecast cut short does not arrive: how far short.
 pub fn draft_note_short(short_nm: Option<f64>) -> String {
     match short_nm {
@@ -670,7 +694,8 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("REMOVE_THIS", REMOVE_THIS),
         c("FIND_AGAIN", FIND_AGAIN),
         c("FIND_ALL_AGAIN", FIND_ALL_AGAIN),
-        c("ARRIVE", ARRIVE),
+        c("ARRIVE_ABOUT", ARRIVE_ABOUT),
+        c("ARRIVES_ABOUT", ARRIVES_ABOUT),
         c("FORECAST_ENDS", FORECAST_ENDS),
         c("TIME", TIME),
         c("DISTANCE", DISTANCE),
@@ -724,6 +749,10 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("stops_short_of", stops_short_of(7.0)),
         ("wind_named", wind_named("ICON 06Z")),
         ("stops_short", stops_short(7.0, "Roscoff")),
+        ("route_between", route_between("Cowes", "Yarmouth")),
+        ("route_to", route_to("Yarmouth")),
+        ("route_from", route_from("Cowes")),
+        ("whole_minutes", whole_minutes(50.75, -1.3)),
         ("apart", APART[0].to_string()),
         ("find_more", find_more(4)),
         ("same_trip_with", same_trip_with("ICON 06Z")),

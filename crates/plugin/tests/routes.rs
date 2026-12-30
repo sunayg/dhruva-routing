@@ -179,7 +179,7 @@ fn routes_come_back_after_a_restart() {
 }
 
 #[test]
-fn a_draft_is_answered_once_by_its_id_and_approved_is_kept() {
+fn a_draft_is_answered_by_its_id_and_approved_is_kept() {
     let files = MemFiles::new();
     let mut r = Routes::default();
     r.add(found(&summary(), 0, 8, 12.0)).unwrap();
@@ -197,7 +197,8 @@ fn a_draft_is_answered_once_by_its_id_and_approved_is_kept() {
             .map(|f| (f.draft.clone(), f.saved))
             .collect::<Vec<_>>()
     };
-    assert_eq!(of(&r), [(None, true), (None, false)]);
+    // an approved one's id stays, for an undo
+    assert_eq!(of(&r), [(Some("d1".to_string()), true), (None, false)]);
     r.set_draft('B', "d3".into());
     r.save(&files).unwrap();
     // drafts are gone with a restart; what was approved is still saved
@@ -291,4 +292,23 @@ fn one_run_for_two_routes_leaves_one() {
     assert_eq!(letters(&r), ['A', 'C']);
     assert_eq!(r.all()[0].summary.departure_ms, T0 + 9 * H);
     assert_eq!(r.picked().unwrap().letter, 'A');
+}
+
+#[test]
+fn an_approved_draft_can_be_undone_until_a_restart() {
+    let files = MemFiles::new();
+    let mut r = Routes::default();
+    r.add(found(&summary(), 0, 8, 12.0)).unwrap();
+    r.set_draft('A', "d1".into());
+    assert!(r.draft_answered("d1", true));
+    r.save(&files).unwrap();
+    // the id is not kept: after a restart the route stays saved
+    let mut back = Routes::load(&files);
+    assert!(!back.draft_answered("d1", false));
+    assert!(back.all()[0].saved);
+    // another draft's end changes nothing
+    assert!(!r.draft_answered("d2", false));
+    assert!(r.all()[0].saved);
+    assert!(r.draft_answered("d1", false));
+    assert!(!r.all()[0].saved && r.all()[0].draft.is_none());
 }

@@ -163,7 +163,7 @@ fn the_figures_are_arrive_time_and_distance_typed() {
         .iter()
         .map(|r| r.title.as_str())
         .collect();
-    assert_eq!(titles, ["Arrive", "Time", "Distance"]);
+    assert_eq!(titles, ["Arrive about", "Time", "Distance"]);
     assert!(matches!(value(&t, "figures", "arrive"), Some(Cell::Time(a)) if a == T0 + 7 * H));
     assert!(matches!(value(&t, "figures", "time"), Some(Cell::Text(t)) if t == "7 h"));
     assert!(matches!(
@@ -211,7 +211,7 @@ fn an_arrival_is_never_rounded_earlier() {
     assert!(
         matches!(value(&t, "figures", "arrive"), Some(Cell::Time(a)) if a == T0 + 7 * H + 5 * MIN)
     );
-    assert!(matches!(value(&t, "figures", "time"), Some(Cell::Text(t)) if t == "7 h 5 min"));
+    assert!(matches!(value(&t, "figures", "time"), Some(Cell::Text(t)) if t == "7 h 2 min"));
 }
 
 #[test]
@@ -250,7 +250,7 @@ fn a_stop_shows_when_it_is_reached_and_left() {
         p.kind = "stop".into();
         p.name = Some("Cowes".into());
         p.stay_s = Some(12 * 3600);
-        p.time_ms = T0 + 2 * H + 1;
+        p.time_ms = T0 + 2 * H + MIN;
         f.summary.draft.points.insert(1, p);
     });
     let t = page(&env);
@@ -259,7 +259,24 @@ fn a_stop_shows_when_it_is_reached_and_left() {
     let a = T0 + 2 * H + 5 * MIN;
     assert_eq!(
         detail(&t, "stopsat", "s0"),
-        format!("Arrive, <{a}>, leave, <{}>", a + 12 * H)
+        // it leaves when the plan does, not 12 h after the rounded arrival
+        format!("Arrive about, <{a}>, leave, <{}>", T0 + 14 * H + MIN)
+    );
+}
+
+#[test]
+fn a_stop_never_reads_as_left_before_it_is_reached() {
+    let env = env_one(|f| {
+        let mut p = f.summary.draft.points[0].clone();
+        p.kind = "stop".into();
+        p.stay_s = Some(0);
+        p.time_ms = T0 + 2 * H + MIN;
+        f.summary.draft.points.insert(1, p);
+    });
+    let a = T0 + 2 * H + 5 * MIN;
+    assert_eq!(
+        detail(&page(&env), "stopsat", "s0"),
+        format!("Arrive about, <{a}>, leave, <{a}>")
     );
 }
 
@@ -367,6 +384,108 @@ fn a_kept_route_can_be_changed_after_a_restart() {
     assert!(has(&m.tree(&env), "find"));
 }
 
+#[test]
+fn the_trip_time_is_the_real_one_not_the_rounded_arrivals() {
+    // arrives 33 min after leaving, as the saved route says
+    let env = env_one(|f| f.summary.arrival_ms = Some(T0 + 33 * MIN + 20_000));
+    let t = page(&env);
+    assert!(matches!(value(&t, "figures", "arrive"), Some(Cell::Time(a)) if a == T0 + 35 * MIN));
+    assert!(matches!(value(&t, "figures", "time"), Some(Cell::Text(t)) if t == "33 min"));
+    let mut env = env;
+    let mut r = found(result_summary(), T0 + H, 1);
+    r.summary.arrival_ms = Some(T0 + H + 33 * MIN);
+    env.routes.add(r).unwrap();
+    let t = page(&env);
+    let d = &row_of(&t, "routes", "A").detail;
+    assert!(matches!(d[1], Cell::Time(a) if a == T0 + 35 * MIN));
+    assert!(matches!(&d[2], Cell::Text(t) if t == "33 min"));
+}
+
+/// Every button of a tree.
+fn buttons<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
+    if matches!(n.kind, UiKind::Button(_)) {
+        out.push(n);
+    }
+    n.children.iter().for_each(|c| buttons(c, out));
+}
+
+#[test]
+fn every_save_button_says_so_and_no_other_does() {
+    let short = |f: &mut Found| {
+        f.summary.status = "forecast-ended".into();
+        f.summary.arrival_ms = None;
+        f.summary.short_nm = Some(3.0);
+    };
+    let newer = |mut env: Env| {
+        let mut w = forecast("w2");
+        w.run_time_ms += 6 * H;
+        env.forecasts = vec![w];
+        env.now_ms = T0 + H;
+        env
+    };
+    let drafted = |mut env: Env| {
+        env.routes.set_draft('A', "d1".into());
+        env
+    };
+    let saved = |mut env: Env| {
+        env.routes.set_draft('A', "d1".into());
+        env.routes.draft_answered("d1", true);
+        env
+    };
+    let mut two_short = env_of(2);
+    let mut r = found(result_summary(), T0, 7);
+    short(&mut r);
+    two_short.routes.replace('A', r);
+    // each state, and whether it offers Save
+    let states = [
+        ("one", env_of(1), false, true),
+        ("one short", env_one(short), false, true),
+        ("one newer", newer(env_of(1)), false, true),
+        ("one short newer", newer(env_one(short)), false, true),
+        ("one in drafts", drafted(env_of(1)), false, false),
+        ("one saved", saved(env_of(1)), false, false),
+        ("saved newer", newer(saved(env_of(1))), false, false),
+        ("list", env_of(2), false, true),
+        ("list short", two_short, false, true),
+        ("list newer", newer(env_of(2)), false, true),
+        ("list in drafts", drafted(env_of(2)), false, false),
+        ("list saved", saved(env_of(2)), false, false),
+        ("details of many", env_of(2), true, true),
+        ("details newer", newer(env_of(2)), true, true),
+    ];
+    for (name, env, details, offers) in states {
+        let mut m = shown();
+        if details {
+            m.act(&env, "details", UiAction::Press);
+        }
+        let tree = m.tree(&env);
+        let mut all = Vec::new();
+        buttons(&tree, &mut all);
+        let mut saves = 0;
+        for b in all {
+            let UiKind::Button(ref u) = b.kind else {
+                unreachable!()
+            };
+            let hinted = b.hints.contains(&("saves".into(), "route".into()));
+            let mut m = shown();
+            if details {
+                m.act(&env, "details", UiAction::Press);
+            }
+            let does = matches!(
+                m.act(&env, &b.id, UiAction::Press).as_slice(),
+                [Effect::Save(_)]
+            );
+            assert_eq!(hinted, does, "{name}: {}", u.label);
+            if hinted {
+                saves += 1;
+                assert_eq!(u.label.split(' ').next(), Some("Save"), "{name}");
+                assert_eq!(b.off, None, "{name}");
+            }
+        }
+        assert_eq!(saves, usize::from(offers), "{name}");
+    }
+}
+
 // -------------------------------------------------------------------- list
 
 #[test]
@@ -374,7 +493,10 @@ fn the_lists_cells_are_leave_arrive_time_top_wind() {
     let env = env_of(2);
     let t = page(&env);
     let n = find(&t, "routes").unwrap();
-    for h in [("columns", "3"), ("heads", "Leave|Arrive|Time|Top wind")] {
+    for h in [
+        ("columns", "3"),
+        ("heads", "Leave|Arrive about|Time|Top wind"),
+    ] {
         assert!(n.hints.iter().any(|(k, v)| k == h.0 && v == h.1), "{h:?}");
     }
     let r = row_of(&t, "routes", "A");
@@ -771,7 +893,7 @@ fn details_of_a_listed_route_say_when_it_leaves() {
         .iter()
         .map(|r| r.title.as_str())
         .collect();
-    assert_eq!(titles, ["Leave", "Arrive", "Time", "Distance"]);
+    assert_eq!(titles, ["Leave", "Arrive about", "Time", "Distance"]);
     assert!(matches!(value(&t, "figures", "leave"), Some(Cell::Time(a)) if a == T0));
 }
 
@@ -912,6 +1034,22 @@ fn an_approved_one_says_saved() {
         assert_eq!(button(&t, "save").label, "Saved");
         assert!(off_of(&t, "save").is_some(), "off");
         assert!(m.act(&env, "save", UiAction::Press).is_empty());
+    }
+}
+
+#[test]
+fn an_undone_save_can_be_saved_again() {
+    for n in [1, 2] {
+        let mut env = env_of(n);
+        env.routes.set_draft('A', "d1".into());
+        env.routes.draft_answered("d1", true);
+        // the app takes the save back
+        assert!(env.routes.draft_answered("d1", false));
+        let mut m = shown();
+        assert!(button(&m.tree(&env), "save").label.starts_with("Save "));
+        assert_eq!(m.act(&env, "save", UiAction::Press), [Effect::Save('A')]);
+        // once
+        assert!(!env.routes.draft_answered("d1", false));
     }
 }
 

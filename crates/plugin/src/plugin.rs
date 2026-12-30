@@ -389,7 +389,7 @@ fn save_route(letter: char) {
         let r = r.borrow();
         r.all().iter().find(|f| f.letter == letter).cloned()
     });
-    let Some(d) = found.and_then(|f| route_draft(&f.summary)) else {
+    let Some(d) = found.and_then(|f| route_draft(&f.summary, &f.spec)) else {
         return;
     };
     let points: Vec<route_drafts::RoutePoint> = d

@@ -43,9 +43,8 @@ fn list_row(
     // a route that stops short arrives nowhere
     let (arrive, time) = match s.arrival_ms {
         Some(at) => {
-            let at = round_5_min(at);
-            let min = (at - s.departure_ms + 30_000) / 60_000;
-            (Cell::Time(at), words(&text::duration(min)))
+            let min = trip_min(s.departure_ms, at);
+            (Cell::Time(round_5_min(at)), words(&text::duration(min)))
         }
         None => (words(text::NONE_HERE), words(text::NONE_HERE)),
     };
@@ -133,9 +132,9 @@ impl Model {
             // a route that stops short is saved quietly, as on its own page
             let save = sent(f).unwrap_or_else(|| {
                 if short_of(&f.summary).is_some() {
-                    quiet("save", text::SAVE_PART)
+                    save_btn(text::SAVE_PART, ButtonStyle::Normal).hint("look", "quiet")
                 } else {
-                    btn("save", &text::save_letter(f.letter), ButtonStyle::Primary)
+                    save_btn(&text::save_letter(f.letter), ButtonStyle::Primary)
                 }
             });
             let details = btn("details", text::DETAILS, ButtonStyle::Normal);

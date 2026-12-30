@@ -18,7 +18,7 @@ use crate::chart::{ChartCalls, ChartHazards, Policy};
 use crate::digest::{self, Digest};
 use crate::fields::{Choice, FieldSource, FieldWeather, Limits, Want, WeatherProblem};
 use crate::limits::run_min_depth_m;
-use crate::panel::round_5_min;
+use crate::panel::trip_min;
 use crate::progress::{CHECKING_CHARTS, LOADING_WEATHER, Reporter};
 use crate::text;
 use crate::typical;
@@ -1406,8 +1406,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
         out.legs.iter().map(|l| l.distance_nm).sum()
     };
     if let (true, Some(at)) = (status == "reached", arrival_ms) {
-        let min = (round_5_min(at) - spec.departure_ms + 30_000) / 60_000;
-        message = text::found_in(min, distance_nm);
+        message = text::found_in(trip_min(spec.departure_ms, at), distance_nm);
     }
     let summary = Summary {
         status: status.to_string(),

@@ -68,6 +68,8 @@ fn text_names_no_plugin_and_no_utc() {
     for (name, t) in catalogue() {
         // "a weather plugin", as a kind, is fine; a name is not
         for other in ["Weather", "GRIB plugin", "OpenCPN"] {
+            // what a saved route is called names no plugin either
+            let t = t.replace("Weather route", "");
             assert!(!t.contains(other), "{name}: {t}");
         }
         assert!(!t.contains("UTC"), "{name}: {t}");

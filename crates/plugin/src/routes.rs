@@ -29,8 +29,9 @@ pub struct Found {
     /// The forecast's run, when a forecast was used.
     pub wind_run_ms: Option<i64>,
     pub found_ms: i64,
-    /// The draft sent for it that waits for a yes. Never kept: drafts are
-    /// gone after a restart.
+    /// The draft sent for it: it waits for a yes, or, with `saved`, was
+    /// approved and can still be undone. Never kept: drafts are gone after
+    /// a restart.
     #[serde(skip)]
     pub draft: Option<String>,
     /// A draft of it was approved.
@@ -189,7 +190,7 @@ impl Routes {
     }
 
     /// The person's answer to draft `id`, or its end. True if it was a
-    /// route's.
+    /// route's. "No" after "yes" is the save undone.
     pub fn draft_answered(&mut self, id: &str, approved: bool) -> bool {
         let found = self
             .routes
@@ -198,8 +199,11 @@ impl Routes {
         let Some(f) = found else {
             return false;
         };
-        f.draft = None;
-        f.saved |= approved;
+        // the id of an approved draft stays, for an undo
+        if !approved {
+            f.draft = None;
+        }
+        f.saved = approved;
         true
     }
 

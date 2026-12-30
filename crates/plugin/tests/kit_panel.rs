@@ -345,7 +345,7 @@ fn the_compute_press_starts_the_job_and_the_panel_shows_the_result() {
         kit.progress()
     );
     // and the panel now shows the result
-    assert_eq!(figure_titles(&kit), ["Arrive", "Time", "Distance"]);
+    assert_eq!(figure_titles(&kit), ["Arrive about", "Time", "Distance"]);
     assert!(!texts(&kit).contains(&"Needs host support".to_string()));
     assert!(kit.layer("route").is_some());
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
@@ -385,7 +385,7 @@ fn a_run_sets_the_run_panel_the_isochrones_then_the_result_and_the_route() {
     // the route's own places are marked (the run had a stop at Cowes)
     assert_eq!(marks(&kit), ["From", "To", "Cowes"]);
     // the panel now shows the result
-    assert_eq!(figure_titles(&kit), ["Arrive", "Time", "Distance"]);
+    assert_eq!(figure_titles(&kit), ["Arrive about", "Time", "Distance"]);
     assert!(texts(&kit).contains(&"Save as route".to_string()));
     assert_eq!(kit.warnings(), Vec::<String>::new());
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
@@ -478,7 +478,7 @@ fn the_last_result_and_the_boats_survive_a_restart() {
     }
     let kit = builder(&d.0).start().unwrap();
     let t = texts(&kit);
-    assert_eq!(figure_titles(&kit), ["Arrive", "Time", "Distance"]);
+    assert_eq!(figure_titles(&kit), ["Arrive about", "Time", "Distance"]);
     assert!(
         t.contains(&"Save as route".to_string()),
         "the draft went with the restart: {t:?}"
@@ -573,8 +573,15 @@ fn assert_near(got: i64, want: i64) {
 
 #[test]
 fn a_fresh_real_fix_is_the_start_and_leave_defaults_to_the_wall_clock() {
+    // The plugin starts with an old fix, and the fresh one comes after that: a
+    // start on a busy machine can take longer than a fix stays fresh.
     let d = dir("kp-fresh");
-    let mut kit = builder(&d.0).fix_data(real_fix(10_000)).start().unwrap();
+    let mut kit = builder(&d.0).fix_data(real_fix(120_000)).start().unwrap();
+    assert_eq!(from_at(&kit), None);
+    kit.clock().set_utc_ms(wall_ms() - 10_000);
+    kit.push_fix(50.0, -5.0).unwrap();
+    // any press draws the panel again
+    assert_near(now_on_page(&mut kit), wall_ms());
     assert_eq!(from_at(&kit), Some((50.0, -5.0)));
     assert_eq!(line(&kit, "leave").as_deref(), Some("Now"));
     assert_near(now_on_page(&mut kit), wall_ms());
@@ -1287,6 +1294,18 @@ fn a_dismissed_draft_can_be_saved_again_and_an_approved_one_says_saved() {
         texts(&kit)
     );
     assert!(find(&panel(&kit), "save").unwrap().off.is_some());
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+    // the app undoes the save: Save is offered again, and saves
+    kit.reject_draft(&second).unwrap();
+    assert!(
+        texts(&kit).contains(&"Save as route".to_string()),
+        "{:?}",
+        texts(&kit)
+    );
+    press(&mut kit, "save");
+    let third = kit.drafts().last().unwrap().id.clone();
+    assert_ne!(third, second);
+    kit.approve_draft(&third).unwrap();
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
     // still saved after a restart
     drop(kit);

@@ -25,3 +25,7 @@
   safety mask is asked in small blocks.
 - Shows the search on the chart while a route is found.
 - Signed packages, attached to each release.
+- The trip time is the real one, as in the saved route. Arrivals, rounded up
+  to 5 minutes, say "about".
+- A saved route is named after its start and end, or where it goes.
+- The app may save a route as soon as Save is pressed, and can undo it.
