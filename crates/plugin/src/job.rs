@@ -1122,8 +1122,11 @@ pub fn run_batch<H: Host>(
         let ran = run_one(&part, spec);
         // The search is over, however it ended: its lines go now, before
         // the route is shown beside them or the next run's first lines,
-        // which can be long in coming.
-        if part.drawn.get() {
+        // which can be long in coming. Not after the last run: the job's
+        // end draws the chart again at once, and the engine takes a layer
+        // off at once but draws it at most once a second, so taking it off
+        // here would leave the chart bare for that long.
+        if part.drawn.get() && index + 1 < of {
             host.show_isochrones(Vec::new());
         }
         match ran {
