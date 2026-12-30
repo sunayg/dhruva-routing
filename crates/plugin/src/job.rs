@@ -497,6 +497,12 @@ pub fn engine_budget_bytes(weather_bytes: u64) -> u64 {
     BUDGET_BYTES.saturating_sub(weather_bytes)
 }
 
+/// How far ahead the wind is read: the longer of the two runs' passages.
+pub fn read_ahead_ms(step: &Step, retry: Option<&Step>, max_steps: u32, legs: usize) -> i64 {
+    let ahead = |s| longest_passage_ms(s, max_steps, legs);
+    retry.map_or(ahead(step), |r| ahead(step).max(ahead(r)))
+}
+
 /// The longest a passage can take under the settings: the step limit times
 /// the longest step, for each leg. The weather is read no further.
 pub fn longest_passage_ms(step: &Step, max_steps: u32, legs: usize) -> i64 {
@@ -659,7 +665,7 @@ fn boat_from(host: &dyn Host, boat: &BoatSpec) -> Result<BoatModel, String> {
 }
 
 /// The shortest and longest step when the step follows the water (design
-/// §3.3), seconds.
+/// §3.3), seconds: the second run of a leg no point could leave.
 const MIN_STEP_S: f64 = 300.0;
 const MAX_STEP_S: f64 = 3.0 * 3600.0;
 
@@ -667,13 +673,9 @@ const MAX_STEP_S: f64 = 3.0 * 3600.0;
 /// request says.
 pub fn config_for(spec: &RunSpec, boat: BoatModel) -> Config {
     let mut cfg = Config::new_route_defaults(boat);
-    cfg.step = match spec.delta_time_s {
-        Some(s) => Step::Fixed(s),
-        None => Step::FollowWater {
-            min_s: MIN_STEP_S,
-            max_s: MAX_STEP_S,
-        },
-    };
+    if let Some(s) = spec.delta_time_s {
+        cfg.step = Step::Fixed(s);
+    }
     cfg.currents = spec.currents;
     if let Some(d) = spec.min_depth_m {
         cfg.hazard.min_depth_m = d;
@@ -683,6 +685,15 @@ pub fn config_for(spec: &RunSpec, boat: BoatModel) -> Config {
     }
     cfg.hazard.avoid_unknown = spec.avoid_unknown;
     cfg
+}
+
+/// The step of the second run of a leg no point could leave: it follows
+/// the water, unless a step was asked for.
+pub fn retry_step_for(spec: &RunSpec) -> Option<Step> {
+    spec.delta_time_s.is_none().then_some(Step::FollowWater {
+        min_s: MIN_STEP_S,
+        max_s: MAX_STEP_S,
+    })
 }
 
 fn route_points(legs: &[trip::LegResult]) -> Vec<RoutePt> {
@@ -1093,7 +1104,13 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
     }
     let cfg = config_for(spec, boat);
     let mut settings = Settings::new(cfg);
-    let passage_ms = longest_passage_ms(&settings.config.step, settings.max_steps, leg_nm.len());
+    settings.retry_step = retry_step_for(spec);
+    let passage_ms = read_ahead_ms(
+        &settings.config.step,
+        settings.retry_step.as_ref(),
+        settings.max_steps,
+        leg_nm.len(),
+    );
     let want = Want {
         currents: spec.currents,
         waves: spec.waves,

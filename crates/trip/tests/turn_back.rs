@@ -4,6 +4,7 @@
 
 mod support;
 
+use isochrone::config::Step;
 use isochrone::geo::gc_destination;
 use isochrone::hazards::NoHazards;
 use isochrone::result::{BlockReason, Control, Finish, Isochrone, NoControl, Progress};
@@ -39,10 +40,20 @@ fn trip() -> Trip {
     Trip::new(start, T0, Vec::new(), end)
 }
 
+const WATER: Step = Step::FollowWater {
+    min_s: 300.0,
+    max_s: 10800.0,
+};
+
 /// One run of the leg as it was made before, with this diverted course.
 fn one_run(land: &BoxLand, diverted_deg: f64) -> isochrone::result::Outcome {
+    run_with(land, diverted_deg, settings().config.step)
+}
+
+fn run_with(land: &BoxLand, diverted_deg: f64, step: Step) -> isochrone::result::Outcome {
     let t = trip();
     let mut config = settings().config;
+    config.step = step;
     config.max_diverted_course_deg = diverted_deg;
     config.keep_start_with_any_child = true;
     let w = uniform_wind(6.0, 270.0, 48);
@@ -143,4 +154,52 @@ fn a_sailing_boat_with_no_wind_is_not_run_again() {
         "{:?}",
         out.status
     );
+}
+
+/// The second run has both the step that follows the water and any diverted
+/// course; the first has neither.
+#[test]
+fn the_second_run_follows_the_water_too() {
+    let land = basin(0.25);
+    let first = one_run(&land, 120.0);
+    let second = run_with(&land, 180.0, WATER);
+    let w = uniform_wind(6.0, 270.0, 48);
+    let mut s = settings();
+    s.retry_step = Some(WATER);
+    let out = plan(&trip(), &s, &w, &land, &mut NoControl);
+    assert_eq!(out.status, TripStatus::Complete);
+    assert_eq!(out.legs[0].route, second.route);
+    assert_eq!(
+        out.legs[0].work.candidates,
+        first.work.candidates + second.work.candidates
+    );
+}
+
+/// Counts the legs run again.
+#[derive(Default)]
+struct CountAgain(u32);
+
+impl Control for CountAgain {
+    fn cancelled(&mut self) -> bool {
+        false
+    }
+    fn progress(&mut self, _: &Progress) {}
+    fn isochrone(&mut self, _: &Isochrone) {}
+}
+
+impl TripControl for CountAgain {
+    fn leg_again(&mut self, _leg: usize) {
+        self.0 += 1;
+    }
+}
+
+#[test]
+fn a_becalmed_sailing_boat_gets_no_second_run_of_either_kind() {
+    let w = uniform_wind(0.0, 225.0, 72);
+    let mut s = settings();
+    s.retry_step = Some(WATER);
+    let mut ctl = CountAgain::default();
+    let out = plan(&trip(), &s, &w, &basin(0.0), &mut ctl);
+    assert_ne!(out.status, TripStatus::Complete);
+    assert_eq!(ctl.0, 0);
 }

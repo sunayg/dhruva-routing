@@ -16,7 +16,7 @@ pub mod thin;
 pub mod via;
 
 use gate::Gate;
-use isochrone::config::Config;
+use isochrone::config::{Config, Step};
 use isochrone::geo::LatLon;
 use isochrone::propagate::Counts;
 use isochrone::result::{
@@ -102,6 +102,9 @@ pub struct Settings {
     pub budget_bytes: u64,
     pub max_points: usize,
     pub max_steps: u32,
+    /// The step of the second run of a leg no point could leave. `None`:
+    /// the same step as the first.
+    pub retry_step: Option<Step>,
 }
 
 impl Settings {
@@ -124,6 +127,7 @@ impl Settings {
             budget_bytes: r.budget_bytes,
             max_points: r.max_points,
             max_steps: r.max_steps,
+            retry_step: None,
         }
     }
 }

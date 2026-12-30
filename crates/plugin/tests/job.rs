@@ -13,7 +13,7 @@ use isochrone::hazards::SegmentClass;
 use isochrone::result::Warning;
 use routing_plugin::job::{
     BUDGET_BYTES, BatchDone, Summary, describe_trip_warning, describe_warning, engine_budget_bytes,
-    longest_passage_ms, run_batch, run_compute,
+    longest_passage_ms, read_ahead_ms, run_batch, run_compute,
 };
 use serde_json::json;
 
@@ -960,4 +960,17 @@ fn no_answer_or_note_holds_a_clock_time_or_utc() {
     ] {
         timeless(&describe_trip_warning(&w).text);
     }
+}
+
+/// The wind is read far enough for the longer of the two runs' steps.
+#[test]
+fn the_wind_is_read_far_enough_for_the_second_run() {
+    let h = 3_600_000;
+    let water = Step::FollowWater {
+        min_s: 300.0,
+        max_s: 10800.0,
+    };
+    let fixed = Step::Fixed(3600.0);
+    assert_eq!(read_ahead_ms(&fixed, Some(&water), 1000, 1), 3000 * h);
+    assert_eq!(read_ahead_ms(&fixed, None, 1000, 2), 2000 * h);
 }

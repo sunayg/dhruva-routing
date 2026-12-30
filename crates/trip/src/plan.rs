@@ -509,23 +509,28 @@ pub fn plan(
             req.budget_bytes = settings.budget_bytes.saturating_sub(stage_held);
             req.max_points = settings.max_points;
             req.max_steps = settings.max_steps;
-            // A harbour that opens away from the destination is left only
-            // by going back. If no point could move, the leg is run once
-            // more with any diverted course; the checks are the same.
+            // In a harbour an hour's step can miss the mouth, and one that
+            // opens away from the destination is left only by going back.
+            // If no point could move, the leg is run once more with the
+            // retry step and any diverted course; the checks are the same.
+            // Only then: the retry step asks the charts far more.
             let mut tried = Work::default();
             let mut run = route(&req, weather, wrapped, &mut Pass(ctl));
             // Not for a sailing boat in a flat calm: the polar is read
             // below its lightest wind, and it would creep off with none.
+            // That holds for shorter steps too, so neither is tried.
             let becalmed = matches!(req.config.boat, BoatModel::Sail(_))
                 && weather
                     .wind(pos, t_ms)
                     .is_some_and(|(u, v)| u * u + v * v < CALM_MPS * CALM_MPS);
+            let step = settings.retry_step.unwrap_or(req.config.step);
             if let Ok(first) = &run
                 && no_point_could_move(&first.finish)
-                && req.config.max_diverted_course_deg < 180.0
+                && (req.config.max_diverted_course_deg < 180.0 || step != req.config.step)
                 && !becalmed
             {
                 tried = first.work;
+                req.config.step = step;
                 req.config.max_diverted_course_deg = 180.0;
                 ctl.leg_again(k);
                 run = route(&req, weather, wrapped, &mut Pass(ctl));
