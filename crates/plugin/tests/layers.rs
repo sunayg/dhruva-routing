@@ -12,7 +12,8 @@ use isochrone::geo::{LatLon, gc_distance_nm};
 use isochrone::result::{Isochrone, Ring};
 use routing_plugin::job::{RoutePt, Summary, run_compute};
 use routing_plugin::layers::{
-    IsoLayer, Mark, Throttle, limit_features, routes_buttons, routes_features, so_far_features,
+    IsoLayer, Mark, Place, Throttle, limit_features, place_features, routes_buttons,
+    routes_features, so_far_features,
 };
 use routing_plugin::routes::{Found, Routes};
 
@@ -567,4 +568,39 @@ fn a_gate_is_a_line_between_its_ends() {
     assert_eq!(f.len(), 1);
     assert_eq!(line_points(&f[0]), 2);
     assert!(limit_features(&[]).is_empty());
+}
+
+#[test]
+fn a_place_is_a_symbol_with_its_name() {
+    let f = place_features(&[Place {
+        id: "to".into(),
+        at: ll(50.0, -4.0),
+        symbol: PluginSymbol::Flag,
+        label: "To".into(),
+        bad: false,
+    }]);
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].id.as_deref(), Some("to"));
+    assert!(matches!(f[0].role, ColourRole::Primary));
+    assert!(f[0].details.is_none());
+    match &f[0].geometry {
+        Geometry::Point(p) => {
+            assert!(matches!(p.symbol, Symbol::Plugin(PluginSymbol::Flag)));
+            assert_eq!((p.at.lat_deg, p.at.lon_deg), (50.0, -4.0));
+            assert_eq!(p.label.as_deref(), Some("To"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_bad_place_is_in_danger() {
+    let f = place_features(&[Place {
+        id: "to".into(),
+        at: ll(50.0, -4.0),
+        symbol: PluginSymbol::Flag,
+        label: "To: on land".into(),
+        bad: true,
+    }]);
+    assert!(matches!(f[0].role, ColourRole::Danger));
 }

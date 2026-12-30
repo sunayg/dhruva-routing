@@ -24,6 +24,7 @@ pub mod routes;
 pub mod state;
 pub mod text;
 pub mod typical;
+pub mod verdict;
 pub mod way;
 pub mod wind_store;
 

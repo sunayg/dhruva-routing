@@ -382,8 +382,8 @@ fn a_run_sets_the_run_panel_the_isochrones_then_the_result_and_the_route() {
             .iter()
             .all(|f| matches!(f.role, ColourRole::Primary | ColourRole::Caution))
     );
-    // the stop is on the chart's limits? (a stop has no circle) none drawn
-    assert!(kit.layer("limits").is_none() || kit.layer("limits").unwrap().features.is_empty());
+    // the route's own places are marked (the run had a stop at Cowes)
+    assert_eq!(marks(&kit), ["From", "To", "Cowes"]);
     // the panel now shows the result
     assert_eq!(figure_titles(&kit), ["Arrive about", "Time", "Distance"]);
     assert!(texts(&kit).contains(&"Save as route".to_string()));
@@ -460,7 +460,7 @@ fn a_mark_to_round_draws_its_circle_as_soon_as_it_is_set() {
     )
     .unwrap();
     press(&mut kit, "back");
-    assert!(kit.layer("limits").is_none());
+    assert_eq!(marks(&kit), ["Point 1"]);
     pick(&mut kit, "stops", "stop0");
     pick(&mut kit, "kind", "port");
     let l = kit.layer("limits").expect("the circle");
@@ -573,8 +573,15 @@ fn assert_near(got: i64, want: i64) {
 
 #[test]
 fn a_fresh_real_fix_is_the_start_and_leave_defaults_to_the_wall_clock() {
+    // The plugin starts with an old fix, and the fresh one comes after that: a
+    // start on a busy machine can take longer than a fix stays fresh.
     let d = dir("kp-fresh");
-    let mut kit = builder(&d.0).fix_data(real_fix(10_000)).start().unwrap();
+    let mut kit = builder(&d.0).fix_data(real_fix(120_000)).start().unwrap();
+    assert_eq!(from_at(&kit), None);
+    kit.clock().set_utc_ms(wall_ms() - 10_000);
+    kit.push_fix(50.0, -5.0).unwrap();
+    // any press draws the panel again
+    assert_near(now_on_page(&mut kit), wall_ms());
     assert_eq!(from_at(&kit), Some((50.0, -5.0)));
     assert_eq!(line(&kit, "leave").as_deref(), Some("Now"));
     assert_near(now_on_page(&mut kit), wall_ms());
@@ -841,6 +848,82 @@ fn every_page_is_taken_by_the_app_with_no_warning() {
     }
 }
 
+// ---------------------------------------------------- places on the chart
+
+/// The names of the places marked on the chart, in order.
+fn marks(kit: &Kit) -> Vec<String> {
+    kit.layer("limits")
+        .map(|l| {
+            l.features
+                .iter()
+                .filter_map(|f| match &f.geometry {
+                    Geometry::Point { label, .. } => label.clone(),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn set_place(kit: &mut Kit, id: &str, lat_deg: f64, lon_deg: f64, name: Option<&str>) {
+    kit.ui(
+        "routing",
+        id,
+        UiAction::SetPosition(PickedPlace {
+            at: at(lat_deg, lon_deg),
+            name: name.map(str::to_string),
+        }),
+    )
+    .unwrap();
+}
+
+#[test]
+fn each_picked_place_is_marked_at_once() {
+    let d = dir("kp-marks");
+    let mut kit = builder(&d.0).start().unwrap();
+    assert!(marks(&kit).is_empty());
+    kit.press_place("route-here", at(49.99, -3.4), Some("Cowes"))
+        .unwrap();
+    assert_eq!(marks(&kit), ["To"]);
+    set_place(&mut kit, "from", 50.0, -5.0, None);
+    assert_eq!(marks(&kit), ["From", "To"]);
+    set_place(&mut kit, "addStop", 50.0, -4.2, Some("Pier"));
+    assert_eq!(marks(&kit), ["From", "To", "Pier"]);
+    press(&mut kit, "rm");
+    assert_eq!(marks(&kit), ["From", "To"]);
+    press(&mut kit, "useboat");
+    assert_eq!(marks(&kit), ["To"]);
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn the_marks_follow_the_route_the_restart_and_clear() {
+    let d = dir("kp-marks-run");
+    {
+        let mut kit = ready(&d);
+        leave_at(&mut kit, T0);
+        press(&mut kit, "find");
+        // from the route's own places: it started at the boat
+        assert_eq!(marks(&kit), ["From", "To"]);
+    }
+    let mut kit = builder(&d.0).start().unwrap();
+    assert_eq!(marks(&kit), ["From", "To"]);
+    // after a restart nothing is planned
+    press(&mut kit, "clear");
+    assert!(kit.layer("limits").is_none(), "{:?}", marks(&kit));
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn clear_leaves_the_marks_of_the_plan() {
+    let d = dir("kp-marks-clear");
+    let mut kit = ready(&d);
+    leave_at(&mut kit, T0);
+    press(&mut kit, "find");
+    press(&mut kit, "clear");
+    assert_eq!(marks(&kit), ["To"]);
+}
+
 // ------------------------------------------------------- a tapped place
 
 /// Land at 49.5–49.6 N, 3.1–2.9 W, on a detailed chart.
@@ -906,6 +989,52 @@ fn a_place_on_land_is_said_when_picked() {
     .unwrap();
     press(&mut kit, "back");
     assert_eq!(off(&kit).as_deref(), Some("Rock is on land"));
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+/// Water 2 m deep at 49.3–49.4 N, 3.1–2.9 W, and the land of
+/// [`land_chart`]. The chart's safety depth is 10 m.
+fn shallow_chart() -> String {
+    let shallows = r#"{"type":"Feature","geometry":{"type":"Polygon","coordinates":
+        [[[-3.1,49.3],[-2.9,49.3],[-2.9,49.4],[-3.1,49.4],[-3.1,49.3]]]},
+        "properties":{"kind":"depth-area","chart":"a","depth_m":2.0}}"#;
+    let chart = land_chart();
+    let end = chart.rfind(']').unwrap();
+    format!("{},{shallows}{}", &chart[..end], &chart[end..])
+}
+
+/// The role of the mark whose label starts with `name`.
+fn mark_role(kit: &Kit, name: &str) -> ColourRole {
+    let layer = kit.layer("limits").expect("marks");
+    let found = layer.features.iter().find(
+        |f| matches!(&f.geometry, Geometry::Point { label: Some(l), .. } if l.starts_with(name)),
+    );
+    found.expect("the mark").role
+}
+
+#[test]
+fn a_place_in_shallows_or_close_to_land_is_said_when_picked() {
+    let d = dir("kp-shallow");
+    let mut kit = builder(&d.0)
+        .charts_geojson(&shallow_chart())
+        .start()
+        .unwrap();
+    let off = |kit: &Kit| find(&panel(kit), "find").unwrap().off.clone();
+    set_place(&mut kit, "to", 49.35, -3.0, None);
+    assert_eq!(off(&kit).as_deref(), Some("Pick deeper water"));
+    assert_eq!(marks(&kit), ["To: too shallow"]);
+    assert!(matches!(mark_role(&kit, "To"), ColourRole::Danger));
+    // 100 m north of the land, inside the 0.1 nm kept off it
+    set_place(&mut kit, "to", 49.6009, -3.0, None);
+    assert_eq!(off(&kit).as_deref(), Some("Pick a place further off land"));
+    assert_eq!(marks(&kit), ["To: too close to land"]);
+    // a changed limit clears it at once
+    pick(&mut kit, "settings", "limits");
+    kit.ui("routing", "off", UiAction::SetNumber(0.0)).unwrap();
+    press(&mut kit, "back");
+    assert_eq!(marks(&kit), ["To"]);
+    assert!(matches!(mark_role(&kit, "To"), ColourRole::Primary));
+    assert!(find(&panel(&kit), "toLand").is_none());
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }
 

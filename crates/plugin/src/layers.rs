@@ -516,6 +516,39 @@ pub enum Mark {
     Gate { a: LatLon, b: LatLon },
 }
 
+/// A place picked on the chart: From, To or a stop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub id: String,
+    pub at: LatLon,
+    pub symbol: PluginSymbol,
+    pub label: String,
+    /// The run would refuse it.
+    pub bad: bool,
+}
+
+/// Each place as its symbol, with its name.
+pub fn place_features(places: &[Place]) -> Vec<Feature> {
+    places
+        .iter()
+        .map(|p| Feature {
+            id: Some(p.id.clone()),
+            details: None,
+            role: if p.bad {
+                ColourRole::Danger
+            } else {
+                ColourRole::Primary
+            },
+            geometry: Geometry::Point(PointGeometry {
+                at: wit(p.at),
+                symbol: Symbol::Plugin(p.symbol),
+                rotation_deg: 0.0,
+                label: Some(p.label.clone()),
+            }),
+        })
+        .collect()
+}
+
 const CIRCLE_POINTS: usize = 48;
 
 /// The circles and gates, as soon as they are set.

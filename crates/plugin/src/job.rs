@@ -17,6 +17,7 @@
 use crate::chart::{ChartCalls, ChartHazards, Policy};
 use crate::digest::{self, Digest};
 use crate::fields::{Choice, FieldSource, FieldWeather, Limits, Want, WeatherProblem};
+use crate::limits::run_min_depth_m;
 use crate::panel::trip_min;
 use crate::progress::{CHECKING_CHARTS, LOADING_WEATHER, Reporter};
 use crate::text;
@@ -1212,10 +1213,8 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
     // never under the chart's safety depth, for the whole trip: the search
     // raises its own copy of the settings, but the draft's chords are
     // checked with these
-    if let Some(chart) = hazards.safety_depth_m() {
-        let set = &mut settings.config.hazard.min_depth_m;
-        *set = set.max(chart);
-    }
+    let set = &mut settings.config.hazard.min_depth_m;
+    *set = run_min_depth_m(*set, hazards.safety_depth_m());
 
     // an end the run could never leave or reach is said by name, before
     // any search

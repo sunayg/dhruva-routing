@@ -2,8 +2,8 @@
 //! The plugin: glue between the host API and the rest of the crate.
 //!
 //! A run's chart calls are made through [`WasmHost`], which only the job
-//! builds. Outside a run one thing asks the charts: whether a place of the
-//! plan is on land ([`on_land`]), one short check a new place.
+//! builds. Outside a run one thing asks the charts: whether a run would
+//! refuse a place of the plan ([`bad_places`]), a short check or two.
 
 use crate::chart::ChartCalls;
 use crate::drafts::route_draft;
@@ -11,13 +11,14 @@ use crate::fields::{FieldSource, all_winds, wind_choices, winds_at};
 use crate::gps;
 use crate::job::{BatchSpec, Done, ForecastInfo, Host, JobIo, Pos, RunSpec, run_batch};
 use crate::keep::{self, Boats, Files};
-use crate::layers::{self as lay, limit_features, routes_buttons, routes_features};
-use crate::limits::Limits;
+use crate::layers::{self as lay, limit_features, place_features, routes_buttons, routes_features};
+use crate::limits::{Limits, run_min_depth_m};
 use crate::offers;
 use crate::panel::{Effect, Env, Miss, Model};
 use crate::routes::{Found, Routes};
 use crate::state::ResultState;
 use crate::text;
+use crate::verdict::{Checker, Verdict};
 use crate::wind_store::{WindStore, Winds};
 use dhruva_plugin_sdk::dhruva::plugin::chart_query as wit;
 use dhruva_plugin_sdk::prelude::*;
@@ -46,8 +47,8 @@ thread_local! {
     /// The routes as the chart has them now, so they are sent only when
     /// they change.
     static DRAWN: RefCell<Option<Routes>> = const { RefCell::new(None) };
-    /// Which places the charts said are on land, so each is asked once.
-    static LAND: RefCell<Vec<(Pos, bool)>> = const { RefCell::new(Vec::new()) };
+    /// What the charts said of the places picked.
+    static CHECKER: RefCell<Checker> = RefCell::new(Checker::default());
 }
 
 #[cfg(feature = "test-probe")]
@@ -185,6 +186,7 @@ fn env() -> Env {
             route_winds = winds_at(&list, at).iter().map(ForecastInfo::from).collect();
         }
     }
+    let limits = Limits::load(&StorageFiles, Some(&settings::get()));
     Env {
         boat_fix,
         now_ms: now,
@@ -193,57 +195,30 @@ fn env() -> Env {
         other_times,
         route_winds,
         gps_old: boat.old,
-        limits: Limits::load(&StorageFiles, Some(&settings::get())),
+        limits,
         routes: ROUTES.with(|r| r.borrow().clone()),
-        on_land: MODEL
-            .with(|m| m.borrow().plan().places())
-            .into_iter()
-            .filter(|p| on_land(*p))
-            .collect(),
+        bad: bad_places(&limits),
     }
 }
 
-/// Places remembered; past it the oldest is asked again.
-const LAND_CACHE: usize = 64;
-
-/// Do the charts say this place is on land? Only a detailed chart is
-/// believed: the world map alone is too coarse near a shore, and a run
-/// there says for itself what is wrong. No answer is not a yes.
-fn on_land(at: Pos) -> bool {
-    if let Some(known) = LAND.with(|l| {
-        l.borrow()
-            .iter()
-            .find(|(p, _)| *p == at)
-            .map(|(_, land)| *land)
-    }) {
-        return known;
+/// The places of the plan a run with these limits would refuse.
+fn bad_places(limits: &Limits) -> Vec<(Pos, Verdict)> {
+    let places = MODEL.with(|m| m.borrow().plan().places());
+    if places.is_empty() {
+        return Vec::new();
     }
-    let place = LatLon {
-        lat_deg: at.lat_deg,
-        lon_deg: at.lon_deg,
-    };
-    let here = wit::Segment {
-        from: place,
-        to: place,
-    };
-    let options = wit::CheckOptions {
-        min_depth_m: 0.0,
-        clearance_m: 0.0,
-    };
-    let Ok(answer) = chart_query::check_segments(&[here], options) else {
-        return false;
-    };
-    let land = answer
-        .first()
-        .is_some_and(|a| a.class == wit::SegmentClass::Land && !a.base_map_only);
-    LAND.with(|l| {
-        let mut l = l.borrow_mut();
-        if l.len() >= LAND_CACHE {
-            l.remove(0);
-        }
-        l.push((at, land));
-    });
-    land
+    let chart = chart_query::safety_depth_m()
+        .ok()
+        .filter(|d| d.is_finite() && *d >= 0.0);
+    let min_depth_m = run_min_depth_m(limits.min_depth_m.unwrap_or(0.0), chart);
+    CHECKER.with(|c| {
+        c.borrow_mut().bad(
+            &places,
+            min_depth_m,
+            limits.clearance_m(),
+            chart_query::check_segments,
+        )
+    })
 }
 
 fn set_panel(env: &Env) {
@@ -268,10 +243,16 @@ fn set_layer(id: &str, features: Vec<Feature>) {
     }
 }
 
-/// The circles and gates, as soon as they are set.
-fn show_limits() {
-    let marks = ROUTES.with(|r| MODEL.with(|m| m.borrow().marks(&r.borrow())));
-    set_layer(lay::LIMITS, limit_features(&marks));
+/// The places, circles and gates, as soon as they are set.
+fn show_limits(env: &Env) {
+    let features = MODEL.with(|m| {
+        let m = m.borrow();
+        let mut features = limit_features(&m.marks(&env.routes));
+        // on top of the circles
+        features.extend(place_features(&m.places(env)));
+        features
+    });
+    set_layer(lay::LIMITS, features);
 }
 
 /// The routes of the trip on the chart, and the button that names when
@@ -331,8 +312,9 @@ fn hide_routes() {
 
 /// The panel says what the state is, the layers follow.
 fn show_all() {
-    set_panel(&env());
-    show_limits();
+    let env = env();
+    set_panel(&env);
+    show_limits(&env);
 }
 
 /// Compute: starts the job. The job runs after this press returns; a
@@ -599,8 +581,9 @@ fn route_here(command: &str, action: UiAction) {
     }
     // a run's panel is the run's to draw
     if !MODEL.with(|m| m.borrow().is_running()) {
-        set_panel(&env());
-        show_limits();
+        let env = env();
+        set_panel(&env);
+        show_limits(&env);
     }
 }
 
@@ -693,8 +676,9 @@ impl Guest for Routing {
             }
         }
         // as things are after the press: the boat, the places, the wind
-        set_panel(&self::env());
-        show_limits();
+        let env = self::env();
+        set_panel(&env);
+        show_limits(&env);
     }
 
     fn run_command(name: String, args: Vec<Arg>) -> Result<Value, String> {
@@ -738,6 +722,8 @@ impl Guest for Routing {
                     let plan = MODEL.with(|m| m.borrow_mut().plan_to_keep(&env, first));
                     keep::save_plan(&StorageFiles, &plan);
                 }
+                // while it runs the marks are the plan's
+                show_limits(&env());
                 let again: Vec<&str> = text_arg(&args, "again")
                     .map(|a| a.split(',').collect())
                     .unwrap_or_default();

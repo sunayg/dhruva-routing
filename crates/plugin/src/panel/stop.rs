@@ -10,7 +10,7 @@ const STAY_H: (f64, f64, f64) = (0.0, 240.0, 0.5);
 const CLEARANCE_NM: (f64, f64, f64) = (0.05, 20.0, 0.05);
 
 impl Model {
-    pub(super) fn stop_tree(&self, i: usize) -> Node {
+    pub(super) fn stop_tree(&self, env: &Env, i: usize) -> Node {
         let Some(r) = self.plan.rows.get(i) else {
             return column("root", vec![back(text::THEN)]);
         };
@@ -27,6 +27,11 @@ impl Model {
             .map(|(id, name)| pick_row(id, name, Vec::new(), false))
             .collect();
         let chosen = KINDS.iter().position(|k| *k == r.kind).map(|k| IDS[k]);
+        // under the place that is at fault
+        let said = |id: &str, at: Pos| {
+            let line = env.move_line(env.verdict_at(r.kind, at));
+            line.map(|l| status(id, Level::Warning, &l))
+        };
         let mut c = vec![
             back(&r.name(i)),
             rows("kind", &r.name(i), list, chosen.map(str::to_string)),
@@ -46,20 +51,16 @@ impl Model {
                 CLEARANCE_NM,
                 Quantity::DistanceNm,
             )),
-            StopKind::Gate => c.push(position(
-                "second",
-                text::SECOND_PLACE,
-                r.b,
-                r.b_name.as_deref(),
-            )),
+            StopKind::Gate => {
+                let second = position("second", text::SECOND_PLACE, r.b, r.b_name.as_deref());
+                c.push(on_chart(second, r.b.is_some()));
+                c.extend(r.b.and_then(|b| said("secondLand", b)));
+            }
             StopKind::Via => {}
         }
-        c.push(position(
-            "move",
-            text::MOVE_IT,
-            Some(r.at),
-            r.at_name.as_deref(),
-        ));
+        let at = position("move", text::MOVE_IT, Some(r.at), r.at_name.as_deref());
+        c.push(on_chart(at, true));
+        c.extend(said("moveLand", r.at));
         c.push(quiet("rm", text::REMOVE));
         column("root", c)
     }
