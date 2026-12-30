@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: CI
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The plugin component (wasm32-wasip2), built before the tests: the
+      # test kit tests run it. The dhruva-nav SDK is pinned by git rev.
+      - run: cargo install wasm-tools --locked --version 1.264.0
+      - run: scripts/build-plugin.sh
+      - name: The component is valid
+        run: |
+          for c in routing routing-probe; do
+            wasm-tools validate --features component-model "${CARGO_TARGET_DIR:-target}/plugins/$c.wasm"
+          done
+          wasm-tools component wit "${CARGO_TARGET_DIR:-target}/plugins/routing.wasm"
+      - run: cargo clippy --target wasm32-wasip2 -p routing-plugin -- -D warnings
+      # Release: the golden runs (25 scenarios, each run twice by
+      # `work_counts`) take minutes unoptimised. The slow tests are
+      # `work_counts` (~1 min) and the golden scenarios (~1 min); the whole
+      # step is a few minutes in release.
+      - run: cargo test --workspace --release
+      # Same numbers on the host and in wasm (design §7.3, §7.4): no clock,
+      # no threads, no fused multiply-add, no std trig/exp/log/pow. Also runs
+      # inside the step above; kept as its own step so a failure is named.
+      - name: Nothing host-only in the engine sources
+        run: cargo test --release -p golden --test no_host_only
+      # Work counts of the golden scenarios (golden/work.json): fail on a
+      # rise over 10% or a fall over 30%. Update with WORK_UPDATE=1.
+      - name: Work counts
+        run: cargo test --release -p golden --test work_counts
+      - name: wasm32-wasip2 build
+        run: cargo build --release --target wasm32-wasip2 -p polar -p isochrone -p trip
