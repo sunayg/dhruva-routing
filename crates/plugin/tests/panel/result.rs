@@ -183,11 +183,16 @@ fn the_check_line_comes_right_after_the_figures() {
         let t = page(&env);
         let at = ids(&t).iter().position(|i| i == "figures").unwrap();
         assert_eq!(ids(&t)[at + 1], "way");
+        // only a way fully checked is not a warning: quiet small print,
+        // with no sign
         match &find(&t, "way").unwrap().kind {
-            UiKind::Status(s) => {
+            UiKind::Text(s) if way == Way::Clear => {
                 assert!(s.text.starts_with(start), "{}", s.text);
-                // only a way fully checked is not a warning
-                assert_eq!(matches!(s.level, Level::Info), way == Way::Clear);
+                assert_eq!(s.style, TextStyle::Caption);
+            }
+            UiKind::Status(s) if way != Way::Clear => {
+                assert!(s.text.starts_with(start), "{}", s.text);
+                assert!(matches!(s.level, Level::Warning));
             }
             other => panic!("{other:?}"),
         }

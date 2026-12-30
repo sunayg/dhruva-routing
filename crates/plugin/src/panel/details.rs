@@ -244,13 +244,14 @@ impl Model {
             c.push(caption("older", text::USED_OLDER));
         }
         c.push(figures(s, of_many));
-        // a way checked and clear is not a warning
-        let level = if s.way == Way::Clear {
-            Level::Info
+        // a way checked and clear is not a warning: small print, with no
+        // sign or bold, which a status has
+        let line = text::way_line(&s.way);
+        c.push(if s.way == Way::Clear {
+            caption("way", &line)
         } else {
-            Level::Warning
-        };
-        c.push(status("way", level, &text::way_line(&s.way)));
+            status("way", Level::Warning, &line)
+        });
         for (i, line) in s.notes.iter().enumerate() {
             c.push(status(&format!("note{i}"), Level::Warning, line));
         }
