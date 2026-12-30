@@ -3,7 +3,7 @@
 //! "<time> · <n> nm to go", and a time-left estimate once the run passes
 //! 10 s. Cancel is asked at every step.
 
-use dhruva_plugin_sdk::prelude::Feature;
+use dhruva_plugin_sdk::prelude::{Feature, Geometry, LineStyle};
 use isochrone::geo::LatLon;
 use isochrone::result::{Control, Isochrone, Progress, Ring};
 use routing_plugin::job::JobIo;
@@ -21,6 +21,8 @@ struct FakeIo {
     cancel_asked: Cell<u32>,
     /// `(elapsed, features)` of each isochrone layer shown.
     layers: RefCell<Vec<(f64, usize)>>,
+    /// The features of the last one.
+    shown: RefCell<Vec<Feature>>,
 }
 
 impl FakeIo {
@@ -31,6 +33,7 @@ impl FakeIo {
             cancel: Cell::new(false),
             cancel_asked: Cell::new(0),
             layers: RefCell::new(Vec::new()),
+            shown: RefCell::new(Vec::new()),
         }
     }
     fn texts(&self) -> Vec<String> {
@@ -53,6 +56,7 @@ impl JobIo for FakeIo {
         self.layers
             .borrow_mut()
             .push((self.elapsed_s.get(), features.len()));
+        *self.shown.borrow_mut() = features;
     }
     fn sleep_ms(&self, ms: u64) {
         self.elapsed_s
@@ -263,53 +267,122 @@ fn front(n: i64) -> Isochrone {
     }
 }
 
+/// What the engine does with a new front: shows it, its best way, then
+/// says how far it is.
+fn made(r: &mut Reporter, iso: &Isochrone, way: &[LatLon]) {
+    r.isochrone(iso);
+    r.best_so_far(way);
+    r.progress(&step(1, iso.time_ms, 50.0));
+}
+
+/// A way of `n` points north from `lat`.
+fn way(lat: f64, n: usize) -> Vec<LatLon> {
+    (0..n)
+        .map(|i| LatLon {
+            lat_deg: lat + 0.1 * i as f64,
+            lon_deg: -5.0,
+        })
+        .collect()
+}
+
+/// The latitudes of the dotted line shown, if any.
+fn dotted(io: &FakeIo) -> Vec<f64> {
+    let shown = io.shown.borrow();
+    let mut lines = shown.iter().filter_map(|f| match &f.geometry {
+        Geometry::Polyline(p) if matches!(p.style, LineStyle::Dot) => Some(p),
+        _ => None,
+    });
+    let line = lines.next();
+    assert!(lines.next().is_none(), "one way");
+    line.map_or_else(Vec::new, |l| {
+        l.points
+            .iter()
+            .map(|p| (p.lat_deg * 10.0).round() / 10.0)
+            .collect()
+    })
+}
+
 #[test]
 fn the_isochrone_layer_is_replaced_at_most_once_a_second() {
     let io = FakeIo::new();
     let mut r = Reporter::new(&io, 100.0);
     for (i, t) in [0.0, 0.3, 0.6, 1.0, 1.2].into_iter().enumerate() {
         io.elapsed_s.set(t);
-        r.isochrone(&front(i as i64));
+        made(&mut r, &front(i as i64), &[]);
     }
     // at 0.0 and at 1.0; the second holds the four fronts so far
     assert_eq!(*io.layers.borrow(), [(0.0, 1), (1.0, 4)]);
 }
 
 #[test]
-fn at_the_end_the_last_fronts_are_shown_after_the_rest_of_the_second() {
+fn a_front_and_its_way_are_shown_together() {
     let io = FakeIo::new();
     let mut r = Reporter::new(&io, 100.0);
-    for (i, t) in [0.0, 0.3, 1.0, 1.2].into_iter().enumerate() {
-        io.elapsed_s.set(t);
-        r.isochrone(&front(i as i64));
-    }
-    r.finish();
-    let l = io.layers.borrow();
-    assert_eq!(l.len(), 3);
-    assert_eq!(l[2].1, 4, "all four");
-    assert!(l[2].0 - l[1].0 >= 1.0 - 1e-9, "a second apart: {l:?}");
+    made(&mut r, &front(0), &way(50.0, 2));
+    assert_eq!(*io.layers.borrow(), [(0.0, 2)]);
+    io.elapsed_s.set(1.0);
+    r.isochrone(&front(1));
+    assert_eq!(io.layers.borrow().len(), 1, "waits for its way");
+    r.best_so_far(&way(50.0, 3));
+    r.progress(&step(2, FRI_0000, 50.0));
+    assert_eq!(dotted(&io), [50.0, 50.1, 50.2]);
+    assert_eq!(io.layers.borrow()[1], (1.0, 3));
 }
 
 #[test]
-fn nothing_new_at_the_end_shows_nothing_more() {
+fn a_front_with_no_way_is_still_shown() {
     let io = FakeIo::new();
     let mut r = Reporter::new(&io, 100.0);
-    r.isochrone(&front(0));
-    r.finish();
-    r.finish();
-    assert_eq!(io.layers.borrow().len(), 1);
-    let io2 = FakeIo::new();
-    Reporter::new(&io2, 100.0).finish();
-    assert!(io2.layers.borrow().is_empty(), "no front, no layer");
+    made(&mut r, &front(0), &way(50.0, 2));
+    io.elapsed_s.set(1.0);
+    r.isochrone(&front(1));
+    r.progress(&step(2, FRI_0000, 50.0));
+    assert_eq!(*io.layers.borrow(), [(0.0, 2), (1.0, 2)]);
+    assert!(dotted(&io).is_empty(), "not the way of the front before");
+}
+
+#[test]
+fn a_front_held_back_is_shown_by_a_later_word_in_the_same_step() {
+    let io = FakeIo::new();
+    let mut r = Reporter::new(&io, 100.0);
+    made(&mut r, &front(0), &[]);
+    io.elapsed_s.set(0.5);
+    made(&mut r, &front(1), &[]);
+    io.elapsed_s.set(1.5);
+    r.progress(&step(1, FRI_0000, 50.0));
+    assert_eq!(*io.layers.borrow(), [(0.0, 1), (1.5, 2)]);
+}
+
+#[test]
+fn the_ways_of_the_legs_finished_lead_to_this_legs() {
+    let io = FakeIo::new();
+    let mut r = Reporter::with_legs(&io, &[50.0, 50.0, 50.0]);
+    r.leg_started(0, 3, FRI_0000);
+    made(&mut r, &front(0), &way(50.0, 2));
+    io.elapsed_s.set(1.0);
+    made(&mut r, &front(1), &way(50.0, 3));
+    r.leg_started(1, 3, FRI_0000);
+    io.elapsed_s.set(2.0);
+    made(&mut r, &front(2), &way(51.0, 2));
+    assert_eq!(dotted(&io), [50.0, 50.1, 50.2, 51.0, 51.1]);
+    r.leg_started(2, 3, FRI_0000);
+    io.elapsed_s.set(3.0);
+    made(&mut r, &front(3), &way(52.0, 2));
+    assert_eq!(dotted(&io), [50.0, 50.1, 50.2, 51.0, 51.1, 52.0, 52.1]);
+    // run again: this leg's way goes, the others stay
+    r.leg_again(2);
+    io.elapsed_s.set(4.0);
+    r.progress(&step(1, FRI_0000, 50.0));
+    assert_eq!(dotted(&io), [50.0, 50.1, 50.2, 51.0, 51.1]);
 }
 
 #[test]
 fn a_front_shown_twice_in_a_step_is_one_front() {
     let io = FakeIo::new();
     let mut r = Reporter::new(&io, 100.0);
-    r.isochrone(&front(0));
+    made(&mut r, &front(0), &[]);
     io.elapsed_s.set(2.0);
-    r.isochrone(&front(0));
+    made(&mut r, &front(0), &[]);
     assert_eq!(io.layers.borrow()[1].1, 1);
 }
 
@@ -341,14 +414,13 @@ fn a_leg_run_again_takes_its_first_fronts_off_the_chart() {
     let io = FakeIo::new();
     let mut r = Reporter::with_legs(&io, &[50.0, 50.0]);
     r.leg_started(0, 2, FRI_0000);
-    r.isochrone(&front_at(FRI_0000));
+    made(&mut r, &front_at(FRI_0000), &[]);
     r.leg_started(1, 2, FRI_0000 + h);
-    r.isochrone(&front_at(FRI_0000 + h));
-    r.isochrone(&front_at(FRI_0000 + 2 * h));
+    made(&mut r, &front_at(FRI_0000 + h), &[]);
+    made(&mut r, &front_at(FRI_0000 + 2 * h), &[]);
     r.leg_again(1);
-    r.isochrone(&front_at(FRI_0000 + h));
     io.elapsed_s.set(5.0);
-    r.finish();
+    made(&mut r, &front_at(FRI_0000 + h), &[]);
     // one front of the first leg and one of the second
     assert_eq!(io.layers.borrow().last().unwrap().1, 2);
 }
@@ -384,4 +456,18 @@ fn a_leg_run_again_says_it_is_searching_closer_to_land() {
     r.progress(&p(1));
     let said = io.said.borrow();
     assert!(said.last().unwrap().0.is_some());
+}
+
+/// The first front is the start alone: it must not use up the first second.
+#[test]
+fn a_front_with_nothing_to_draw_does_not_hold_the_next_one_back() {
+    let io = FakeIo::new();
+    let mut r = Reporter::new(&io, 100.0);
+    let mut start = front(0);
+    start.rings[0].points.truncate(1);
+    made(&mut r, &start, &way(50.0, 1));
+    assert!(io.layers.borrow().is_empty());
+    io.elapsed_s.set(0.2);
+    made(&mut r, &front(1), &way(50.0, 2));
+    assert_eq!(*io.layers.borrow(), [(0.2, 2)]);
 }

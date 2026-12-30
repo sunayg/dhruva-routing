@@ -1218,8 +1218,6 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, String> {
         .collect();
     settings.budget_bytes = engine_budget_bytes(weather.bytes);
     let out = trip::plan(&trip, &settings, &weather, &hazards, &mut reporter);
-    // the fronts made last, even if the run was cancelled
-    reporter.finish();
 
     if let TripStatus::Invalid(t) | TripStatus::Unsupported(t) = &out.status {
         return Err(text::cannot_run(t));

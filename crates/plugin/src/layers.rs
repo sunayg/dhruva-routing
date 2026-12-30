@@ -49,19 +49,11 @@ impl Throttle {
 
     /// May it happen now? If so, this counts as the last time.
     pub fn ready(&mut self, now_s: f64) -> bool {
-        if self.wait_s(now_s) > 0.0 {
+        if self.last.is_some_and(|l| now_s - l < self.min_gap_s) {
             return false;
         }
         self.last = Some(now_s);
         true
-    }
-
-    /// How long until it may happen again (0: now).
-    pub fn wait_s(&self, now_s: f64) -> f64 {
-        match self.last {
-            None => 0.0,
-            Some(l) => (self.min_gap_s - (now_s - l)).max(0.0),
-        }
     }
 }
 
@@ -120,6 +112,12 @@ impl IsoLayer {
     /// Drops the fronts after the first `len`.
     pub fn truncate(&mut self, len: usize) {
         self.fronts.truncate(len);
+    }
+
+    /// Is there anything to draw?
+    pub fn has_lines(&self) -> bool {
+        let way = if self.way_fresh { self.way.len() } else { 0 };
+        self.done.len() + way >= 2 || self.fronts.iter().any(|f| !f.rings.is_empty())
     }
 
     /// The best way to the newest front, start first.

@@ -680,13 +680,13 @@ fn old_summaries_without_the_new_fields_still_read() {
 }
 
 #[test]
-fn a_run_shows_its_isochrones_and_the_last_ones_even_when_cancelled() {
+fn a_run_shows_its_search_also_when_cancelled() {
     let h = FakeHost::uniform_w();
     let s = run(&h, &uniform_w_spec("")).unwrap();
     let l = h.layers.borrow();
     assert!(!l.is_empty(), "the front was shown");
-    assert!(l.last().unwrap().1 > 1, "{l:?} {}", s.isochrones);
-    // cancelled half way: what was made so far is shown
+    assert!(l.iter().all(|x| x.1 > 0), "{l:?} {}", s.isochrones);
+    // cancelled half way: the search was on the chart till then
     let h = FakeHost::uniform_w();
     h.cancel_at_fraction.set(Some(0.5));
     let s = run(&h, &uniform_w_spec("")).unwrap();

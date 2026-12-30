@@ -68,16 +68,6 @@ fn the_layer_is_replaced_at_most_once_a_second() {
     assert!(t.ready(2.6));
 }
 
-#[test]
-fn how_long_to_wait_before_the_last_replacement() {
-    let mut t = Throttle::new(1.0);
-    assert_eq!(t.wait_s(0.0), 0.0, "nothing sent yet: no wait");
-    assert!(t.ready(10.0));
-    let w = t.wait_s(10.25);
-    assert!((w - 0.75).abs() < 1e-9, "{w}");
-    assert_eq!(t.wait_s(12.0), 0.0);
-}
-
 // -------------------------------------------------------------- isochrones
 
 #[test]
