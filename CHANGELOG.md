@@ -4,10 +4,17 @@
 
 ## Unreleased
 
-- Fastest route from the forecast, for a sailing boat with its polar or a
-  power-boat profile.
+- Fastest route from the forecast or a wind you set, for a typical boat, your
+  own polar or a motor boat.
+- Leave now or at any later time. Compare up to six routes in one trip.
+- Keeps its own copy of the forecast, so it works with the weather plugin
+  switched off.
 - Stops, and marks passed to port or starboard.
 - Checked against chart land and depths. Legs with unchecked depth are dashed.
+- Names the boat, stop or destination that is too close to land or in shallow
+  water.
+- Where the quick search finds no way, searches again closer to land. This can
+  take minutes.
 - The result is a draft route for you to approve.
 - Works offline.
 - Signed packages, attached to each release.
