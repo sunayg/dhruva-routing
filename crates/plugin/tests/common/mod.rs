@@ -123,6 +123,8 @@ pub struct FakeHost {
     pub cancel: Cell<bool>,
     pub elapsed_s: Cell<f64>,
     pub chart_calls: Cell<u32>,
+    /// The chart calls with these numbers (from 1, both ends) answer busy.
+    pub busy_on_calls: Cell<(u32, u32)>,
     pub segment_calls: Cell<u32>,
     /// The leg check with this number (from 1) says land.
     pub land_on_call: Cell<Option<u32>>,
@@ -135,6 +137,10 @@ pub struct FakeHost {
     pub reads: Cell<u32>,
     /// `(elapsed, features)` of each isochrone layer shown.
     pub layers: RefCell<Vec<(f64, usize)>>,
+    /// Takes no notice of the isochrones, as a `JobIo` may.
+    pub shows_nothing: bool,
+    /// How long each chart call takes, seconds of the fake clock.
+    pub call_s: f64,
 }
 
 impl FakeHost {
@@ -153,6 +159,7 @@ impl FakeHost {
             cancel: Cell::new(false),
             elapsed_s: Cell::new(0.0),
             chart_calls: Cell::new(0),
+            busy_on_calls: Cell::new((0, 0)),
             segment_calls: Cell::new(0),
             land_on_call: Cell::new(None),
             turns_bad: Cell::new(None),
@@ -160,6 +167,8 @@ impl FakeHost {
             asked_depth_m: Cell::new(f64::NAN),
             reads: Cell::new(0),
             layers: RefCell::new(Vec::new()),
+            shows_nothing: false,
+            call_s: 0.0,
         }
     }
 
@@ -183,7 +192,9 @@ impl FakeHost {
 
     fn charts(&self) -> Result<&ChartSet, HostError> {
         self.chart_calls.set(self.chart_calls.get() + 1);
-        if self.always_busy {
+        self.elapsed_s.set(self.elapsed_s.get() + self.call_s);
+        let (from, to) = self.busy_on_calls.get();
+        if self.always_busy || (from..=to).contains(&self.chart_calls.get()) {
             return Err(HostError::Busy);
         }
         self.charts.as_ref().ok_or(HostError::NotAllowed)
@@ -209,10 +220,10 @@ impl JobIo for FakeHost {
     fn elapsed_s(&self) -> f64 {
         self.elapsed_s.get()
     }
-    fn show_isochrones(
-        &self,
-        features: Vec<dhruva_plugin_sdk::prelude::timed_layers::TimedFeature>,
-    ) {
+    fn show_isochrones(&self, features: Vec<dhruva_plugin_sdk::prelude::Feature>) {
+        if self.shows_nothing {
+            return;
+        }
         self.layers
             .borrow_mut()
             .push((self.elapsed_s.get(), features.len()));

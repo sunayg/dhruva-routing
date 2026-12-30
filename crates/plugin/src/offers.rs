@@ -20,6 +20,9 @@ pub const COMMAND_STATUS: &str = "status";
 pub const COMMAND_TEST_SEED: &str = "test-seed";
 /// Test only: the last run's whole summary, as JSON.
 pub const COMMAND_TEST_SUMMARY: &str = "test-summary";
+/// Test only: send one front to the chart and leave it there (a run takes
+/// its fronts off before it returns, so the kit cannot see them).
+pub const COMMAND_TEST_ISOCHRONES: &str = "test-isochrones";
 
 /// The answer to `init`.
 pub fn offers() -> Offers {
@@ -95,6 +98,13 @@ pub fn offers() -> Offers {
             name: COMMAND_TEST_SUMMARY.to_string(),
             title: "Test: the last run's summary".to_string(),
             effect: EffectClass::Reads,
+            is_job: false,
+            takes_position: false,
+        },
+        CommandInfo {
+            name: COMMAND_TEST_ISOCHRONES.to_string(),
+            title: "Test: draw one isochrone".to_string(),
+            effect: EffectClass::Computes,
             is_job: false,
             takes_position: false,
         },
