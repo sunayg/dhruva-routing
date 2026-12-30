@@ -670,6 +670,47 @@ fn a_hazard_answer_of_the_wrong_length_is_refused_as_a_whole() {
     }
 }
 
+/// Answers one short whenever it is asked about more than one point's legs.
+#[derive(Default)]
+struct ShortWhenBatched {
+    largest: Cell<usize>,
+}
+impl Hazards for ShortWhenBatched {
+    fn check_segments(&self, segments: &[Segment], _o: &CheckOptions) -> Vec<SegmentCheck> {
+        self.largest.set(self.largest.get().max(segments.len()));
+        // a fan here is at most 72 legs
+        let short = usize::from(segments.len() > 72);
+        vec![SegmentCheck::CLEAR; segments.len() - short]
+    }
+}
+
+#[test]
+fn a_batch_answered_short_refuses_every_leg_in_it() {
+    let start = ll(50.0, -5.0);
+    let end = gc_destination(start, 0.0, 60.0);
+    let h = ShortWhenBatched::default();
+    let out = route(
+        &request(start, end, config(start, end)),
+        &uniform_wind(6.0, 90.0, 60),
+        &h,
+        &mut NoControl,
+    )
+    .expect("a run");
+    let largest = h.largest.get();
+    assert!(largest > 72, "points ask together: {largest}");
+    assert!(largest <= 1_000, "{largest}");
+    // the step that asked for several points got nothing from any of them
+    let Finish::Blocked { step, .. } = out.finish else {
+        panic!("{:?}", out.finish);
+    };
+    assert!(
+        out.warnings
+            .contains(&Warning::HazardAnswerWrongLength { step })
+    );
+    assert_eq!(out.isochrones.len(), step as usize);
+    assert!(out.counts.hazard_no_answer as usize >= largest);
+}
+
 /// What the run told the control, and what the hazards were asked.
 #[derive(Default)]
 struct Phase {

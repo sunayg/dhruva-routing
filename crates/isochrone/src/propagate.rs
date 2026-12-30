@@ -318,21 +318,91 @@ pub fn propagate_fan(
     hazards: &dyn Hazards,
     fine: bool,
 ) -> PropagateOutcome {
+    let fan = make_fan(
+        point,
+        index,
+        dt_s,
+        t_ms,
+        cfg,
+        weather,
+        hazards.active(),
+        fine,
+    );
+    let answers = if fan.segments.is_empty() {
+        Vec::new()
+    } else {
+        hazards.check_segments(&fan.segments, &check_options(cfg))
+    };
+    // an answer of the wrong length cannot be matched to the segments
+    let matched = (answers.len() == fan.segments.len()).then_some(answers.as_slice());
+    finish_fan(fan, point, cfg, matched)
+}
+
+/// What the legs of a run are checked for.
+pub(crate) fn check_options(cfg: &Config) -> CheckOptions {
+    CheckOptions {
+        min_depth_m: cfg.hazard.min_depth_m,
+        clearance_m: cfg.hazard.clearance_m,
+    }
+}
+
+/// A point's fan before the charts have answered: its candidates and the
+/// legs to ask about.
+pub(crate) struct Fan {
+    points: Vec<Position>,
+    /// The legs to check, in heading order, and for each the index in
+    /// `points` it belongs to.
+    pub segments: Vec<Segment>,
+    of: Vec<usize>,
+    counts: Counts,
+    waves_missing: bool,
+    headings_tried: u32,
+    /// The point was refused as a whole: there is nothing to check.
+    refused: Option<PropagationError>,
+}
+
+fn refused_fan(error: PropagationError) -> Fan {
+    Fan {
+        points: Vec::new(),
+        segments: Vec::new(),
+        of: Vec::new(),
+        counts: Counts::default(),
+        waves_missing: false,
+        headings_tried: 0,
+        refused: Some(error),
+    }
+}
+
+/// The first half of [`propagate_fan`]: every candidate, and the legs the
+/// charts must be asked about (none if the charts are not `active`). No
+/// candidate is good until [`finish_fan`] has had the answers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn make_fan(
+    point: &Position,
+    index: usize,
+    dt_s: f64,
+    t_ms: i64,
+    cfg: &Config,
+    weather: &dyn Weather,
+    active: bool,
+    fine: bool,
+) -> Fan {
     // already propagated from this position, don't need to again
     if point.propagated {
-        return refused(PropagationError::AlreadyPropagated);
+        return refused_fan(PropagationError::AlreadyPropagated);
     }
     let ctx = Ctx { cfg, weather, t_ms };
     let mut mask = DataMask::NONE;
     let wd: WeatherData = match read_weather(&ctx, point.at, point.at, &mut mask) {
         Ok(w) => w,
-        Err(e) => return refused(e),
+        Err(e) => return refused_fan(e),
     };
 
     let mut counts = Counts::default();
     let mut points: Vec<Position> = Vec::new();
-    // (index in `points`, leg) for the safety check
-    let mut pending: Vec<(usize, Segment)> = Vec::new();
+    // the legs for the safety check, and whose they are
+    let mut segments: Vec<Segment> = Vec::new();
+    let mut of: Vec<usize> = Vec::new();
     let mut first_avoid = true;
 
     let (mut bearing1, mut bearing2) = (f64::NAN, f64::NAN);
@@ -488,7 +558,7 @@ pub fn propagate_fan(
             continue;
         }
 
-        if hazards.active() {
+        if active {
             // it is not an error if there is land after we reach the end
             let (_, dist2end) = gc_inverse(point.at, cfg.end);
             let to = if dist2end < boat.dist && !cfg.end_is_line {
@@ -499,7 +569,8 @@ pub fn propagate_fan(
                     lon_deg: dlon,
                 }
             };
-            pending.push((points.len(), wrapped_segment(point.at, to)));
+            of.push(points.len());
+            segments.push(wrapped_segment(point.at, to));
         }
 
         let mut rp = Position::new(
@@ -524,27 +595,48 @@ pub fn propagate_fan(
     }
 
     let headings_tried = u32::try_from(angles.len()).unwrap_or(u32::MAX);
+    Fan {
+        points,
+        segments,
+        of,
+        counts,
+        waves_missing,
+        headings_tried,
+        refused: None,
+    }
+}
 
-    // the land and depth check, one batch for the point
+/// The second half of [`propagate_fan`]: `answers` are those for
+/// `fan.segments`, one each and in order, or `None` if the charts did not
+/// answer them like that, and then every one of the legs is refused.
+pub(crate) fn finish_fan(
+    fan: Fan,
+    point: &Position,
+    cfg: &Config,
+    answers: Option<&[SegmentCheck]>,
+) -> PropagateOutcome {
+    if let Some(error) = fan.refused {
+        return refused(error);
+    }
+    let Fan {
+        mut points,
+        segments,
+        of,
+        mut counts,
+        waves_missing,
+        headings_tried,
+        refused: _,
+    } = fan;
+    let answers = answers.filter(|a| a.len() == segments.len());
+
+    // the land and depth check
     let mut hazard_answer_wrong_length = false;
-    if !pending.is_empty() {
-        let segments: Vec<Segment> = pending.iter().map(|&(_, s)| s).collect();
-        let options = CheckOptions {
-            min_depth_m: cfg.hazard.min_depth_m,
-            clearance_m: cfg.hazard.clearance_m,
-        };
-        let answers = hazards.check_segments(&segments, &options);
-        // an answer of the wrong length cannot be matched to the segments:
-        // none of it is trusted (fail safe)
-        hazard_answer_wrong_length = answers.len() != segments.len();
+    if !segments.is_empty() {
+        // none of a wrong-length answer is trusted (fail safe)
+        hazard_answer_wrong_length = answers.is_none();
         let mut drop = vec![false; points.len()];
-        for (k, &(at, _)) in pending.iter().enumerate() {
-            let v = if hazard_answer_wrong_length {
-                None
-            } else {
-                answers.get(k).map(|a| verdict(cfg, a))
-            };
-            match v {
+        for (k, &at) in of.iter().enumerate() {
+            match answers.and_then(|a| a.get(k)).map(|a| verdict(cfg, a)) {
                 None => {
                     // no answer: not clear (fail safe)
                     counts.hazard_no_answer += 1;

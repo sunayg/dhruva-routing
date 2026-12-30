@@ -122,6 +122,26 @@ pub trait Hazards {
     /// segments are rejected.
     fn check_segments(&self, segments: &[Segment], options: &CheckOptions) -> Vec<SegmentCheck>;
 
+    /// [`Self::check_segments`] for the legs of several points at once:
+    /// `points` of them have legs here. A source that limits how many
+    /// points may ask counts them; what it answers does not depend on it.
+    fn check_points(
+        &self,
+        segments: &[Segment],
+        _points: u32,
+        options: &CheckOptions,
+    ) -> Vec<SegmentCheck> {
+        self.check_segments(segments, options)
+    }
+
+    /// How many more points may ask through [`Self::check_points`]. The
+    /// engine puts no more than that in one call (and one at a time once
+    /// there are none left), so a limit cuts off at the same point of the
+    /// search however the points are grouped.
+    fn points_left(&self) -> u32 {
+        u32::MAX
+    }
+
     /// The safety mask over an area, or `None` if there is none (every
     /// segment is then checked).
     fn mask(&self, _request: &MaskRequest) -> Option<Mask> {

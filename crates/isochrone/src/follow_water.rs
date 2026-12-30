@@ -254,6 +254,14 @@ impl<'a> Masked<'a> {
             cleared: Cell::new(0),
         }
     }
+
+    /// Does the mask clear this leg, so the engine is not asked?
+    pub fn clears(&self, s: &Segment, options: &CheckOptions) -> bool {
+        // an `==` that is false for a number that is not one: then no mask
+        self.mask
+            .filter(|_| *options == self.mask_options)
+            .is_some_and(|m| m.segment_is_open(s.from, s.to))
+    }
 }
 
 impl Hazards for Masked<'_> {
@@ -262,21 +270,28 @@ impl Hazards for Masked<'_> {
     }
 
     fn check_segments(&self, segments: &[Segment], options: &CheckOptions) -> Vec<SegmentCheck> {
+        // one call here is one point's worth of asking
+        self.check_points(segments, 1, options)
+    }
+
+    fn check_points(
+        &self,
+        segments: &[Segment],
+        points: u32,
+        options: &CheckOptions,
+    ) -> Vec<SegmentCheck> {
         let mut out = vec![SegmentCheck::CLEAR; segments.len()];
-        // an `==` that is false for a number that is not one: then no mask
-        let usable = self.mask.filter(|_| *options == self.mask_options);
         let ask: Vec<usize> = (0..segments.len())
-            .filter(|&i| {
-                let s = segments[i];
-                !usable.is_some_and(|m| m.segment_is_open(s.from, s.to))
-            })
+            .filter(|&i| !self.clears(&segments[i], options))
             .collect();
         self.cleared
             .set(self.cleared.get() + (segments.len() - ask.len()) as u64);
         self.asked.set(self.asked.get() + ask.len() as u64);
-        for chunk in ask.chunks(MAX_BATCH) {
+        for (n, chunk) in ask.chunks(MAX_BATCH).enumerate() {
             let batch: Vec<Segment> = chunk.iter().map(|&i| segments[i]).collect();
-            let answers = self.inner.check_segments(&batch, options);
+            // the points are counted once, with the first part
+            let points = if n == 0 { points } else { 0 };
+            let answers = self.inner.check_points(&batch, points, options);
             if answers.len() != batch.len() {
                 return Vec::new();
             }
@@ -285,6 +300,10 @@ impl Hazards for Masked<'_> {
             }
         }
         out
+    }
+
+    fn points_left(&self) -> u32 {
+        self.inner.points_left()
     }
 
     fn mask(&self, request: &crate::hazards::MaskRequest) -> Option<Mask> {

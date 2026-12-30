@@ -105,12 +105,15 @@ pub struct Settings {
     /// The step of the second run of a leg no point could leave. `None`:
     /// the same step as the first.
     pub retry_step: Option<Step>,
-    /// The most chart questions that second run may ask. A run that needs
-    /// more is given up, and the first run's result stands.
+    /// The most chart questions that second run may ask: one for each point
+    /// of its search that needs the charts (points that share a call count
+    /// each), and one for each other call. A run that needs more is given
+    /// up, and the first run's result stands.
     pub retry_max_chart_calls: u32,
 }
 
-/// About three minutes of the second run at the host's 100 calls a second.
+/// How far the second run may search: this was three minutes of it when
+/// each question was a call, at the host's 100 calls a second.
 pub const RETRY_MAX_CHART_CALLS: u32 = 18_000;
 
 impl Settings {

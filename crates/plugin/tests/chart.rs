@@ -678,7 +678,7 @@ fn past_the_rate_limit_every_leg_is_still_checked() {
     let io = FakeIo::new();
     let calls = limited(&io, 100);
     let h = ChartHazards::open(&calls, &io, policy()).expect("opens");
-    // As the engine asks: one small batch for each point it steps from.
+    // Small batches, one after another.
     for i in 0..450 {
         let got = h.check_segments(&segs(40), &OPTS);
         assert_eq!(got.len(), 40, "call {i}: {:?}", h.failure());

@@ -51,8 +51,9 @@ impl Control for Pass<'_> {
     }
 }
 
-/// The charts, for a limited number of calls. After the last one every
-/// question goes unanswered, which the engine takes as refused: nothing is
+/// The charts, for a limited number of questions: one for each point of the
+/// search that needs them (however many points a call carries), and one for
+/// each other call. After the last one every question goes unanswered, which the engine takes as refused: nothing is
 /// ever passed as clear.
 struct Capped<'a> {
     inner: &'a dyn Hazards,
@@ -61,8 +62,8 @@ struct Capped<'a> {
 }
 
 impl Capped<'_> {
-    fn take(&self) -> bool {
-        match self.left.get().checked_sub(1) {
+    fn take(&self, n: u32) -> bool {
+        match self.left.get().checked_sub(n) {
             Some(n) => self.left.set(n),
             None => self.spent.set(true),
         }
@@ -75,13 +76,27 @@ impl Hazards for Capped<'_> {
         self.inner.active()
     }
     fn check_segments(&self, segments: &[Segment], options: &CheckOptions) -> Vec<SegmentCheck> {
-        if !self.take() {
+        if !self.take(1) {
             return Vec::new();
         }
         self.inner.check_segments(segments, options)
     }
+    fn check_points(
+        &self,
+        segments: &[Segment],
+        points: u32,
+        options: &CheckOptions,
+    ) -> Vec<SegmentCheck> {
+        if !self.take(points) {
+            return Vec::new();
+        }
+        self.inner.check_points(segments, points, options)
+    }
+    fn points_left(&self) -> u32 {
+        if self.spent.get() { 0 } else { self.left.get() }
+    }
     fn mask(&self, request: &MaskRequest) -> Option<Mask> {
-        if !self.take() {
+        if !self.take(1) {
             return None;
         }
         self.inner.mask(request)

@@ -62,8 +62,11 @@ fn pocket() -> Vec<Value> {
     ]
 }
 
-/// Three minutes at the engine's 100 calls a second, and the first run.
-const MOST_CALLS: u32 = 18_000 + 2_000;
+/// The second run's 18,000 questions and the first run, in legs (799,228
+/// for the pocket; without the cap it asks over ten times that).
+const MOST_LEGS: u64 = 1_000_000;
+/// And they go many to a call: 990 calls, where each point once had its own.
+const MOST_CALLS: u32 = 2_000;
 
 #[test]
 fn a_pocket_in_a_long_coast_is_given_up_in_minutes() {
@@ -76,6 +79,7 @@ fn a_pocket_in_a_long_coast_is_given_up_in_minutes() {
         s.message
     );
     assert!(h.chart_calls.get() <= MOST_CALLS, "{}", h.chart_calls.get());
+    assert!(h.legs_asked.get() <= MOST_LEGS, "{}", h.legs_asked.get());
 }
 
 /// A harbour that needs the second run, then 40 nm along a coast.
@@ -94,4 +98,5 @@ fn a_long_coastal_run_out_of_a_harbour_still_succeeds() {
     println!("{} {} calls {}", s.status, s.message, h.chart_calls.get());
     assert_eq!(s.status, "reached", "{}", s.message);
     assert!(h.chart_calls.get() <= MOST_CALLS, "{}", h.chart_calls.get());
+    assert!(h.legs_asked.get() <= MOST_LEGS, "{}", h.legs_asked.get());
 }

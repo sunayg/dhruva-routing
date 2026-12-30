@@ -25,14 +25,16 @@ pub use crate::end_line::End;
 use crate::end_line::LineGeom;
 use crate::follow_water::{FollowWater, MAX_BATCH, Masked, passage_floor_s, speed_bound_kn};
 use crate::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
-use crate::hazards::{CheckOptions, Hazards, MaskRequest, Segment};
+use crate::hazards::{CheckOptions, Hazards, MaskRequest, Segment, SegmentCheck};
 use crate::mask::{DistanceGrid, MAX_MASK_CELLS, Mask};
 
 /// The deepest a route can ask for, metres: an infinite or absurd setting
 /// is held to this, never dropped to nothing.
 const MAX_DEPTH_M: f64 = 10_000.0;
 use crate::position::{DataMask, Position, PropagationError};
-use crate::propagate::{Counts, propagate_fan, propagate_to_end, verdict, wrapped_segment};
+use crate::propagate::{
+    Counts, Fan, check_options, finish_fan, make_fan, propagate_to_end, verdict, wrapped_segment,
+};
 use crate::reduce::{DEFAULT_MAX_POINTS, ReduceError};
 use crate::result::{
     BlockReason, Control, Error, Finish, FuelField, Isochrone, Leg, Outcome, Partial, Progress,
@@ -52,6 +54,33 @@ pub const FINE_REACH_STEPS: f64 = 4.0;
 /// about 20 min instead of 241 isochrones at 10 min and the budget gone at
 /// 5 min (`docs/perf-notes.md`).
 pub const STEP_FLOOR_ISOCHRONES: f64 = 200.0;
+
+/// The most points of a ring whose legs are asked about in one call. The
+/// chart engine takes a limited number of calls a second, so a call a point
+/// is slow near a coast.
+const BATCH_POINTS: usize = 64;
+
+/// And the most legs: a chart call has a few seconds before the service
+/// gives it up as busy, and a cancel waits for the call in hand.
+const BATCH_LEGS: usize = 1_000;
+
+/// A point's fan waiting for its step to be applied.
+struct Ready {
+    fan: Fan,
+    point: Position,
+    /// Its legs are in the batch's call (else `answers` has them already).
+    asks: bool,
+    answers: Option<Vec<SegmentCheck>>,
+}
+
+/// The fans of the next points of a ring, made ahead of the pass that
+/// applies them in order.
+struct Batch {
+    ready: VecDeque<Ready>,
+    /// The legs of the fans that ask, one after another, until asked.
+    segments: Vec<Segment>,
+    points: u32,
+}
 
 /// What to route.
 #[derive(Clone, Debug)]
@@ -717,6 +746,7 @@ pub fn route(
     let raw_hazards = hazards;
     let masked = Masked::new(hazards, mask.as_ref(), options);
     let hazards: &dyn Hazards = &masked;
+    let options_of_a_leg = check_options(&cfg);
     let goal = Goal {
         end: cfg.end,
         line: line.as_ref(),
@@ -744,6 +774,11 @@ pub fn route(
             n
         }
     } as u64;
+    // fans made ahead are not in what the memory checks count: keep them
+    // to a small part (under a twentieth) of what the run was given
+    let batch_points = usize::try_from(req.budget_bytes / 20 / (fan.max(1) * HEADING_TEMP_BYTES))
+        .unwrap_or(BATCH_POINTS)
+        .clamp(1, BATCH_POINTS);
 
     let mut nodes: Vec<Node> = Vec::new();
     let mut isos: Vec<Isochrone> = Vec::new();
@@ -978,10 +1013,17 @@ pub fn route(
             rings.extend(pool.children(route));
             for (n, &ring) in rings.iter().enumerate() {
                 let mut ring_propagated = false;
-                for p in pool.ring_points(ring) {
-                    let Some(id) = pool.payload(p).map(|d| d.id) else {
-                        continue;
-                    };
+                let ids: Vec<u32> = pool
+                    .ring_points(ring)
+                    .into_iter()
+                    .filter_map(|p| pool.payload(p).map(|d| d.id))
+                    .collect();
+                let mut batch = Batch {
+                    ready: VecDeque::new(),
+                    segments: Vec::new(),
+                    points: 0,
+                };
+                for (at, &id) in ids.iter().enumerate() {
                     let id_us = id as usize;
                     if nodes[id_us].propagated {
                         // already stepped from: a copy from an older front
@@ -1005,20 +1047,98 @@ pub fn route(
                             return Err(cancelled!());
                         }
                     }
-                    let point = nodes[id_us].position(&nodes);
-                    let fine = water.as_ref().is_some_and(|w| {
-                        w.is_near(point.at, step_v_kn, prev_delta_s, req.fine_reach_steps)
-                    });
-                    let out = propagate_fan(
-                        &point,
-                        id_us,
-                        prev_delta_s,
-                        prev_time_ms,
-                        &cfg,
-                        weather,
-                        hazards,
-                        fine,
-                    );
+                    if batch.ready.is_empty() {
+                        // make the fans of this point and the ones after it
+                        let room = hazards.points_left().max(1);
+                        let mut taken: Vec<u32> = Vec::with_capacity(batch_points);
+                        for &next in &ids[at..] {
+                            let n = next as usize;
+                            if nodes[n].propagated || taken.contains(&next) {
+                                continue;
+                            }
+                            if taken.len() >= batch_points {
+                                break;
+                            }
+                            let point = nodes[n].position(&nodes);
+                            let fine = water.as_ref().is_some_and(|w| {
+                                w.is_near(point.at, step_v_kn, prev_delta_s, req.fine_reach_steps)
+                            });
+                            let made = make_fan(
+                                &point,
+                                n,
+                                prev_delta_s,
+                                prev_time_ms,
+                                &cfg,
+                                weather,
+                                hazards.active(),
+                                fine,
+                            );
+                            let asks = made
+                                .segments
+                                .iter()
+                                .any(|s| !masked.clears(s, &options_of_a_leg));
+                            if asks
+                                && (batch.points >= room
+                                    || batch.segments.len() + made.segments.len() > BATCH_LEGS)
+                            {
+                                break;
+                            }
+                            // legs the mask clears do not wait for the call
+                            let answers = if asks {
+                                batch.points += 1;
+                                batch.segments.extend_from_slice(&made.segments);
+                                None
+                            } else if made.segments.is_empty() {
+                                Some(Vec::new())
+                            } else {
+                                Some(hazards.check_segments(&made.segments, &options_of_a_leg))
+                            };
+                            taken.push(next);
+                            batch.ready.push_back(Ready {
+                                fan: made,
+                                point,
+                                asks,
+                                answers,
+                            });
+                        }
+                    }
+                    // (not empty: this point is the first taken)
+                    let Some(front) = batch.ready.front() else {
+                        continue;
+                    };
+                    if front.asks && front.answers.is_none() {
+                        // one call for every fan of the batch that asks,
+                        // made where the first of them would have asked
+                        let answers = hazards.check_points(
+                            &batch.segments,
+                            std::mem::take(&mut batch.points),
+                            &options_of_a_leg,
+                        );
+                        let matched = answers.len() == batch.segments.len();
+                        let mut from = 0;
+                        for r in batch.ready.iter_mut().filter(|r| r.asks) {
+                            let to = from + r.fan.segments.len();
+                            // wrong length: none of it is trusted, and every
+                            // leg of the batch is refused
+                            r.answers = Some(if matched {
+                                answers[from..to].to_vec()
+                            } else {
+                                Vec::new()
+                            });
+                            from = to;
+                        }
+                        batch.segments.clear();
+                    }
+                    let Some(Ready {
+                        fan: made,
+                        point,
+                        answers,
+                        ..
+                    }) = batch.ready.pop_front()
+                    else {
+                        continue;
+                    };
+                    let out = finish_fan(made, &point, &cfg, answers.as_deref());
                     nodes[id_us].propagated = true;
                     nodes[id_us].error = out.error;
                     work.candidates += u64::from(out.headings_tried);
