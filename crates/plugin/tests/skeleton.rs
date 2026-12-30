@@ -44,6 +44,7 @@ fn manifest_names_the_six_permissions_and_no_network() {
     assert_eq!(m["name"].as_str(), Some("Routing"));
     assert_eq!(m["api"].as_str(), Some("0.2.0"));
     assert_eq!(m["licence"].as_str(), Some("GPL-3.0-or-later"));
+    assert_eq!(m["icon"].as_str(), Some("fork"));
     assert_eq!(m["memory_mib"].as_integer(), Some(256));
     assert_eq!(m["storage_mib"].as_integer(), Some(64));
     let perms = m["permissions"].as_table().expect("a [permissions] table");

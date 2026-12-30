@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- Has its own icon in Dhruva: a path that splits in two. Needs a Dhruva
+  with dhruva-nav 4909dec or later; test builds before it say that the
+  plugin file is not valid.
 - Fastest route from the forecast or a wind you set, for a typical boat, your
   own polar or a motor boat.
 - Leave now or at any later time. Compare up to six routes in one trip.

@@ -11,6 +11,8 @@ author = "Dhruva contributors"
 licence = "GPL-3.0-or-later"
 source = "https://github.com/sunayg/dhruva-routing"
 description = "Fastest route from the forecast, checked against your charts"
+# From the list in dhruva-nav docs/plugins/writing-a-plugin.md.
+icon = "fork"
 memory_mib = 256
 storage_mib = 64
 
