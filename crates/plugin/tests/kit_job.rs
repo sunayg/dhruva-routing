@@ -340,37 +340,48 @@ fn a_cancelled_run_is_not_a_result_and_leaves_the_state_as_it_was() {
     assert_eq!(status(&mut r.kit), "stale");
 }
 
+/// The lines in the route layer that are of no route: faint, with no id.
+fn isochrone_lines(kit: &Kit) -> usize {
+    use dhruva_plugin_testkit::protocol::{ColourRole, Geometry};
+    kit.layer("route").map_or(0, |l| {
+        l.features
+            .iter()
+            .filter(|f| matches!(f.role, ColourRole::Muted | ColourRole::Secondary))
+            .filter(|f| f.id.is_none() && matches!(f.geometry, Geometry::Polyline { .. }))
+            .count()
+    })
+}
+
 #[test]
 fn search_lines_go_when_the_run_ends() {
     let mut r = rig("lines", None);
     // an error: there is no wind yet
     r.kit.command("test-isochrones", &[]).unwrap();
     compute(&mut r.kit, 1, &uniform_w_spec("")).unwrap_err();
-    assert!(r.kit.layer("isochrones").is_none());
+    assert!(r.kit.layer("route").is_none());
     seed(&mut r.kit, "gfs-00", RUN_MS);
     let s = compute(&mut r.kit, 2, &uniform_w_spec("")).unwrap();
     assert_eq!(s.status, "reached", "{}", s.message);
-    assert!(
-        r.kit.layer_replacements("isochrones") >= 1,
-        "they were drawn"
-    );
-    assert!(r.kit.layer("isochrones").is_none(), "and are gone");
-    assert!(r.kit.layer("route").is_some(), "the route stays");
-    r.kit.command("test-isochrones", &[]).unwrap();
-    assert!(r.kit.layer("isochrones").is_some());
+    assert!(r.kit.layer_replacements("route") > 1, "they were drawn");
+    let l = r.kit.layer("route").expect("the route stays");
+    assert_eq!(l.times.len(), l.features.len(), "the picture, timed");
+    // a cancel brings back the route picked, with its own lines
+    let had = isochrone_lines(&r.kit);
     r.kit.cancel_job(3);
     let s = compute(&mut r.kit, 3, &uniform_w_spec("")).unwrap();
     assert_eq!(s.status, "cancelled");
-    assert!(r.kit.layer("isochrones").is_none());
+    assert_eq!(r.kit.layer("route").unwrap(), l);
+    assert_eq!(isochrone_lines(&r.kit), had);
+    assert!(r.kit.problems().is_empty(), "{:?}", r.kit.problems());
 }
 
 /// The app draws a feature with a time range only when the chart time is in
-/// it, and the chart shows now: the isochrones have no range.
+/// it, and the chart shows now: the search lines have no range.
 #[test]
-fn isochrones_show_whatever_the_chart_time_is() {
+fn search_lines_show_whatever_the_chart_time_is() {
     let mut r = rig("untimed", None);
     r.kit.command("test-isochrones", &[]).unwrap();
-    let l = r.kit.layer("isochrones").expect("drawn");
+    let l = r.kit.layer("route").expect("drawn");
     assert!(!l.features.is_empty());
     assert_eq!(l.times, [], "a plain layer");
 }
@@ -397,8 +408,8 @@ fn search_lines_go_when_a_run_that_drew_them_gets_nowhere() {
     seed(&mut r.kit, "gfs-00", RUN_MS);
     let s = compute(&mut r.kit, 1, &uniform_w_spec(""));
     assert_eq!(status(&mut r.kit), "none", "{s:?}");
-    assert!(r.kit.layer_replacements("isochrones") >= 1, "drawn");
-    assert!(r.kit.layer("isochrones").is_none(), "and gone");
+    assert!(r.kit.layer_replacements("route") >= 1, "drawn");
+    assert!(r.kit.layer("route").is_none(), "and gone");
 }
 
 /// A job of the routes `specs`.
@@ -414,6 +425,14 @@ fn compare(kit: &mut Kit, job: u64, specs: &[String]) {
 fn a_comparison_draws_the_routes_it_has_while_it_searches_for_the_next() {
     let mut r = rig("compare", None);
     seed(&mut r.kit, "gfs-00", RUN_MS);
+    // with no search lines, the routes' own draws can be counted
+    r.kit
+        .ui(
+            "routing",
+            "isochrones",
+            dhruva_plugin_testkit::UiAction::SetBool(false),
+        )
+        .unwrap();
     compare(&mut r.kit, 1, &[uniform_w_spec("")]);
     assert_eq!(
         r.kit.layer_replacements("route"),

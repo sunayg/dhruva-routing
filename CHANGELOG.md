@@ -24,6 +24,8 @@
 - Long passages no longer fail with "Charts unchecked: busy": the charts'
   safety mask is asked in small blocks.
 - Shows the search on the chart while a route is found.
+- An Isochrones switch: the search's lines stay under the route picked once
+  it is found, and can be taken off.
 - Signed packages, attached to each release.
 - The trip time is the real one, as in the saved route. Arrivals, rounded up
   to 5 minutes, say "about".

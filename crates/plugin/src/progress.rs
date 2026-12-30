@@ -4,6 +4,7 @@
 //! "<n> nm to go", and once the run has passed 10 s a time-left estimate,
 //! rounded. No time of day: the plugin does not know the user's zone.
 
+use crate::fronts::Front;
 use crate::job::JobIo;
 use crate::layers::{IsoLayer, Throttle};
 use crate::text;
@@ -143,6 +144,11 @@ impl<'a> Reporter<'a> {
         }
     }
 
+    /// The fronts to keep with the route once the search is over.
+    pub fn kept_lines(&self) -> Vec<Front> {
+        self.iso.kept()
+    }
+
     /// A line before the first isochrone, with no fraction.
     pub fn stage(&mut self, text: &str) {
         self.io.report(None, text);
@@ -163,7 +169,7 @@ impl<'a> Reporter<'a> {
     }
 }
 
-/// The isochrone layer is replaced at most this often (design §7.4).
+/// The search lines are replaced at most this often (design §7.4).
 const LAYER_GAP_S: f64 = 1.0;
 
 impl Control for Reporter<'_> {

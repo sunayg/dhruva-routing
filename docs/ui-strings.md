@@ -228,7 +228,7 @@
 | 3 | CMD_COMPUTE | Compute a route |
 | 2 | CMD_STATUS | Routing status |
 | 2 | ROUTE_HERE | Route here |
-| 2 | LAYER_ISOCHRONES | Search lines |
+| 1 | ISOCHRONES | Isochrones |
 | 1 | LAYER_ROUTE | Route |
 | 1 | LAYER_LIMITS | Stops |
 | 8 | found_in | Route found, 8 h 5 min, 42 nm |

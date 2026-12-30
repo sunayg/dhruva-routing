@@ -118,6 +118,9 @@ impl Model {
                 .hint("chart", crate::layers::ROUTE),
         );
         c.push(caption("primary", text::NOT_PRIMARY));
+        if picked.is_some_and(|f| env.lined.contains(&f.letter)) {
+            c.push(self.switch());
+        }
         c.push(quiet("compare", text::COMPARE_TIMES));
         c.push(quiet("edit", text::CHANGE));
         if let Some(f) = picked {
