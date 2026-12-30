@@ -92,24 +92,106 @@ fn each_front_is_a_line() {
     assert_eq!(line_points(&f[0]), 9);
 }
 
-#[test]
-fn fronts_use_the_ramp_and_every_sixth_hour_is_labelled() {
-    let mut l = IsoLayer::new();
-    for h in 0..=13 {
-        l.push(&iso(h, vec![ring(6, 0.05 * (h + 1) as f64)]));
+/// Role, style, width, label and id of a line.
+fn look(f: &Feature) -> (ColourRole, LineStyle, f32, Option<String>, Option<String>) {
+    match &f.geometry {
+        Geometry::Polyline(p) => (f.role, p.style, p.width_mm, p.label.clone(), f.id.clone()),
+        other => panic!("{other:?}"),
     }
-    let f = l.features();
-    let labels: Vec<_> = f
-        .iter()
-        .filter_map(|t| match &t.geometry {
-            Geometry::Polyline(p) => p.label.clone(),
-            _ => None,
+}
+
+/// Fronts of `n` hours; front `h` is the ring round 50°N of radius
+/// `0.01 (h + 1)`.
+fn fronts(n: i64) -> IsoLayer {
+    let mut l = IsoLayer::new();
+    for h in 0..n {
+        l.push(&iso(h, vec![ring(4, 0.01 * (h + 1) as f64)]));
+    }
+    l
+}
+
+/// Which fronts of [`fronts`] are drawn, in the order drawn.
+fn hours_drawn(f: &[Feature]) -> Vec<i64> {
+    f.iter()
+        .map(|f| match &f.geometry {
+            // the second point of a ring of four is its northmost
+            Geometry::Polyline(p) => ((p.points[1].lat_deg - 50.0) / 0.01).round() as i64 - 1,
+            other => panic!("{other:?}"),
         })
-        .collect();
-    assert_eq!(labels, ["+6h", "+12h"]);
-    assert!(matches!(f[0].role, ColourRole::Ramp0));
-    assert!(matches!(f[1].role, ColourRole::Ramp1));
-    assert!(matches!(f[10].role, ColourRole::Ramp0), "it cycles");
+        .collect()
+}
+
+#[test]
+fn the_newest_front_stands_out_and_the_older_ones_are_faint() {
+    let f = fronts(20).features();
+    let (newest, older) = f.split_last().unwrap();
+    let (role, style, width, label, id) = look(newest);
+    assert!(matches!(role, ColourRole::Secondary) && matches!(style, LineStyle::Solid));
+    assert_eq!((width, label, id), (0.55, None, None));
+    for o in older {
+        let (role, style, width, label, id) = look(o);
+        assert!(matches!(role, ColourRole::Muted) && matches!(style, LineStyle::Solid));
+        assert_eq!((width, label, id), (0.25, None, None));
+    }
+}
+
+#[test]
+fn at_most_twelve_older_fronts_are_kept_every_kth_from_the_start() {
+    let every = |k: i64, last_older: i64, newest: i64| {
+        let mut v: Vec<i64> = (0..=last_older).step_by(k as usize).collect();
+        v.push(newest);
+        v
+    };
+    for (n, k) in [(1, 1), (13, 1), (14, 2), (25, 2), (26, 4), (49, 4), (50, 8)] {
+        let drawn = hours_drawn(&fronts(n).features());
+        assert_eq!(drawn, every(k, n - 2, n - 1), "{n} fronts");
+        assert!(drawn.len() <= 13, "{n}");
+    }
+}
+
+#[test]
+fn the_best_way_so_far_is_one_dotted_line_on_top() {
+    let mut l = fronts(3);
+    let way = [ll(50.0, -5.0), ll(50.1, -4.9), ll(50.2, -4.8)];
+    l.set_track(&way);
+    let f = l.features();
+    assert_eq!(f.len(), 4);
+    let top = f.last().unwrap();
+    let (role, style, width, label, id) = look(top);
+    assert!(matches!(role, ColourRole::Primary) && matches!(style, LineStyle::Dot));
+    assert_eq!((width, label, id), (0.7, None, None));
+    assert_eq!(line_points(top), 3);
+    // nothing else is dotted
+    for o in &f[..3] {
+        assert!(!matches!(look(o).1, LineStyle::Dot));
+    }
+}
+
+#[test]
+fn nothing_to_draw_is_no_features() {
+    assert!(IsoLayer::new().features().is_empty());
+    let mut l = IsoLayer::new();
+    let mut hole = ring(6, 0.05);
+    hole.inverted = true;
+    l.push(&iso(0, vec![hole]));
+    l.set_track(&[ll(50.0, -5.0)]);
+    assert!(l.features().is_empty(), "a hole and one point");
+    l.set_track(&[ll(50.0, -5.0), ll(50.1, -5.0)]);
+    assert_eq!(l.features().len(), 1);
+}
+
+#[test]
+fn a_new_front_is_never_drawn_with_an_old_way() {
+    let mut l = fronts(1);
+    l.set_track(&[ll(50.0, -5.0), ll(50.1, -5.0)]);
+    assert_eq!(l.features().len(), 2);
+    // the same front again keeps its way
+    l.push(&iso(0, vec![ring(4, 0.01)]));
+    assert_eq!(l.features().len(), 2);
+    l.push(&iso(1, vec![ring(4, 0.02)]));
+    let f = l.features();
+    assert_eq!(f.len(), 2, "two fronts, no way yet");
+    assert!(f.iter().all(|f| !matches!(look(f).1, LineStyle::Dot)));
 }
 
 #[test]

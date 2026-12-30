@@ -22,9 +22,11 @@ pub const ISOCHRONES: &str = "isochrones";
 pub const ROUTE: &str = "route";
 pub const LIMITS: &str = "limits";
 
-const HOUR_MS: i64 = 3_600_000;
-/// A label every this many hours.
-const LABEL_EVERY_H: f64 = 6.0;
+/// Older fronts drawn at most, behind the newest.
+const MAX_OLDER_FRONTS: usize = 12;
+const NEWEST_MM: f32 = 0.55;
+const OLDER_MM: f32 = 0.25;
+const WAY_MM: f32 = 0.7;
 /// Points kept in a ring on the chart.
 const MAX_RING_POINTS: usize = 200;
 /// Fronts kept; past this every other one is dropped.
@@ -75,10 +77,16 @@ struct Front {
     rings: Vec<Vec<LatLon>>,
 }
 
-/// The fronts of a run so far, thinned for the chart.
+/// The search of a run so far, thinned for the chart: its fronts and the
+/// best way so far.
 #[derive(Default)]
 pub struct IsoLayer {
     fronts: Vec<Front>,
+    /// The ways of the legs finished, joined.
+    done: Vec<LatLon>,
+    /// This leg's best way, and whether it is the newest front's.
+    way: Vec<LatLon>,
+    way_fresh: bool,
 }
 
 fn thin_ring(points: &[LatLon]) -> Vec<LatLon> {
@@ -114,6 +122,22 @@ impl IsoLayer {
         self.fronts.truncate(len);
     }
 
+    /// The best way to the newest front, start first.
+    pub fn set_track(&mut self, track: &[LatLon]) {
+        self.way = track.to_vec();
+        self.way_fresh = true;
+    }
+
+    /// This leg is over: its last way stays, and the next leg's follows it.
+    pub fn end_leg(&mut self) {
+        self.done.append(&mut self.way);
+    }
+
+    /// Drops this leg's way.
+    pub fn drop_track(&mut self) {
+        self.way.clear();
+    }
+
     /// A new front. The same time again replaces the last one (the engine
     /// shows a front more than once while it works).
     pub fn push(&mut self, iso: &Isochrone) {
@@ -137,54 +161,65 @@ impl IsoLayer {
                     self.fronts = kept;
                 }
                 self.fronts.push(f);
+                // the way there was is to an older front
+                self.way_fresh = false;
             }
         }
     }
 
-    /// One line for each ring of each front. They have no time range: the
-    /// chart shows now, and the fronts are times to come.
+    /// What is drawn while a route is searched for: the newest front, at
+    /// most [`MAX_OLDER_FRONTS`] older ones, faint, and the best way so far
+    /// on top, dotted as nothing else is: it has not had its last check
+    /// against the charts. No ids (a tap picks nothing) and no time ranges
+    /// (the chart shows now, and the fronts are times to come).
     pub fn features(&self) -> Vec<Feature> {
-        let first_ms = match self.fronts.first() {
-            Some(f) => f.time_ms,
-            None => return Vec::new(),
+        let line = |points: Vec<WitLatLon>, role, width_mm, style| Feature {
+            id: None,
+            details: None,
+            role,
+            geometry: Geometry::Polyline(PolylineGeometry {
+                points,
+                width_mm,
+                style,
+                label: None,
+            }),
         };
-        let ramp = |i: usize| match i % 10 {
-            0 => ColourRole::Ramp0,
-            1 => ColourRole::Ramp1,
-            2 => ColourRole::Ramp2,
-            3 => ColourRole::Ramp3,
-            4 => ColourRole::Ramp4,
-            5 => ColourRole::Ramp5,
-            6 => ColourRole::Ramp6,
-            7 => ColourRole::Ramp7,
-            8 => ColourRole::Ramp8,
-            _ => ColourRole::Ramp9,
-        };
-        let hours = |ms: i64| (ms - first_ms) as f64 / HOUR_MS as f64;
+        let drawn: Vec<&Front> = self.fronts.iter().filter(|f| !f.rings.is_empty()).collect();
         let mut out = Vec::new();
-        for (i, f) in self.fronts.iter().enumerate() {
-            let prev_h = if i == 0 {
-                -1.0
-            } else {
-                hours(self.fronts[i - 1].time_ms)
-            };
-            let h = hours(f.time_ms);
-            let label = ((h / LABEL_EVERY_H).floor() > (prev_h / LABEL_EVERY_H).floor()
-                && h >= LABEL_EVERY_H)
-                .then(|| format!("+{}h", ((h / LABEL_EVERY_H).floor() * LABEL_EVERY_H) as i64));
-            for (k, ring) in f.rings.iter().enumerate() {
-                out.push(Feature {
-                    id: None,
-                    details: None,
-                    role: ramp(i),
-                    geometry: Geometry::Polyline(PolylineGeometry {
-                        points: ring.iter().map(|p| wit(*p)).collect(),
-                        width_mm: if label.is_some() { 0.5 } else { 0.25 },
-                        style: LineStyle::Solid,
-                        label: if k == 0 { label.clone() } else { None },
-                    }),
-                });
+        if let Some((newest, older)) = drawn.split_last() {
+            // Every k-th from the start, k a power of two: a line once
+            // drawn stays until k doubles.
+            let mut k = 1;
+            while older.len().div_ceil(k) > MAX_OLDER_FRONTS {
+                k *= 2;
             }
+            let older = older.iter().step_by(k);
+            let fronts = older.map(|f| (f, ColourRole::Muted, OLDER_MM)).chain([(
+                newest,
+                ColourRole::Secondary,
+                NEWEST_MM,
+            )]);
+            for (f, role, width_mm) in fronts {
+                for ring in &f.rings {
+                    let points = ring.iter().map(|p| wit(*p)).collect();
+                    out.push(line(points, role, width_mm, LineStyle::Solid));
+                }
+            }
+        }
+        let now: &[LatLon] = if self.way_fresh { &self.way } else { &[] };
+        let n = self.done.len() + now.len();
+        if n >= 2 {
+            // thinned by index if over the limit of a line, the end kept
+            let step = n.div_ceil(MAX_LINE_POINTS - 1);
+            let points = self
+                .done
+                .iter()
+                .chain(now)
+                .enumerate()
+                .filter(|(i, _)| i % step == 0 || *i + 1 == n)
+                .map(|(_, p)| wit(*p))
+                .collect();
+            out.push(line(points, ColourRole::Primary, WAY_MM, LineStyle::Dot));
         }
         out
     }
