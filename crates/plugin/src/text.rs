@@ -365,8 +365,8 @@ pub fn found_in(min: i64, nm: f64) -> String {
     format!("{ROUTE_FOUND}, {}, {nm:.0} nm", duration(min))
 }
 pub const FORECAST_ENDS_SHORT: &str = "Forecast ends";
-pub fn forecast_ends_short(short_nm: i64) -> String {
-    format!("{FORECAST_ENDS_SHORT}, {short_nm} nm short")
+pub fn forecast_ends_short(short_nm: f64) -> String {
+    format!("{FORECAST_ENDS_SHORT}, {} nm short", whole_nm(short_nm))
 }
 pub fn step_limit(n: u32) -> String {
     format!("Step limit: {n} steps")
@@ -462,9 +462,9 @@ pub fn legs_past(first: usize, last: usize) -> String {
     format!("Legs {first}–{last} past forecast")
 }
 /// A route the forecast cut short does not arrive: how far short.
-pub fn draft_note_short(short_nm: Option<i64>) -> String {
+pub fn draft_note_short(short_nm: Option<f64>) -> String {
     match short_nm {
-        Some(n) => format!("{n} nm short"),
+        Some(nm) => format!("{} nm short", whole_nm(nm)),
         None => "Stops short".to_string(),
     }
 }
@@ -742,7 +742,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("LAYER_LIMITS", LAYER_LIMITS),
         ("found_in", found_in(485, 42.0)),
         c("FORECAST_ENDS_SHORT", FORECAST_ENDS_SHORT),
-        ("forecast_ends_short", forecast_ends_short(7)),
+        ("forecast_ends_short", forecast_ends_short(7.0)),
         ("step_limit", step_limit(2000)),
         ("hazard_near", hazard_near("Land", "50.12°N 4.30°W")),
         (
@@ -780,7 +780,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("night_arrival", night_arrival("Cowes")),
         ("night_departure", night_departure("Cowes")),
         ("legs_past", legs_past(3, 4)),
-        ("draft_note_short", draft_note_short(Some(42))),
+        ("draft_note_short", draft_note_short(Some(42.0))),
         c("WAY_CLEAR", WAY_CLEAR),
         c("WAY_NOT_CHECKED", WAY_NOT_CHECKED),
         (

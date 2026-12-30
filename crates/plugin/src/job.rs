@@ -853,7 +853,7 @@ fn status_of(status: &TripStatus, legs: &[trip::LegResult]) -> (&'static str, St
             "forecast-ended",
             match last.map(|l| &l.finish) {
                 Some(Finish::ForecastEnded { short_by_nm, .. }) => {
-                    text::forecast_ends_short(short_by_nm.round() as i64)
+                    text::forecast_ends_short(*short_by_nm)
                 }
                 _ => text::FORECAST_ENDS_SHORT.to_string(),
             },

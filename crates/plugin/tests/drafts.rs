@@ -136,3 +136,16 @@ fn the_draft_note_says_the_same_about_the_way() {
         assert!(d.note.chars().count() <= MAX_NOTE_CHARS);
     }
 }
+
+/// The list, the draft and the job say one figure (dhruva-nav #275).
+#[test]
+fn how_far_short_is_rounded_the_same_everywhere() {
+    let mut s = short_summary();
+    s.short_nm = Some(3.4);
+    let d = route_draft(&s).unwrap();
+    assert!(d.note.starts_with("4 nm short · "), "{}", d.note);
+    assert_eq!(
+        routing_plugin::text::stops_short_of(3.4),
+        "stops 4 nm short"
+    );
+}

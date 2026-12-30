@@ -69,7 +69,7 @@ pub fn route_draft(s: &Summary) -> Option<DraftRoute> {
     }
     let note = if short {
         // never how long it takes for a route that does not arrive
-        text::draft_note_short(s.short_nm.map(|n| n.round() as i64))
+        text::draft_note_short(s.short_nm)
     } else {
         let end_ms = s.draft.points[s.draft.points.len() - 1].time_ms;
         text::duration((round_5_min(end_ms) - s.departure_ms + 30_000) / 60_000)
