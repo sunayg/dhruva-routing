@@ -123,6 +123,8 @@ pub struct FakeHost {
     pub cancel: Cell<bool>,
     pub elapsed_s: Cell<f64>,
     pub chart_calls: Cell<u32>,
+    /// The chart calls with these numbers (from 1, both ends) answer busy.
+    pub busy_on_calls: Cell<(u32, u32)>,
     pub segment_calls: Cell<u32>,
     /// The leg check with this number (from 1) says land.
     pub land_on_call: Cell<Option<u32>>,
@@ -153,6 +155,7 @@ impl FakeHost {
             cancel: Cell::new(false),
             elapsed_s: Cell::new(0.0),
             chart_calls: Cell::new(0),
+            busy_on_calls: Cell::new((0, 0)),
             segment_calls: Cell::new(0),
             land_on_call: Cell::new(None),
             turns_bad: Cell::new(None),
@@ -183,7 +186,8 @@ impl FakeHost {
 
     fn charts(&self) -> Result<&ChartSet, HostError> {
         self.chart_calls.set(self.chart_calls.get() + 1);
-        if self.always_busy {
+        let (from, to) = self.busy_on_calls.get();
+        if self.always_busy || (from..=to).contains(&self.chart_calls.get()) {
             return Err(HostError::Busy);
         }
         self.charts.as_ref().ok_or(HostError::NotAllowed)

@@ -37,6 +37,7 @@ use isochrone::result::{BlockReason, Finish, FuelField, RoutePoint, Warning};
 use isochrone::weather::Weather;
 use polar::{Boat, Polar, PowerProfile};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use trip::{CALM_MPS, Leave, PointKind, Settings, Side, Trip, TripStatus, TripWarning, Waypoint};
 
 /// What a running job can do: say how it is going, ask whether to stop,
@@ -954,13 +955,13 @@ struct Part<'a, H: Host> {
     index: usize,
     of: usize,
     started_s: f64,
+    /// The last thing the search itself said.
+    searched: RefCell<Option<(Option<f32>, String)>>,
 }
 
-impl<H: Host> JobIo for Part<'_, H> {
-    fn cancelled(&self) -> bool {
-        self.host.cancelled()
-    }
-    fn report(&self, fraction: Option<f32>, line: &str) {
+impl<H: Host> Part<'_, H> {
+    /// A report of this run as a part of the job's.
+    fn say(&self, fraction: Option<f32>, line: &str) {
         if self.of == 1 {
             return self.host.report(fraction, line);
         }
@@ -969,6 +970,25 @@ impl<H: Host> JobIo for Part<'_, H> {
             Some(done / self.of as f32),
             &text::finding_route(self.index + 1, self.of),
         );
+    }
+}
+
+impl<H: Host> JobIo for Part<'_, H> {
+    fn cancelled(&self) -> bool {
+        self.host.cancelled()
+    }
+    fn report(&self, fraction: Option<f32>, line: &str) {
+        if line == CHECKING_CHARTS {
+            // Busy charts in the middle of a search: the row still gets a
+            // word, but the bar keeps its place.
+            let searched = self.searched.borrow();
+            if let Some((f, l)) = searched.as_ref() {
+                return self.say(*f, l);
+            }
+        } else if line != LOADING_WEATHER {
+            *self.searched.borrow_mut() = Some((fraction, line.to_string()));
+        }
+        self.say(fraction, line);
     }
     fn elapsed_s(&self) -> f64 {
         self.host.elapsed_s() - self.started_s
@@ -1048,6 +1068,7 @@ pub fn run_batch<H: Host>(
             index,
             of,
             started_s: host.elapsed_s(),
+            searched: RefCell::new(None),
         };
         match run_one(&part, spec) {
             Ok(done) => {

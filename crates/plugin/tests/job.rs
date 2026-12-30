@@ -970,3 +970,63 @@ fn the_wind_is_read_far_enough_for_the_second_run() {
     assert_eq!(read_ahead_ms(&fixed, Some(&water), 1000, 1), 3000 * h);
     assert_eq!(read_ahead_ms(&fixed, None, 1000, 2), 2000 * h);
 }
+
+/// A host whose charts are busy for a few calls, `k` of the way through the
+/// calls the same job makes when they are not.
+fn busy_part_way(spec: &str, k: f64) -> FakeHost {
+    let quiet = FakeHost::uniform_w();
+    run_batch(&quiet, spec, &mut |_, _| {}).unwrap();
+    let at = (f64::from(quiet.chart_calls.get()) * k) as u32;
+    let h = FakeHost::uniform_w();
+    h.busy_on_calls.set((at, at + 3));
+    let d = run_batch(&h, spec, &mut |_, _| {}).unwrap();
+    assert!(d.failed.is_empty(), "{:?}", d.failed);
+    assert!(h.elapsed_s.get() > 0.0, "it waited");
+    h
+}
+
+/// Is one report said again and again, as while waiting?
+fn repeats(said: &[(Option<f32>, String)]) -> bool {
+    said.windows(3).any(|w| w[0] == w[1] && w[1] == w[2])
+}
+
+#[test]
+fn busy_charts_in_the_middle_of_a_search_repeat_the_last_search_line() {
+    let h = busy_part_way(&batch(&hourly(1)), 0.6);
+    let said = h.said.borrow();
+    let first = said
+        .iter()
+        .position(|(f, _)| f.is_some())
+        .expect("a search line");
+    assert!(
+        said[first..].iter().all(|(_, t)| t != "Checking charts…"),
+        "{said:?}"
+    );
+    assert!(said[first..].iter().all(|(f, _)| f.is_some()), "{said:?}");
+    assert!(
+        repeats(&said[first..]),
+        "the row did not go quiet: {said:?}"
+    );
+}
+
+#[test]
+fn busy_charts_in_a_later_route_do_not_take_the_bar_back() {
+    let h = busy_part_way(&batch(&hourly(2)), 0.8);
+    let said = h.said.borrow();
+    let at: Vec<f32> = said.iter().filter_map(|(f, _)| *f).collect();
+    assert!(at.windows(2).all(|w| w[0] <= w[1]), "{at:?}");
+    assert!(repeats(&said), "{said:?}");
+}
+
+#[test]
+fn busy_charts_before_the_search_still_say_they_are_being_checked() {
+    let h = FakeHost::uniform_w();
+    h.busy_on_calls.set((1, 3));
+    run_batch(&h, &batch(&hourly(1)), &mut |_, _| {}).unwrap();
+    let t = h.texts();
+    assert!(
+        t.iter().take_while(|t| !t.ends_with("to go")).count() > 3,
+        "{t:?}"
+    );
+    assert!(t[1..4].iter().all(|t| t == "Checking charts…"), "{t:?}");
+}
