@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! B4: what is drawn on the chart. Pure functions: the isochrones as a
-//! timed layer (replaced at most once a second), the route (unchecked legs
-//! dashed in `caution`), the marks and gates.
+//! B4: what is drawn on the chart. Pure functions: the isochrones (replaced
+//! at most once a second), the route (unchecked legs dashed in `caution`),
+//! the marks and gates.
 
 mod common;
 
@@ -81,19 +81,15 @@ fn how_long_to_wait_before_the_last_replacement() {
 // -------------------------------------------------------------- isochrones
 
 #[test]
-fn each_front_is_a_line_with_the_time_range_until_the_next() {
+fn each_front_is_a_line() {
     let mut l = IsoLayer::new();
     l.push(&iso(0, vec![ring(8, 0.1)]));
     l.push(&iso(1, vec![ring(8, 0.2)]));
     l.push(&iso(3, vec![ring(8, 0.3)]));
     let f = l.features();
     assert_eq!(f.len(), 3);
-    assert_eq!((f[0].from_ms, f[0].to_ms), (T0, T0 + H));
-    assert_eq!((f[1].from_ms, f[1].to_ms), (T0 + H, T0 + 3 * H));
-    // the newest lasts one step
-    assert_eq!((f[2].from_ms, f[2].to_ms), (T0 + 3 * H, T0 + 4 * H));
     // a ring is closed
-    assert_eq!(line_points(&f[0].feature), 9);
+    assert_eq!(line_points(&f[0]), 9);
 }
 
 #[test]
@@ -105,15 +101,15 @@ fn fronts_use_the_ramp_and_every_sixth_hour_is_labelled() {
     let f = l.features();
     let labels: Vec<_> = f
         .iter()
-        .filter_map(|t| match &t.feature.geometry {
+        .filter_map(|t| match &t.geometry {
             Geometry::Polyline(p) => p.label.clone(),
             _ => None,
         })
         .collect();
     assert_eq!(labels, ["+6h", "+12h"]);
-    assert!(matches!(f[0].feature.role, ColourRole::Ramp0));
-    assert!(matches!(f[1].feature.role, ColourRole::Ramp1));
-    assert!(matches!(f[10].feature.role, ColourRole::Ramp0), "it cycles");
+    assert!(matches!(f[0].role, ColourRole::Ramp0));
+    assert!(matches!(f[1].role, ColourRole::Ramp1));
+    assert!(matches!(f[10].role, ColourRole::Ramp0), "it cycles");
 }
 
 #[test]
@@ -133,17 +129,16 @@ fn holes_are_left_out_and_big_rings_are_thinned() {
     l.push(&iso(0, vec![ring(5000, 0.5), hole]));
     let f = l.features();
     assert_eq!(f.len(), 1, "the hole is not drawn");
-    assert!(line_points(&f[0].feature) <= 201);
-    assert!(line_points(&f[0].feature) >= 100);
+    assert!(line_points(&f[0]) <= 201);
+    assert!(line_points(&f[0]) >= 100);
 }
 
 #[test]
-fn a_front_with_many_rings_is_many_features_with_the_same_range() {
+fn a_front_with_many_rings_is_many_features() {
     let mut l = IsoLayer::new();
     l.push(&iso(0, vec![ring(8, 0.1), ring(8, 0.3)]));
     let f = l.features();
     assert_eq!(f.len(), 2);
-    assert_eq!(f[0].from_ms, f[1].from_ms);
 }
 
 // ------------------------------------------------------------------ routes

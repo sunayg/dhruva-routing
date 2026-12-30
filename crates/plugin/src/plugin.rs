@@ -448,14 +448,8 @@ impl JobIo for WasmHost {
         set_panel(&Env::bare(now_ms()));
     }
 
-    fn show_isochrones(&self, features: Vec<timed_layers::TimedFeature>) {
-        let data = timed_layers::TimedLayerData {
-            layer: lay::ISOCHRONES.to_string(),
-            features,
-        };
-        if let Err(e) = patiently(|| timed_layers::set_timed_layer(&data)) {
-            warn(format!("Cannot set the isochrones: {e:?}"));
-        }
+    fn show_isochrones(&self, features: Vec<Feature>) {
+        set_layer(lay::ISOCHRONES, features);
     }
 
     fn elapsed_s(&self) -> f64 {
@@ -680,6 +674,8 @@ impl Guest for Routing {
             #[cfg(feature = "test-probe")]
             offers::COMMAND_TEST_SEED => test_seed(&args),
             #[cfg(feature = "test-probe")]
+            offers::COMMAND_TEST_ISOCHRONES => Ok(test_isochrones()),
+            #[cfg(feature = "test-probe")]
             offers::COMMAND_TEST_SUMMARY => {
                 Ok(Value::Text(LAST_SUMMARY.with(|s| s.borrow().clone())))
             }
@@ -847,4 +843,33 @@ fn test_seed(args: &[Arg]) -> Result<Value, String> {
     fields::publish(&meta, &set.grids)
         .map(Value::Text)
         .map_err(|e| format!("{e:?}"))
+}
+
+/// Sends one front to the chart, the way a run does.
+#[cfg(feature = "test-probe")]
+fn test_isochrones() -> Value {
+    use isochrone::geo::LatLon;
+    use isochrone::result::{Isochrone, Ring};
+    let at = |lat_deg| LatLon {
+        lat_deg,
+        lon_deg: -5.0,
+    };
+    let mut fronts = crate::layers::IsoLayer::new();
+    fronts.push(&Isochrone {
+        // long past: it must show whatever the chart time is
+        time_ms: 0,
+        delta_s: 3600.0,
+        rings: vec![Ring {
+            inverted: false,
+            parent: None,
+            points: vec![at(50.0), at(50.1)],
+            nodes: vec![0, 1],
+        }],
+    });
+    let host = WasmHost {
+        job: 0,
+        started: Instant::now(),
+    };
+    host.show_isochrones(fronts.features());
+    Value::Text(String::new())
 }

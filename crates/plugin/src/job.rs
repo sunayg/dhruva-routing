@@ -27,7 +27,7 @@ use dhruva_plugin_sdk::dhruva::plugin::chart_query::{
 };
 use dhruva_plugin_sdk::dhruva::plugin::fields::{Bbox, FieldInfo, GridSet};
 use dhruva_plugin_sdk::dhruva::plugin::types::HostError;
-use dhruva_plugin_sdk::prelude::timed_layers::TimedFeature;
+use dhruva_plugin_sdk::prelude::Feature;
 use isochrone::config::{BoatModel, Config, Step};
 use isochrone::geo::{LatLon, gc_distance_nm};
 use isochrone::hazards::Hazards;
@@ -52,9 +52,9 @@ pub trait JobIo {
     fn elapsed_s(&self) -> f64;
     /// Waits. The real one checks for cancel in slices.
     fn sleep_ms(&self, ms: u64);
-    /// Replaces the isochrone layer (a timed layer). Called at most once a
+    /// Replaces the isochrone layer (a plain layer). Called at most once a
     /// second. The default shows nothing.
-    fn show_isochrones(&self, _features: Vec<TimedFeature>) {}
+    fn show_isochrones(&self, _features: Vec<Feature>) {}
 }
 
 /// Everything the job needs from the host.
@@ -976,7 +976,7 @@ impl<H: Host> JobIo for Part<'_, H> {
     fn sleep_ms(&self, ms: u64) {
         self.host.sleep_ms(ms);
     }
-    fn show_isochrones(&self, features: Vec<TimedFeature>) {
+    fn show_isochrones(&self, features: Vec<Feature>) {
         self.host.show_isochrones(features);
     }
 }

@@ -3,7 +3,7 @@
 //! "<time> · <n> nm to go", and a time-left estimate once the run passes
 //! 10 s. Cancel is asked at every step.
 
-use dhruva_plugin_sdk::prelude::timed_layers::TimedFeature;
+use dhruva_plugin_sdk::prelude::Feature;
 use isochrone::geo::LatLon;
 use isochrone::result::{Control, Isochrone, Progress, Ring};
 use routing_plugin::job::JobIo;
@@ -49,7 +49,7 @@ impl JobIo for FakeIo {
     fn elapsed_s(&self) -> f64 {
         self.elapsed_s.get()
     }
-    fn show_isochrones(&self, features: Vec<TimedFeature>) {
+    fn show_isochrones(&self, features: Vec<Feature>) {
         self.layers
             .borrow_mut()
             .push((self.elapsed_s.get(), features.len()));

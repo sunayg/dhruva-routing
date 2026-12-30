@@ -209,10 +209,7 @@ impl JobIo for FakeHost {
     fn elapsed_s(&self) -> f64 {
         self.elapsed_s.get()
     }
-    fn show_isochrones(
-        &self,
-        features: Vec<dhruva_plugin_sdk::prelude::timed_layers::TimedFeature>,
-    ) {
+    fn show_isochrones(&self, features: Vec<dhruva_plugin_sdk::prelude::Feature>) {
         self.layers
             .borrow_mut()
             .push((self.elapsed_s.get(), features.len()));

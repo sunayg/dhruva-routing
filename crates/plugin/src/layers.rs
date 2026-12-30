@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the plugin draws on the chart (design §8.2, §8.5), as pure
-//! functions: the isochrones as a timed layer, the routes and the boat,
+//! functions: the isochrones, the routes and boat (a timed layer),
 //! the chart button, and the marks and gates. Replacing a layer is the host's call and is done by the glue,
 //! never faster than [`Throttle`] allows.
 
@@ -72,7 +72,6 @@ fn wit(p: LatLon) -> WitLatLon {
 
 struct Front {
     time_ms: i64,
-    delta_s: f64,
     rings: Vec<Vec<LatLon>>,
 }
 
@@ -120,7 +119,6 @@ impl IsoLayer {
     pub fn push(&mut self, iso: &Isochrone) {
         let f = Front {
             time_ms: iso.time_ms,
-            delta_s: iso.delta_s,
             rings: iso
                 .rings
                 .iter()
@@ -143,9 +141,9 @@ impl IsoLayer {
         }
     }
 
-    /// One line for each ring of each front, with the time it is shown
-    /// from and to.
-    pub fn features(&self) -> Vec<TimedFeature> {
+    /// One line for each ring of each front. They have no time range: the
+    /// chart shows now, and the fronts are times to come.
+    pub fn features(&self) -> Vec<Feature> {
         let first_ms = match self.fronts.first() {
             Some(f) => f.time_ms,
             None => return Vec::new(),
@@ -165,10 +163,6 @@ impl IsoLayer {
         let hours = |ms: i64| (ms - first_ms) as f64 / HOUR_MS as f64;
         let mut out = Vec::new();
         for (i, f) in self.fronts.iter().enumerate() {
-            let to_ms = match self.fronts.get(i + 1) {
-                Some(n) => n.time_ms,
-                None => f.time_ms + (f.delta_s * 1000.0) as i64,
-            };
             let prev_h = if i == 0 {
                 -1.0
             } else {
@@ -179,20 +173,16 @@ impl IsoLayer {
                 && h >= LABEL_EVERY_H)
                 .then(|| format!("+{}h", ((h / LABEL_EVERY_H).floor() * LABEL_EVERY_H) as i64));
             for (k, ring) in f.rings.iter().enumerate() {
-                out.push(TimedFeature {
-                    feature: Feature {
-                        id: None,
-                        details: None,
-                        role: ramp(i),
-                        geometry: Geometry::Polyline(PolylineGeometry {
-                            points: ring.iter().map(|p| wit(*p)).collect(),
-                            width_mm: if label.is_some() { 0.5 } else { 0.25 },
-                            style: LineStyle::Solid,
-                            label: if k == 0 { label.clone() } else { None },
-                        }),
-                    },
-                    from_ms: f.time_ms,
-                    to_ms,
+                out.push(Feature {
+                    id: None,
+                    details: None,
+                    role: ramp(i),
+                    geometry: Geometry::Polyline(PolylineGeometry {
+                        points: ring.iter().map(|p| wit(*p)).collect(),
+                        width_mm: if label.is_some() { 0.5 } else { 0.25 },
+                        style: LineStyle::Solid,
+                        label: if k == 0 { label.clone() } else { None },
+                    }),
                 });
             }
         }
