@@ -13,13 +13,16 @@ use crate::{
 };
 use isochrone::config::{BoatModel, Config};
 use isochrone::geo::{LatLon, gc_distance_nm};
-use isochrone::hazards::{CheckOptions, Hazards, Segment, SegmentClass};
+use isochrone::hazards::{CheckOptions, Hazards, MaskRequest, Segment, SegmentCheck, SegmentClass};
+use isochrone::mask::Mask;
 use isochrone::propagate::Counts;
 use isochrone::result::{
-    BlockReason, Control, Error, Finish, Isochrone, Outcome, Progress, RoutePoint, Warning, Work,
+    BlockReason, Control, Error, Finish, Isochrone, Outcome, Partial, Progress, RoutePoint,
+    Warning, Work,
 };
 use isochrone::run::{End, Request, fuel_warning, route};
 use isochrone::weather::{Coverage, Weather};
+use std::cell::Cell;
 
 /// Less wind than this is none, m/s.
 pub const CALM_MPS: f64 = 0.05;
@@ -32,18 +35,59 @@ const DRAFT_TOLERANCE_NM: f64 = 0.1;
 /// Bytes a finished leg's route point is counted at.
 const ROUTE_POINT_BYTES: u64 = 160;
 
-/// Hands the engine the caller's control.
-struct Pass<'a>(&'a mut dyn TripControl);
+/// Hands the engine the caller's control, and stops a second run that has
+/// used up its chart calls.
+struct Pass<'a>(&'a mut dyn TripControl, Option<&'a Capped<'a>>);
 
 impl Control for Pass<'_> {
     fn cancelled(&mut self) -> bool {
-        self.0.cancelled()
+        self.0.cancelled() || self.1.is_some_and(|c| c.spent.get())
     }
     fn progress(&mut self, p: &Progress) {
         self.0.progress(p);
     }
     fn isochrone(&mut self, iso: &Isochrone) {
         self.0.isochrone(iso);
+    }
+}
+
+/// The charts, for a limited number of calls. After the last one every
+/// question goes unanswered, which the engine takes as refused: nothing is
+/// ever passed as clear.
+struct Capped<'a> {
+    inner: &'a dyn Hazards,
+    left: Cell<u32>,
+    spent: Cell<bool>,
+}
+
+impl Capped<'_> {
+    fn take(&self) -> bool {
+        match self.left.get().checked_sub(1) {
+            Some(n) => self.left.set(n),
+            None => self.spent.set(true),
+        }
+        !self.spent.get()
+    }
+}
+
+impl Hazards for Capped<'_> {
+    fn active(&self) -> bool {
+        self.inner.active()
+    }
+    fn check_segments(&self, segments: &[Segment], options: &CheckOptions) -> Vec<SegmentCheck> {
+        if !self.take() {
+            return Vec::new();
+        }
+        self.inner.check_segments(segments, options)
+    }
+    fn mask(&self, request: &MaskRequest) -> Option<Mask> {
+        if !self.take() {
+            return None;
+        }
+        self.inner.mask(request)
+    }
+    fn safety_depth_m(&self) -> Option<f64> {
+        self.inner.safety_depth_m()
     }
 }
 
@@ -91,6 +135,13 @@ fn shut_off(o: &mut Outcome, end: LatLon, config: &Config, hazards: &dyn Hazards
     };
     o.arrival_ms = None;
     o.warnings.retain(|w| *w != Warning::ArrivalEstimated);
+}
+
+fn add_work(to: &mut Work, w: Work) {
+    to.isochrones += w.isochrones;
+    to.candidates += w.candidates;
+    to.points_merged += w.points_merged;
+    to.peak_bytes = to.peak_bytes.max(w.peak_bytes);
 }
 
 fn finite(p: LatLon) -> bool {
@@ -561,7 +612,7 @@ pub fn plan(
             // retry step and any diverted course; the checks are the same.
             // Only then: the retry step asks the charts far more.
             let mut tried = Work::default();
-            let mut run = route(&req, weather, wrapped, &mut Pass(ctl));
+            let mut run = route(&req, weather, wrapped, &mut Pass(ctl, None));
             // a leg to a place (not to a gate line) must be able to get there
             if let (Ok(o), None) = (&mut run, gate) {
                 shut_off(o, target, &req.config, wrapped);
@@ -574,18 +625,47 @@ pub fn plan(
                     .wind(pos, t_ms)
                     .is_some_and(|(u, v)| u * u + v * v < CALM_MPS * CALM_MPS);
             let step = settings.retry_step.unwrap_or(req.config.step);
-            if let Ok(first) = &run
+            if let Ok(first) = &mut run
                 && no_point_could_move(&first.finish)
                 && (req.config.max_diverted_course_deg < 180.0 || step != req.config.step)
                 && !becalmed
             {
-                tried = first.work;
                 req.config.step = step;
                 req.config.max_diverted_course_deg = 180.0;
                 ctl.leg_again(k);
-                run = route(&req, weather, wrapped, &mut Pass(ctl));
-                if let (Ok(o), None) = (&mut run, gate) {
-                    shut_off(o, target, &req.config, wrapped);
+                let capped = Capped {
+                    inner: wrapped,
+                    left: Cell::new(settings.retry_max_chart_calls),
+                    spent: Cell::new(false),
+                };
+                let second = route(&req, weather, &capped, &mut Pass(ctl, Some(&capped)));
+                // The second result counts only if it gets to the end: one
+                // that was given up, did not fit or got stuck says less than
+                // the first. A cancel is the person's, and stands.
+                if ctl.cancelled() {
+                    let (isochrones, work) = match second {
+                        Ok(o) => (o.isochrones, o.work),
+                        Err(Error::Cancelled(p)) => (p.isochrones, p.work),
+                        Err(_) => (Vec::new(), Work::default()),
+                    };
+                    run = Err(Error::Cancelled(Box::new(Partial { isochrones, work })));
+                } else {
+                    match second {
+                        Ok(mut o) => {
+                            if gate.is_none() {
+                                shut_off(&mut o, target, &req.config, wrapped);
+                            }
+                            if !capped.spent.get() && matches!(o.finish, Finish::Reached) {
+                                tried = first.work;
+                                run = Ok(o);
+                            } else {
+                                tried = o.work;
+                            }
+                        }
+                        Err(Error::TooBig { partial, .. }) => tried = partial.work,
+                        Err(Error::Cancelled(p)) => tried = p.work,
+                        Err(Error::Unsupported(_)) => {}
+                    }
                 }
             }
             let o = match run {
@@ -645,12 +725,8 @@ pub fn plan(
                     .filter(|w| !matches!(w, Warning::FuelBelowReserve { .. })),
             );
             counts.add(&o.counts);
-            for w in [tried, o.work] {
-                work.isochrones += w.isochrones;
-                work.candidates += w.candidates;
-                work.points_merged += w.points_merged;
-                work.peak_bytes = work.peak_bytes.max(w.peak_bytes);
-            }
+            add_work(&mut work, tried);
+            add_work(&mut work, o.work);
             finish = o.finish;
             arrival = stage_arrival;
         }

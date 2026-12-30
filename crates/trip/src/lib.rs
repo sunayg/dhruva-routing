@@ -105,7 +105,13 @@ pub struct Settings {
     /// The step of the second run of a leg no point could leave. `None`:
     /// the same step as the first.
     pub retry_step: Option<Step>,
+    /// The most chart questions that second run may ask. A run that needs
+    /// more is given up, and the first run's result stands.
+    pub retry_max_chart_calls: u32,
 }
+
+/// About three minutes of the second run at the host's 100 calls a second.
+pub const RETRY_MAX_CHART_CALLS: u32 = 18_000;
 
 impl Settings {
     /// The engine's usual limits (`Request::new`).
@@ -128,6 +134,7 @@ impl Settings {
             max_points: r.max_points,
             max_steps: r.max_steps,
             retry_step: None,
+            retry_max_chart_calls: RETRY_MAX_CHART_CALLS,
         }
     }
 }

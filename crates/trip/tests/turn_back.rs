@@ -246,3 +246,47 @@ fn an_end_shut_in_by_land_is_not_reached() {
         assert_eq!(land.check_segments(&[s], &o)[0], SegmentCheck::CLEAR);
     }
 }
+
+/// The second run is stopped at its chart calls, and then the first run's
+/// result is what there is.
+#[test]
+fn a_second_run_out_of_chart_calls_leaves_the_first_result() {
+    let land = basin(0.25);
+    let first = one_run(&land, 120.0);
+    let w = uniform_wind(6.0, 270.0, 48);
+    let mut s = settings();
+    s.retry_step = Some(WATER);
+    s.retry_max_chart_calls = 3;
+    let mut ctl = CountAgain::default();
+    let out = plan(&trip(), &s, &w, &land, &mut ctl);
+    assert_eq!(ctl.0, 1);
+    assert_eq!(
+        out.status,
+        TripStatus::Blocked {
+            leg: 0,
+            finish: first.finish.clone()
+        }
+    );
+    assert_eq!(out.legs[0].route, first.route);
+}
+
+/// The same for a second run that does not fit the memory left, or ends in
+/// any other way than at the end.
+#[test]
+fn a_second_run_that_hits_the_step_limit_leaves_the_first_result() {
+    let land = basin(0.25);
+    let first = one_run(&land, 120.0);
+    let w = uniform_wind(6.0, 270.0, 48);
+    let mut s = settings();
+    s.retry_step = Some(Step::Fixed(60.0));
+    // room for the first run, far too little for minute steps
+    s.max_steps = first.isochrones.len() as u32 + 2;
+    let out = plan(&trip(), &s, &w, &land, &mut NoControl);
+    assert_eq!(
+        out.status,
+        TripStatus::Blocked {
+            leg: 0,
+            finish: first.finish
+        }
+    );
+}
