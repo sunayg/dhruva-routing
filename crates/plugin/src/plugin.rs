@@ -216,7 +216,7 @@ fn bad_places(limits: &Limits) -> Vec<(Pos, Verdict)> {
             &places,
             min_depth_m,
             limits.clearance_m(),
-            |legs, options| chart_query::check_segments(legs, options),
+            chart_query::check_segments,
         )
     })
 }
