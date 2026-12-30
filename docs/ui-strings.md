@@ -162,7 +162,7 @@
 | 5 | same_trip_with | Same trip with ICON 06Z |
 | 5 | hours_old_when_found | 3 h old when found |
 | 1 | percent | 50% |
-| 18 | no_way_to | No way through to Roscoff. Every way in is closer than 0.1 nm to land, or too shallow. |
+| 19 | no_way_to | No way found to Roscoff. The routes tried came closer than 0.1 nm to land, or into shallow water. |
 | 5 | no_way | No way through to Roscoff |
 | 2 | THE_START | The start |
 | 2 | THE_DESTINATION | The destination |

@@ -269,8 +269,8 @@ pub fn percent(f: f32) -> String {
 pub const PICK_ANOTHER: &str = "Pick another place";
 pub fn no_way_to(to: &str, off_nm: f64) -> String {
     format!(
-        "No way through to {to}. Every way in is closer than {off_nm:.1} nm to land, or too \
-         shallow."
+        "No way found to {to}. The routes tried came closer than {off_nm:.1} nm to land, or \
+         into shallow water."
     )
 }
 pub const THE_START: &str = "The start";

@@ -571,7 +571,7 @@ fn no_way_offers_place_and_limits() {
     let t = m.tree(&env);
     assert_eq!(
         status_text(&t, "problem"),
-        "No way through to Roscoff. Every way in is closer than 0.3 nm to land, or too shallow."
+        "No way found to Roscoff. The routes tried came closer than 0.3 nm to land, or into shallow water."
     );
     match &find(&t, "to").unwrap().kind {
         UiKind::Position(p) => assert_eq!(p.label, "Pick another place"),
