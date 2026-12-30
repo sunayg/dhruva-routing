@@ -903,3 +903,91 @@ fn an_approved_one_says_saved() {
         assert!(m.act(&env, "save", UiAction::Press).is_empty());
     }
 }
+
+// ------------------------------------------------------------------ change
+
+/// The stops of a route, gate and all.
+fn marked_waypoints() -> Vec<routing_plugin::job::WaypointSpec> {
+    serde_json::from_str(
+        r#"[{"kind":"stop","at":{"lat_deg":50.0,"lon_deg":-4.4},"name":"Cowes","stay_h":2.0},
+            {"kind":"between","a":{"lat_deg":50.0,"lon_deg":-4.0},
+             "b":{"lat_deg":49.9,"lon_deg":-4.0},"clearance_nm":0.3,"name":"Nab – Owers"}]"#,
+    )
+    .unwrap()
+}
+
+#[test]
+fn change_takes_the_picked_routes_time_boat_and_wind() {
+    let mut env = env_of(2);
+    env.forecasts.push(icon("i1"));
+    let motor = routing_plugin::job::BoatSpec::Motor { cruise_kn: 6.0 };
+    let mut b = found(result_summary(), T0 + 5 * H, 7);
+    b.spec.boat = motor.clone();
+    b.spec.wind = WindSpec::Field("old-id".into());
+    b.spec.waypoints = marked_waypoints();
+    b.spec.end_name = Some("Roscoff".into());
+    b.summary.wind = icon("old-id");
+    b.wind_run_ms = Some(b.summary.wind.run_time_ms);
+    env.routes.add(b.clone()).unwrap();
+    env.routes.pick('C');
+    // another plan was made since
+    let mut m = Model::new();
+    m.act(&env, "to", named(49.0, -3.0, Some("Elsewhere")));
+    m.finish(true, &[], false);
+    let effects = m.act(&env, "edit", UiAction::Press);
+    assert_eq!(effects, [Effect::ChooseBoat(motor)]);
+    let p = m.plan();
+    assert_eq!(p.leave_ms, Some(T0 + 5 * H));
+    assert_eq!(p.wind, WindPick::Field("i1".into()), "the id it has now");
+    assert_eq!(p.to_name.as_deref(), Some("Roscoff"));
+    assert_eq!(p.rows.len(), 2);
+    // the same places: another way of making the same trip
+    let ComputeRequest::Ready(spec) = request_compute(p, &env) else {
+        panic!("{:?}", m.why_off(&env));
+    };
+    assert_eq!(spec.waypoints, b.spec.waypoints);
+    assert_eq!((spec.start, spec.end), (b.spec.start, b.spec.end));
+}
+
+#[test]
+fn change_keeps_now_wind_by_hand_and_says_a_gone_forecast() {
+    let mut env = env_one(|f| {
+        f.spec.left_now = true;
+        f.spec.wind = WindSpec::Hand {
+            tws_kn: 9.0,
+            from_deg: 90.0,
+        };
+    });
+    env.now_ms = T0 + H;
+    let mut m = shown();
+    m.act(&env, "edit", UiAction::Press);
+    assert_eq!(m.plan().leave_ms, None, "it left Now");
+    assert_eq!(m.plan().wind, WindPick::Hand);
+    assert_eq!((m.plan().hand_kn, m.plan().hand_from_deg), (9.0, 90.0));
+
+    let mut env = env_one(|_| {});
+    env.forecasts = vec![icon("w1")];
+    let mut m = shown();
+    m.act(&env, "edit", UiAction::Press);
+    assert_eq!(m.why_off(&env).as_deref(), Some("Forecast gone"));
+}
+
+#[test]
+fn a_route_that_left_now_is_told_from_one_with_a_picked_time() {
+    let env = ready_env();
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    let runs = specs(&m.act(&env, "find", UiAction::Press)).runs;
+    assert!(runs[0].left_now);
+    open(&mut m, &env, "leave");
+    m.act(&env, "date", UiAction::SetDateTime(T0 + H));
+    m.act(&env, "back", UiAction::Press);
+    let runs = specs(&m.act(&env, "find", UiAction::Press)).runs;
+    assert!(!runs[0].left_now);
+    // compared times are picked times
+    let mut env = env_one(|f| f.spec.left_now = true);
+    env.forecasts.push(icon("i1"));
+    let mut m = compare_page(&env);
+    let runs = specs(&m.act(&env, "findmore", UiAction::Press)).runs;
+    assert!(runs.iter().all(|r| !r.left_now), "{runs:?}");
+}

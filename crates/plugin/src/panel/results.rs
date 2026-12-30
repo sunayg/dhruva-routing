@@ -140,7 +140,7 @@ impl Model {
             ("save", UiAction::Press) if can_save(f) => return vec![Effect::Save(f.letter)],
             ("details", UiAction::Press) => self.view = View::Details(f.letter),
             ("compare", UiAction::Press) => self.view = View::Compare,
-            ("edit", UiAction::Press) => self.change(env, f.letter),
+            ("edit", UiAction::Press) => return self.change(env, f.letter),
             ("clear", UiAction::Press) => {
                 self.view = View::Plan;
                 return vec![Effect::Clear];

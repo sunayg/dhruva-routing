@@ -227,6 +227,9 @@ pub struct RunSpec {
     pub start: Pos,
     pub end: Pos,
     pub departure_ms: i64,
+    /// It left "Now", so Change offers Now again and not that moment.
+    #[serde(default)]
+    pub left_now: bool,
     pub boat: BoatSpec,
     /// Places to pass through, in order.
     #[serde(default)]

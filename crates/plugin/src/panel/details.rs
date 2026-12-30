@@ -328,7 +328,7 @@ impl Model {
         };
         match (id, a) {
             ("save", UiAction::Press) if can_save(f) => return vec![Effect::Save(letter)],
-            ("edit", UiAction::Press) => self.change(env, letter),
+            ("edit", UiAction::Press) => return self.change(env, letter),
             ("again", UiAction::Press) if newer_wind(f, env).is_some() => {
                 return self.again(env, vec![f]);
             }

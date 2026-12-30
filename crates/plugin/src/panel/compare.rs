@@ -8,7 +8,7 @@ use crate::routes::{Found, more_times};
 
 /// The forecast a route used, as it is listed now: its field id starts
 /// again with the app, so it is found by what it is. None: it is gone.
-fn its_wind<'a>(f: &Found, env: &'a Env) -> Option<&'a ForecastInfo> {
+pub(super) fn its_wind<'a>(f: &Found, env: &'a Env) -> Option<&'a ForecastInfo> {
     env.all_winds()
         .find(|w| same_model(f, w) && Some(w.run_time_ms) == f.wind_run_ms)
 }
@@ -22,6 +22,14 @@ fn request(f: &Found, env: &Env, wind: Option<&ForecastInfo>) -> RunSpec {
     }
     env.limits.apply(&mut spec);
     spec
+}
+
+/// A leaving time that has gone by is now.
+fn not_before_now(spec: &mut RunSpec, env: &Env) {
+    if spec.departure_ms < env.now_ms {
+        spec.departure_ms = env.now_ms;
+        spec.left_now = true;
+    }
 }
 
 /// The request to compare a route with: the same forecast, never another.
@@ -65,7 +73,7 @@ impl Model {
         let mut letters: Vec<String> = Vec::new();
         for f in routes {
             let mut spec = request(f, env, newer_wind(f, env));
-            spec.departure_ms = spec.departure_ms.max(env.now_ms);
+            not_before_now(&mut spec, env);
             match runs.iter().position(|r| *r == spec) {
                 Some(i) => letters[i].push(f.letter),
                 None => {
@@ -162,6 +170,7 @@ impl Model {
                     .into_iter()
                     .map(|t| RunSpec {
                         departure_ms: t,
+                        left_now: false,
                         ..spec.clone()
                     })
                     .collect();
@@ -172,7 +181,7 @@ impl Model {
             ("other", UiAction::PickRow(_)) if env.routes.all().len() < MAX_ROUTES => {
                 if let Some(w) = other_wind(f, env) {
                     let mut spec = request(f, env, Some(w));
-                    spec.departure_ms = spec.departure_ms.max(env.now_ms);
+                    not_before_now(&mut spec, env);
                     return vec![Effect::Start(BatchSpec { runs: vec![spec] })];
                 }
             }

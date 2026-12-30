@@ -363,6 +363,7 @@ fn spec_of(plan: &Plan, env: &Env) -> Option<RunSpec> {
         start: start_of(plan, env)?,
         end: plan.to?,
         departure_ms: plan.leave_ms.unwrap_or(env.now_ms),
+        left_now: plan.leave_ms.is_none(),
         boat: env.boats.chosen().unwrap_or(BoatSpec::Motor {
             cruise_kn: MOTOR_KN,
         }),
@@ -972,21 +973,37 @@ impl Model {
         self.note = Some((Level::Warning, line.to_string()));
     }
 
-    /// Change: the plan, filled from the route if it was lost (a restart).
-    fn change(&mut self, env: &Env, letter: char) {
+    /// Change: the plan becomes the route's own, whatever was planned
+    /// since: its places, leaving time, boat and wind.
+    fn change(&mut self, env: &Env, letter: char) -> Vec<Effect> {
         self.view = View::Plan;
-        if self.plan.to.is_none()
-            && let Some(f) = env.routes.all().iter().find(|f| f.letter == letter)
-        {
-            self.restore(&f.spec, env);
-        }
+        let Some(f) = env.routes.all().iter().find(|f| f.letter == letter) else {
+            return Vec::new();
+        };
+        self.restore(&f.spec, env);
+        self.plan.leave_ms = (!f.spec.left_now).then_some(f.spec.departure_ms);
+        self.plan.wind = match f.spec.wind {
+            WindSpec::Best => WindPick::Auto,
+            WindSpec::Hand { .. } => WindPick::Hand,
+            WindSpec::None => WindPick::None,
+            // none has an empty id, so a gone one is said and not swapped
+            WindSpec::Field(_) => WindPick::Field(
+                compare::its_wind(f, env).map_or_else(String::new, |w| w.field_id.clone()),
+            ),
+        };
+        vec![Effect::ChooseBoat(f.spec.boat.clone())]
     }
 
     fn restore(&mut self, spec: &RunSpec, env: &Env) {
         let at_boat = env
             .boat_fix
             .is_some_and(|b| gc_distance_nm(geo(b), geo(spec.start)) <= AT_BOAT_NM);
-        self.plan.from = (!at_boat).then_some(spec.start);
+        let from = (!at_boat).then_some(spec.start);
+        // a route keeps no name for its start
+        if self.plan.from != from {
+            self.plan.from_name = None;
+        }
+        self.plan.from = from;
         self.plan.to = Some(spec.end);
         self.plan.to_name = spec.end_name.clone();
         self.plan.rows = spec.waypoints.iter().map(row_from).collect();
@@ -1074,11 +1091,16 @@ fn row_from(w: &WaypointSpec) -> Row {
             b,
             clearance_nm,
             name,
-        } => Row {
-            kind: StopKind::Gate,
-            b: Some(*b),
-            clearance_nm: *clearance_nm,
-            ..Row::new(*a, name.clone())
-        },
+        } => {
+            // named as "A – B" when both ends were
+            let ends = name.as_deref().and_then(|n| n.split_once(" – "));
+            Row {
+                kind: StopKind::Gate,
+                b: Some(*b),
+                b_name: ends.map(|(_, b)| b.to_string()),
+                clearance_nm: *clearance_nm,
+                ..Row::new(*a, ends.map(|(a, _)| a.to_string()))
+            }
+        }
     }
 }
