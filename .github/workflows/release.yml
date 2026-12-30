@@ -1,0 +1,124 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# A tag vX.Y.Z builds the plugin, signs the package with the Dhruva project
+# plugin key and attaches it to the GitHub Release.
+#
+# Any v* tag starts this workflow. `check` runs first, with no secrets. The
+# `release` environment's rules (approval, and a limit to v* tags) are the
+# gate for signing, so set them before the first tag.
+# The zip is not byte-reproducible (the packer stamps new file times); the
+# signature covers plugin.toml, which holds the sha256 of every file.
+#
+# The `release` environment holds two secrets, set up by the maintainer, never in the repository:
+#   DHRUVA_PLUGIN_SIGNING_KEY       the minisign secret key file, as text
+#   DHRUVA_PLUGIN_SIGNING_PASSWORD  its password (leave unset for a key made with -W)
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches plugin.toml
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          have="$(sed -n 's/^version *= *"\(.*\)" *$/\1/p' plugin.toml | head -n 1)"
+          if [ "$want" != "$have" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $have in plugin.toml"
+            exit 1
+          fi
+      - name: Check CHANGELOG.md has this version
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          if ! awk -v v="$v" '$1 == "##" && $2 == v {found = 1} END {exit !found}' CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## $v' section"
+            exit 1
+          fi
+      - name: Check the pinned SDK is on dhruva-nav main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rev="$(sed -n '/^dhruva-plugin-sdk *=/s/.*rev *= *"\([0-9a-f]\{40\}\)".*/\1/p' crates/plugin/Cargo.toml | head -n 1)"
+          if [ -z "$rev" ]; then
+            echo "::error::no rev for dhruva-plugin-sdk in crates/plugin/Cargo.toml"
+            exit 1
+          fi
+          # `behind` or `identical`: the rev is part of main's history.
+          status="$(gh api "repos/sunayg/dhruva-nav/compare/main...$rev" -q .status)"
+          if [ "$status" != behind ] && [ "$status" != identical ]; then
+            echo "::error::dhruva-plugin-sdk rev $rev is not on dhruva-nav main ($status). Re-pin it to a commit on main."
+            exit 1
+          fi
+      - run: rustup show
+      - name: Build
+        run: |
+          cargo fetch --locked
+          scripts/build-plugin.sh
+      # Includes the golden comparison with the C++ reference. The plan says a
+      # release is blocked unless it passes.
+      - run: cargo test --workspace --release --locked
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the secret is there
+        env:
+          KEY: ${{ secrets.DHRUVA_PLUGIN_SIGNING_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::DHRUVA_PLUGIN_SIGNING_KEY is missing from the 'release' environment. Nothing was built or published."
+            exit 1
+          fi
+      - run: sudo apt-get install -y minisign zip unzip
+      - run: rustup show
+      # Only the shipped component: routing-probe.wasm is never built here.
+      - name: Build
+        run: |
+          cargo fetch --locked
+          cargo build --release --locked --target wasm32-wasip2 -p routing-plugin
+          mkdir -p target/plugins
+          cp target/wasm32-wasip2/release/routing_plugin.wasm target/plugins/routing.wasm
+      - run: scripts/test-pack.sh
+      - name: Pack and sign
+        env:
+          KEY: ${{ secrets.DHRUVA_PLUGIN_SIGNING_KEY }}
+          PASSWORD: ${{ secrets.DHRUVA_PLUGIN_SIGNING_PASSWORD }}
+        run: |
+          umask 077
+          keyfile="$RUNNER_TEMP/plugin-signing.key"
+          printf '%s\n' "$KEY" > "$keyfile"
+          printf '%s\n' "$PASSWORD" | scripts/pack.sh -k "$keyfile" -o "$PWD/dist.dhruvaplugin"
+          rm -f "$keyfile"
+          id="$(sed -n 's/^id *= *"\(.*\)" *$/\1/p' plugin.toml | head -n 1)"
+          mkdir dist
+          mv dist.dhruvaplugin "dist/$id-${GITHUB_REF_NAME#v}.dhruvaplugin"
+      - name: Check the signature against the shipped project key
+        run: |
+          pkg="$(ls dist/*.dhruvaplugin)"
+          mkdir check
+          unzip -q "$pkg" -d check
+          minisign -V -p target/pack/dhruva-plugins.pub -m check/plugin.toml -x check/plugin.toml.minisig
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Notes: only this version's section of CHANGELOG.md.
+          v="${GITHUB_REF_NAME#v}"
+          awk -v v="$v" '/^## /{p = ($2 == v); next} p' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "Routing $v" > notes.md
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.dhruvaplugin --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.dhruvaplugin --title "Routing ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          fi
+      - name: Remove the key file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/plugin-signing.key"
