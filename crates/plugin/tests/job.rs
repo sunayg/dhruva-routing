@@ -1056,3 +1056,74 @@ fn showing_the_search_asks_the_charts_nothing_and_changes_no_number() {
         "at most once a second: {layers:?}"
     );
 }
+
+// ------------------------------------- a run's search lines end with it
+
+/// The sizes of the isochrone layers sent, one `true` for lines and one
+/// `false` for an empty one (which takes the layer off the chart).
+fn lines_sent(h: &FakeHost) -> Vec<bool> {
+    h.layers.borrow().iter().map(|l| l.1 > 0).collect()
+}
+
+/// Runs `n` routes. Returns for each run that ended the layers sent by
+/// then, and its status.
+fn sent_at_each_end(h: &FakeHost, n: i64) -> Vec<(Vec<bool>, String)> {
+    let mut at_end = Vec::new();
+    run_batch(h, &batch(&hourly(n)), &mut |_, done| {
+        at_end.push((lines_sent(h), done.summary.status.clone()));
+    })
+    .unwrap();
+    at_end
+}
+
+#[test]
+fn a_found_routes_lines_go_before_it_is_shown_and_before_the_next_run_draws() {
+    let h = FakeHost::uniform_w();
+    let at_end = sent_at_each_end(&h, 2);
+    let reached = "reached".to_string();
+    assert_eq!(
+        at_end,
+        [
+            (vec![true, false], reached.clone()),
+            (vec![true, false, true, false], reached),
+        ]
+    );
+}
+
+#[test]
+fn a_failed_runs_lines_go_when_it_ends() {
+    let quiet = FakeHost::uniform_w();
+    run_batch(&quiet, &batch(&hourly(1)), &mut |_, _| {}).unwrap();
+    // the charts stop answering part way through the first search, for good
+    let h = FakeHost::uniform_w();
+    h.busy_on_calls
+        .set((quiet.chart_calls.get() * 6 / 10, u32::MAX));
+    let at_end = sent_at_each_end(&h, 2);
+    let (sent, status) = &at_end[0];
+    assert_eq!(status, "charts-failed");
+    // lines, however many times, then one empty layer
+    let (last, drawn) = sent.split_last().unwrap();
+    assert!(
+        !last && !drawn.is_empty() && drawn.iter().all(|x| *x),
+        "{sent:?}"
+    );
+    // the second never drew: nothing more to take off
+    assert_eq!(&lines_sent(&h), sent);
+}
+
+#[test]
+fn a_cancelled_runs_lines_go_when_it_ends() {
+    let h = FakeHost::uniform_w();
+    // half way through the first of two
+    h.cancel_at_fraction.set(Some(0.25));
+    let at_end = sent_at_each_end(&h, 2);
+    assert_eq!(at_end, [(vec![true, false], "cancelled".to_string())]);
+}
+
+#[test]
+fn a_run_that_drew_nothing_takes_nothing_off() {
+    let mut h = FakeHost::uniform_w();
+    h.files.remove("cruiser-35ft.pol");
+    run_batch(&h, &batch(&hourly(2)), &mut |_, _| {}).unwrap();
+    assert!(h.layers.borrow().is_empty(), "{:?}", h.layers.borrow());
+}

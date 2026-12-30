@@ -37,7 +37,7 @@ use isochrone::result::{BlockReason, Finish, FuelField, RoutePoint, Warning};
 use isochrone::weather::Weather;
 use polar::{Boat, Polar, PowerProfile};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use trip::{CALM_MPS, Leave, PointKind, Settings, Side, Trip, TripStatus, TripWarning, Waypoint};
 
 /// What a running job can do: say how it is going, ask whether to stop,
@@ -957,6 +957,8 @@ struct Part<'a, H: Host> {
     started_s: f64,
     /// The last thing the search itself said.
     searched: RefCell<Option<(Option<f32>, String)>>,
+    /// This run has search lines on the chart.
+    drawn: Cell<bool>,
 }
 
 impl<H: Host> Part<'_, H> {
@@ -997,6 +999,7 @@ impl<H: Host> JobIo for Part<'_, H> {
         self.host.sleep_ms(ms);
     }
     fn show_isochrones(&self, features: Vec<Feature>) {
+        self.drawn.set(!features.is_empty());
         self.host.show_isochrones(features);
     }
 }
@@ -1069,8 +1072,16 @@ pub fn run_batch<H: Host>(
             of,
             started_s: host.elapsed_s(),
             searched: RefCell::new(None),
+            drawn: Cell::new(false),
         };
-        match run_one(&part, spec) {
+        let ran = run_one(&part, spec);
+        // The search is over, however it ended: its lines go now, before
+        // the route is shown beside them or the next run's first lines,
+        // which can be long in coming.
+        if part.drawn.get() {
+            host.show_isochrones(Vec::new());
+        }
+        match ran {
             Ok(done) => {
                 each(index, &done);
                 if done.summary.status == "cancelled" {
