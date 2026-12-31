@@ -723,7 +723,11 @@ fn save_btn(label: &str, style: ButtonStyle) -> Node {
 fn sent(f: &Found) -> Option<Node> {
     if f.saved {
         // off: there is nothing left to do
-        Some(btn("save", text::SAVED, ButtonStyle::Normal).off(""))
+        Some(
+            btn("save", text::SAVED, ButtonStyle::Normal)
+                .off("")
+                .hint("look", "done"),
+        )
     } else {
         f.draft
             .is_some()
@@ -797,6 +801,11 @@ fn rows(id: &str, label: &str, list: Vec<UiRow>, selected: Option<String>) -> No
             selected,
         }),
     )
+}
+
+/// Lines that only tell: there is nothing to press.
+fn facts(id: &str, label: &str, list: Vec<UiRow>) -> Node {
+    rows(id, label, list, None).hint("look", "facts")
 }
 
 fn words(s: &str) -> Cell {

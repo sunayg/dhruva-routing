@@ -124,7 +124,11 @@ impl Model {
         c.push(quiet("edit", text::CHANGE));
         if let Some(f) = picked {
             let id = format!("remove{}", f.letter);
-            c.push(quiet(&id, &text::remove_letter(f.letter)));
+            c.push(btn(
+                &id,
+                &text::remove_letter(f.letter),
+                ButtonStyle::Danger,
+            ));
         }
         c.push(quiet("clear", text::CLEAR_ALL));
         if let Some((level, t)) = &self.note {

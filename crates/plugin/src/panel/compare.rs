@@ -129,7 +129,7 @@ impl Model {
                 .iter()
                 .map(|t| pick_row(&format!("at{t}"), "", vec![Cell::Time(*t)], false))
                 .collect();
-            c.push(rows("times", text::LEAVE, list, None));
+            c.push(facts("times", text::LEAVE, list));
         }
         let why = if gone {
             Some(text::WHY_WIND_GONE)

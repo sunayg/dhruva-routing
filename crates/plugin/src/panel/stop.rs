@@ -61,7 +61,7 @@ impl Model {
         let at = position("move", text::MOVE_IT, Some(r.at), r.at_name.as_deref());
         c.push(on_chart(at, true));
         c.extend(said("moveLand", r.at));
-        c.push(quiet("rm", text::REMOVE));
+        c.push(btn("rm", text::REMOVE, ButtonStyle::Danger));
         column("root", c)
     }
 

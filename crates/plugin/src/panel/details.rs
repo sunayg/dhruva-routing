@@ -103,7 +103,7 @@ fn figures(s: &Summary, leave: bool) -> Node {
     if leave {
         list.insert(0, figure("leave", text::LEAVE, Cell::Time(s.departure_ms)));
     }
-    rows("figures", "", list, None).hint("look", "big")
+    facts("figures", "", list).hint("look", "big")
 }
 
 /// The stops the route reaches, when it gets there and when it leaves.
@@ -135,7 +135,7 @@ fn stops_at(s: &Summary) -> Option<Node> {
             }
         })
         .collect();
-    (!list.is_empty()).then(|| rows("stopsat", "", list, None))
+    (!list.is_empty()).then(|| facts("stopsat", "", list))
 }
 
 /// Strongest wind, and the wind the route was found with.
@@ -175,7 +175,7 @@ fn wind_facts(f: &Found) -> Option<Node> {
         value: Some(words(&f.wind)),
         ..pick_row("used", text::WIND_USED, detail, false)
     };
-    Some(rows("wind", "", vec![strongest, used], None))
+    Some(facts("wind", "", vec![strongest, used]))
 }
 
 /// A row about every two hours: how the boat sails, the wind and its speed.
@@ -290,10 +290,11 @@ impl Model {
         c.push(Node::new(
             "hours",
             UiKind::Section(text::HOUR_BY_HOUR.to_string()),
-            vec![rows("hourrows", "", hour_rows(f), None)],
+            vec![facts("hourrows", "", hour_rows(f))],
         ));
         c.push(if of_many {
-            quiet(&format!("remove{}", f.letter), text::REMOVE_THIS)
+            let id = format!("remove{}", f.letter);
+            btn(&id, text::REMOVE_THIS, ButtonStyle::Danger)
         } else {
             quiet("clear", text::CLEAR)
         });

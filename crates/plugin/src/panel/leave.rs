@@ -81,7 +81,7 @@ impl Model {
             let min = (at - env.now_ms + 30_000) / 60_000;
             pick_row("line", &text::in_time(min), until(end), false)
         };
-        Some(rows("caption", "", vec![line], None))
+        Some(facts("caption", "", vec![line]))
     }
 
     /// A moment from the control. One close to the plugin's clock is Now.
