@@ -187,7 +187,9 @@ pub struct Env<'a> {
 pub struct Cond { pub tws: f64, pub from: f64, pub cur: (f64, f64) }
 
 #[derive(Clone, Copy, Default)]
-pub struct LegOut { pub t1: f64, pub over_h: f64, pub motor_h: f64, pub clamped: u32, pub max_wind: f64, pub max_wave: f64, pub excess: f64, pub over_at: Option<(f64, f64, f64)> }
+pub struct LegOut { pub t1: f64, pub over_h: f64, pub motor_h: f64, pub clamped: u32, pub max_wind: f64, pub max_wave: f64, pub excess: f64, pub over_at: Option<(f64, f64, f64)>,
+    /// (nm along, time) of the first slice counted in `clamped`
+    pub stuck: Option<(f64, f64)> }
 
 impl Env<'_> {
     pub fn limited(&self) -> bool { self.max_wind.is_finite() || self.max_wave.is_finite() }
@@ -199,6 +201,13 @@ impl Env<'_> {
         let (s, c) = from.to_radians().sin_cos();
         let (x, y) = (tws * s + cur.0, tws * c + cur.1);
         Some(Cond { tws: x.hypot(y), from: x.atan2(y).to_degrees().rem_euclid(360.0), cur })
+    }
+    /// Is this heading (or, `course`, this course over ground) one the boat can
+    /// sail, within the referee's 2 degrees?
+    pub fn held(&self, c: &Cond, aim: f64, course: bool) -> bool {
+        if self.motor > 0.0 { return true; }
+        let h = if course && c.cur != (0.0, 0.0) { self.crab(c, aim, true).map_or(aim, |x| x.2) } else { aim };
+        (38.0..=162.0).contains(&angle(h, c.from))
     }
     /// Speed made good on a heading the boat cannot point at, by tacking (or
     /// gybing downwind) between angles it can.
@@ -293,7 +302,10 @@ impl Env<'_> {
                 None => {
                     let h = self.crab(&c, brg, true).map_or(brg, |x| x.2);
                     let twa = angle(h, c.from);
-                    o.clamped += u32::from((twa.clamp(40.0, 160.0) - twa).abs() > 2.0 && !motor_on(self));
+                    if (twa.clamp(40.0, 160.0) - twa).abs() > 2.0 && !motor_on(self) {
+                        o.clamped += 1;
+                        o.stuck.get_or_insert((done, t));
+                    }
                     match self.course(&c, brg, true) {
                         Some(x) => x,
                         None => ((self.drive(&c, brg, true).map_or(0.1, |x| x.0) + c.cur.0 * brg.to_radians().sin() + c.cur.1 * brg.to_radians().cos()).max(0.1), false),

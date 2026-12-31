@@ -4,7 +4,7 @@ use crate::sail::{Wind, grid_weather};
 use crate::world::World;
 use isochrone::geo::{LatLon, gc_distance_nm, gc_inverse};
 
-pub const NAMES: &str = "storm storm-changed hormuz seabreeze islands tide light long";
+pub const NAMES: &str = "storm storm-changed hormuz seabreeze islands tide light long beat run";
 
 pub struct Scenario { pub name: String, pub from: LatLon, pub to: LatLon, pub wind: Wind, pub changed: Option<Wind> }
 
@@ -74,6 +74,17 @@ impl Coast {
     }
 }
 
+/// Made-up shoals of a scenario: walls [west, south, east, north] and round
+/// ones (lat, lon, radius nm).
+#[allow(clippy::type_complexity)]
+pub fn shoals(name: &str) -> (Vec<[f64; 4]>, Vec<(f64, f64, f64)>) {
+    if name != "beat" && name != "run" { return (vec![], vec![]); }
+    let nm_lon = 1.0 / 60.0 / 10.2f64.to_radians().cos();
+    let wall = |a: f64, b: f64| [65.0 + a * nm_lon, 10.0 - 3.0 / 60.0, 65.0 + b * nm_lon, 10.0 + 28.0 / 60.0];
+    let reefs = (1..8).map(|k| (10.0 + f64::from(k) * 3.1 / 60.0, 65.0 + if k % 2 == 0 { 1.6 } else { -1.6 } * nm_lon, 0.35)).collect();
+    (vec![wall(-12.0, -1.6), wall(1.6, 12.0)], reefs)
+}
+
 pub fn get(world: &World, name: &str, stream: f64) -> Option<Scenario> {
     let mk = |from, to, wind, changed| Some(Scenario { name: name.to_string(), from, to, wind, changed });
     match name {
@@ -139,6 +150,12 @@ pub fn get(world: &World, name: &str, stream: f64) -> Option<Scenario> {
                 blow(11.0 - 9.8 * calm, 350.0)
             };
             mk(a, b, grid_weather([8.0, 55.0, 30.0, 80.0], 0.5, 3.0, 16.0, &f, None), None)
+        }
+        // 25 nm due north up a channel about 3 nm wide, 15 kn from dead ahead or astern
+        "beat" | "run" => {
+            let from = if name == "beat" { 0.0 } else { 180.0 };
+            let f = move |_: f64, _: f64, _: f64| blow(15.0, from);
+            mk(ll(10.0, 65.0), ll(10.0 + 25.0 / 60.0, 65.0), grid_weather([7.0, 62.0, 14.0, 68.0], 0.5, 3.0, 8.0, &f, None), None)
         }
         "long" => {
             let (a, b) = (ll(-33.85, 18.35), ll(-8.05, -34.80));

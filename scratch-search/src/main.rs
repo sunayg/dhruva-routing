@@ -7,6 +7,7 @@ mod new;
 mod polish;
 mod scenarios;
 mod sail;
+mod tack;
 mod world;
 
 use dhruva_engine::plugins::chart_query::{ChartData, ChartQuery, Limits};
@@ -107,7 +108,7 @@ fn main() {
     let mut i = 0;
     while i < args.len() {
         if let Some(k) = args[i].strip_prefix("--") { 
-            const KNOWN: [&str; 27] = ["gate", "shut-palk", "mid-reefs", "bucket", "stream", "wind-json", "polish", "max-wind", "max-wave", "wait", "motor", "motor-below", "beyond", "seed", "departures", "days", "coast-lmin", "tile-ms", "weight", "sketch-div", "refine-div", "lmin", "corridor-steps", "trust-nm", "json", "only", "cache"];
+            const KNOWN: [&str; 29] = ["strict", "tack", "gate", "shut-palk", "mid-reefs", "bucket", "stream", "wind-json", "polish", "max-wind", "max-wave", "wait", "motor", "motor-below", "beyond", "seed", "departures", "days", "coast-lmin", "tile-ms", "weight", "sketch-div", "refine-div", "lmin", "corridor-steps", "trust-nm", "json", "only", "cache"];
             assert!(KNOWN.contains(&k), "unknown option --{k}");
             opt.insert(k.to_string(), args[i + 1].clone()); i += 2; }
         else { pos.push(args[i].clone()); i += 1; }
@@ -121,8 +122,9 @@ fn main() {
     let seed = num("seed", 1.0) as u64;
     let departures = num("departures", 1.0) as usize;
     let tile_ms = num("tile-ms", 6.5);
+    let (walls, shoal_reefs) = scenarios::shoals(&pos[1]);
     let d = new::Params::default();
-    let par = new::Params { weight: num("weight", d.weight), sketch_div: num("sketch-div", d.sketch_div), refine_div: num("refine-div", d.refine_div), lmin: num("lmin", d.lmin), coast_lmin: num("coast-lmin", d.coast_lmin), corridor_steps: num("corridor-steps", d.corridor_steps), trust_nm: num("trust-nm", d.trust_nm), wait: num("wait", 0.0) != 0.0, polish: num("polish", 1.0) != 0.0, bucket_h: num("bucket", d.bucket_h), gate: num("gate", 1.0) != 0.0 };
+    let par = new::Params { weight: num("weight", d.weight), sketch_div: num("sketch-div", d.sketch_div), refine_div: num("refine-div", d.refine_div), lmin: num("lmin", d.lmin), coast_lmin: num("coast-lmin", d.coast_lmin), corridor_steps: num("corridor-steps", d.corridor_steps), trust_nm: num("trust-nm", if walls.is_empty() { d.trust_nm } else { 0.0 }), wait: num("wait", 0.0) != 0.0, polish: num("polish", 1.0) != 0.0, bucket_h: num("bucket", d.bucket_h), gate: num("gate", 1.0) != 0.0, strict: opt.get("strict").map(|_| num("strict", 1.0) != 0.0), tack: num("tack", 1.0) != 0.0 };
     let palk = num("shut-palk", 0.0) as u8;
     let mid_reefs = num("mid-reefs", 0.0) != 0.0;
     let (max_wind, max_wave) = (num("max-wind", f64::INFINITY), num("max-wave", f64::INFINITY));
@@ -132,7 +134,7 @@ fn main() {
     let world = Arc::new(World::new());
     let data = |delay: f64, reefs: &[(f64, f64, f64)]| -> Arc<dyn ChartData> {
         match pos[0].as_str() {
-            "synth" => Arc::new(Synth { world: world.clone(), tile_ms: delay, palk, reefs: reefs.to_vec() }),
+            "synth" => Arc::new(Synth { world: world.clone(), tile_ms: delay, palk, reefs: reefs.to_vec(), walls: walls.clone() }),
             "cm93" => Arc::new(Real::open(world.clone())),
             x => panic!("unknown charts {x}"),
         }
@@ -193,7 +195,7 @@ fn main() {
         println!("# trip {name}: {:.4},{:.4} -> {:.4},{:.4} (nudged {:.1} / {:.1} nm), {:.0} nm direct, wind seed {seed}, max {:.0} kn, vmax {vmax:.1}",
             start.lat_deg, start.lon_deg, end.lat_deg, end.lon_deg, gc_distance_nm(*a, start), gc_distance_nm(*b, end), gc_distance_nm(start, end), wind.max_kn);
         // reefs on the unhindered route, far from land
-        let mut reefs: Vec<(f64, f64, f64)> = Vec::new();
+        let mut reefs: Vec<(f64, f64, f64)> = shoal_reefs.clone();
         let mut clear_h = f64::NAN;
         if mid_reefs {
             let host = Host::new(data(tile_ms, &[]));
@@ -221,6 +223,7 @@ fn main() {
                 let (route_pts, search_h, cands, peak, rounds, note, extra);
                 let mut waits: Vec<f64> = Vec::new();
                 let mut gate_s = 0.0;
+                let (mut tacks, mut turns, mut untacked, mut tack_s) = (0, 0u32, 0, 0.0);
                 let (mut polish_s, mut unpolished_h) = (0.0, f64::NAN);
                 let mut extra_json = String::new();
                 if m == "old" {
@@ -261,6 +264,7 @@ fn main() {
                 } else {
                     let r = new::route(&world, env, vmax, &host, &mut chart, start, end, dep_h, par);
                     waits = r.waits.clone();
+                    (tacks, turns, untacked, tack_s) = (r.tacks, r.turns, r.untacked, r.tack_s);
                     polish_s = r.polish_s;
                     gate_s = r.gate_s;
                     unpolished_h = r.unpolished_h;
@@ -289,7 +293,7 @@ fn main() {
                         None => env,
                     };
                     let r = referee(pts, &waits, dep_h, &judge);
-                    ref_h = r.arrival_h; dist = r.dist_nm;
+                    ref_h = r.arrival_h + f64::from(turns) * tack::TURN_H; dist = r.dist_nm;
                     more = format!(" clamped={} past_forecast={} beyond_h={:.1} beyond_nm={:.0} wait_h={:.1} motor_h={:.1} max_wind={:.1} max_wave={:.1} over_h={:.2}", r.clamped, r.past, r.past_h, r.past_nm, r.wait_h, r.motor_h, r.max_wind, r.max_wave, r.over_h);
                     if let Some((la, lo, t)) = r.over_at { more += &format!(" worst_over={:.0}% at {la:.2},{lo:.2} +{:.0}h", 100.0 * (r.excess - 1.0), t - dep_h); }
                     let segs: Vec<p::ChartSegment> = pts.windows(2).map(|w| p::ChartSegment { from: pl(w[0]), to: pl(w[1]) }).collect();
@@ -298,7 +302,7 @@ fn main() {
                     let (la, sh, un) = (count(p::SegmentClass::Land), count(p::SegmentClass::Shallow), count(p::SegmentClass::Unknown));
                     legs = if la + sh == 0 { format!("clear({} legs,{un} unknown)", segs.len()) } else { format!("BAD(land {la},shallow {sh} of {})", segs.len()) };
                                     }
-                println!("RESULT trip={name} method={m} dep=+{dep_h:.0}h total_s={total:.2} own_s={:.2} chart_s={:.2} wait_s={:.2} check_calls={} segments={} mask_calls={} mask_cells={} tiles={} busy={} refused={} cands={cands} peak_MiB={:.1} dist_nm={dist:.1} search_h={search_h:.2} referee_h={ref_h:.2} rounds={rounds} polish_s={polish_s:.2} gate_s={gate_s:.2} unhindered_h={clear_h:.2} unpolished_h={unpolished_h:.2} legs={legs}{more}{extra} note=\"{note}\" blocks_new={}",
+                println!("RESULT trip={name} method={m} dep=+{dep_h:.0}h total_s={total:.2} own_s={:.2} chart_s={:.2} wait_s={:.2} check_calls={} segments={} mask_calls={} mask_cells={} tiles={} busy={} refused={} cands={cands} peak_MiB={:.1} dist_nm={dist:.1} search_h={search_h:.2} referee_h={ref_h:.2} rounds={rounds} polish_s={polish_s:.2} gate_s={gate_s:.2} unhindered_h={clear_h:.2} unpolished_h={unpolished_h:.2} legs={legs}{more} tacks={tacks} turns={turns} untacked={untacked} tack_s={tack_s:.2}{extra} note=\"{note}\" blocks_new={}",
                     total - c.chart_s - c.wait_s, c.chart_s, c.wait_s, c.check_calls, c.segments, c.mask_calls, c.mask_cells, c.tiles, c.busy, c.refused, peak as f64 / 1048576.0, chart.coarse.len() + chart.fine.len() - blocks_before);
                 json.push(format!("{{\"trip\":\"{name}\",\"method\":\"{m}\",\"departure_h\":{dep_h},\"route\":{}{extra_json}}}", pts_json(route_pts.as_deref().unwrap_or(&[]))));
             }

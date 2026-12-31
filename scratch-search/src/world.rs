@@ -181,7 +181,7 @@ fn rect(b: [f64; 4]) -> Vec<LatLon> {
 
 /// `palk`: a 2 m shoal across the Palk Strait (1 wide, 2 thin, 3 wide with a
 /// 1 nm gap). `reefs`: round 1 m shoals, (lat, lon, radius nm).
-pub struct Synth { pub world: Arc<World>, pub tile_ms: f64, pub palk: u8, pub reefs: Vec<(f64, f64, f64)> }
+pub struct Synth { pub world: Arc<World>, pub tile_ms: f64, pub palk: u8, pub reefs: Vec<(f64, f64, f64)>, pub walls: Vec<[f64; 4]> }
 
 impl ChartData for Synth {
     fn generation(&self) -> u64 { 1 }
@@ -240,6 +240,7 @@ impl ChartData for Synth {
             3 => { shoal(&rect([78.5, 8.95, 79.49, 9.35]), "2"); shoal(&rect([79.51, 8.95, 80.2, 9.35]), "2") }
             _ => {}
         }
+        for &b in &self.walls { shoal(&rect(b), "1"); }
         for &(lat, lon, rad) in &self.reefs {
             let k = lat.to_radians().cos().max(0.1);
             let ring: Vec<LatLon> = (0..16).map(|v| {

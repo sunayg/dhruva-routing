@@ -26,9 +26,15 @@ pub struct Params {
     pub bucket_h: f64,
     pub gate: bool,
     pub polish: bool,
+    /// refine steps may not point where the wind forbids. None: only where
+    /// current is under 1 kn (with more, strict steps gave slower routes and
+    /// filled the memory on `tide`; the tack pass mends the legs instead)
+    pub strict: Option<bool>,
+    /// draw tacks and gybes on the finished route
+    pub tack: bool,
 }
 impl Default for Params {
-    fn default() -> Self { Params { weight: 1.0, sketch_div: 40.0, refine_div: 120.0, lmin: 0.05, coast_lmin: 0.25, corridor_steps: 2.0, trust_nm: 12.0, bucket_h: 1.0, gate: true, wait: false, polish: true } }
+    fn default() -> Self { Params { weight: 1.0, sketch_div: 40.0, refine_div: 120.0, lmin: 0.05, coast_lmin: 0.25, corridor_steps: 2.0, trust_nm: 12.0, bucket_h: 1.0, gate: true, wait: false, polish: true, strict: None, tack: true } }
 }
 
 /// Labels, heap, cells, grids and chart blocks together.
@@ -213,35 +219,53 @@ impl Ctx<'_> {
     }
     /// Sail `len` nm from p at time t, on a heading (or holding a course):
     /// (where, when, length, penalty hours).
-    fn sail(&self, p: LatLon, c0: &crate::sail::Cond, t: f64, aim: f64, hold: bool, len: f64) -> Option<(LatLon, f64, f64, f64)> {
+    fn sail(&self, p: LatLon, c0: &crate::sail::Cond, t: f64, aim: f64, hold: bool, len: f64, strict: bool) -> Step {
         let e = &self.env;
         let go = |c: &crate::sail::Cond, clamp| if hold { e.course(c, aim, clamp).map(|x| (aim, x.0)) } else { e.head(c, aim, clamp).map(|x| (x.0, x.1)) };
-        let (cog0, v0) = go(c0, false)?;
-        if v0 < 0.3 { return None; }
+        let Some((cog0, v0)) = go(c0, false) else { return Step::No };
+        if v0 < 0.3 { return Step::No; }
         let least = 0.75 * len;
         let len0 = len.min((3.0 * v0).max(least));
         // again with the wind at the middle
         let mid = flat(p, cog0, len0 / 2.0);
         let tm = (t + len0 / v0 / 2.0).min(self.wind.horizon_h());
-        let c1 = e.cond(mid, tm)?;
-        let (cog, v) = go(&c1, true)?;
-        if v < 0.3 { return None; }
+        let Some(c1) = e.cond(mid, tm) else { return Step::No };
+        if strict && !e.held(&c1, aim, hold) { return Step::Turned; }
+        let Some((cog, v)) = go(&c1, true) else { return Step::No };
+        if v < 0.3 { return Step::No; }
         let len = len.min((3.0 * v).max(least));
         let q = if len < 2.0 { flat(p, cog, len) } else { gc_destination(p, cog, len) };
         let t1 = t + len / v;
+        if strict && e.motor <= 0.0 && e.cond(q, t1.min(self.wind.horizon_h())).is_some_and(|c| !e.held(&c, aim, hold)) { return Step::Turned; }
         let mut pen = 0.0;
         if e.limited() {
             let te = t1.min(self.wind.horizon_h());
             let over = |p: LatLon, t: f64, tws: f64| tws > e.max_wind || (e.max_wave.is_finite() && self.wind.wave(p, t) > e.max_wave);
             let n = u32::from(over(p, t, c0.tws)) + u32::from(over(mid, tm, c1.tws)) + u32::from(e.cond(q, te).is_some_and(|c| over(q, te, c.tws)));
             if n > 0 {
-                if self.hard { return None; }
+                if self.hard { return Step::No; }
                 pen = 5.0 * (len / v) * f64::from(n) / 3.0;
             }
         }
-        Some((q, t1, len, pen))
+        Step::To(q, t1, len, pen)
+    }
+    /// A strict step ends where the wind stops allowing its heading: try it
+    /// at full, half and quarter length.
+    #[allow(clippy::too_many_arguments)]
+    fn step(&self, p: LatLon, c0: &crate::sail::Cond, t: f64, aim: f64, hold: bool, len: f64, strict: bool) -> Option<(LatLon, f64, f64, f64)> {
+        for f in [1.0, 0.5, 0.25] {
+            match self.sail(p, c0, t, aim, hold, f * len, strict) {
+                Step::To(q, t1, len, pen) => return Some((q, t1, len, pen)),
+                Step::Turned => {}
+                Step::No => return None,
+            }
+        }
+        None
     }
 }
+
+/// (where, when, length, penalty hours), or why not.
+enum Step { To(LatLon, f64, f64, f64), Turned, No }
 
 /// Good to a few metres for a couple of miles.
 fn flat(p: LatLon, brg: f64, d: f64) -> LatLon {
@@ -338,8 +362,11 @@ fn search(cx: &Ctx, mode: &mut Mode, st: &mut Stats, seen: &mut Vec<bool>) -> Ou
         best_left = best_left.min(d_end);
         let Some(cond) = cx.env.cond(p, lab.t) else { cut += 1; continue };
         let from = cond.from;
+        let strict = cx.par.strict.unwrap_or(cx.wind.max_current_kn < 1.0) && matches!(mode, Mode::Refine { .. });
+        // the last hop: strict, but for the last half mile any way there will do
+        let hop = |strict| match cx.sail(p, &cond, lab.t, brg_end, true, d_end, strict) { Step::To(_, t, len, pen) => Some((t, len, pen)), _ => None };
         if d_end <= 2.02 * l
-            && let Some((_, t, len, pen)) = cx.sail(p, &cond, lab.t, brg_end, true, d_end)
+            && let Some((t, len, pen)) = hop(strict).or_else(|| if d_end <= 0.5 { hop(false) } else { None })
             && len >= d_end - 1e-9
         {
             let ok = t <= end_t && match mode { Mode::Sketch => hint_clear(cx, p, cx.end), Mode::Refine { .. } => true };
@@ -382,7 +409,7 @@ fn search(cx: &Ctx, mode: &mut Mode, st: &mut Stats, seen: &mut Vec<bool>) -> Ou
             if g.h[c].is_finite() { headings.push((gc_inverse(p, g.centre(c)).0, cx.wind.has_current)); }
         }
         for &(hdg, hold) in &headings {
-            let Some((q, t, _, pen)) = cx.sail(p, &cond, lab.t, hdg, hold, l) else { continue };
+            let Some((q, t, _, pen)) = cx.step(p, &cond, lab.t, hdg, hold, l, strict) else { continue };
             let Some(qc) = g.cell(q) else { continue };
             let h_nm = g.h_at(q);
             if !h_nm.is_finite() { continue; }
@@ -455,6 +482,10 @@ pub struct Result_ {
     /// referee hours before and after polishing
     pub unpolished_h: f64,
     pub polished_h: f64,
+    pub tacks: u32,
+    pub turns: u32,
+    pub untacked: u32,
+    pub tack_s: f64,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -502,6 +533,17 @@ pub fn route(world: &World, env: Env, vmax: f64, host: &Host, chart: &mut ChartM
         }
         out.polish_s = t.elapsed().as_secs_f64();
     }
+    if par.tack && let Some(route) = out.route.clone() {
+        let t = std::time::Instant::now();
+        let done = crate::tack::pass(&env, host, chart, &out.trust, &route, &out.waits, dep_h);
+        out.tacks = done.tacks;
+        out.turns = done.turns;
+        out.untacked = done.untacked;
+        out.arrival_h = referee(&done.route, &done.waits, dep_h, &env).arrival_h + f64::from(done.turns) * crate::tack::TURN_H;
+        out.route = Some(done.route);
+        out.waits = done.waits;
+        out.tack_s = t.elapsed().as_secs_f64();
+    }
     out
 }
 
@@ -509,7 +551,7 @@ pub fn route(world: &World, env: Env, vmax: f64, host: &Host, chart: &mut ChartM
 fn rounds(world: &World, env: Env, hard: bool, vmax: f64, host: &Host, chart: &mut ChartMap, start: LatLon, end: LatLon, dep_h: f64, par: Params) -> Result_ {
     let wind = env.wind;
     let passage = gc_distance_nm(start, end);
-    let mut out = Result_ { trust: Trust::default(), gate_s: 0.0, waits: vec![], polish_s: 0.0, unpolished_h: f64::NAN, polished_h: f64::NAN, route: None, arrival_h: f64::NAN, rounds: 0, stats: Stats::default(), note: String::new(), sketch: vec![], sketch_h: f64::NAN, corridor_nm: vec![], res: 0.0, prove_failures: 0, log: vec![] };
+    let mut out = Result_ { tacks: 0, turns: 0, untacked: 0, tack_s: 0.0, trust: Trust::default(), gate_s: 0.0, waits: vec![], polish_s: 0.0, unpolished_h: f64::NAN, polished_h: f64::NAN, route: None, arrival_h: f64::NAN, rounds: 0, stats: Stats::default(), note: String::new(), sketch: vec![], sketch_h: f64::NAN, corridor_nm: vec![], res: 0.0, prove_failures: 0, log: vec![] };
     let mut grow = 1.0;
     let mut grid = Grid::new(world, start, end, grow);
     let mut lmax_s = passage / par.sketch_div;
