@@ -625,6 +625,39 @@ fn a_simulated_fix_brings_its_own_clock() {
     assert!(!texts(&kit).contains(&"No GPS fix".to_string()));
 }
 
+/// A started app with a destination, restarted with a GPS fix too old to
+/// be the boat: what it draws before the first fix comes.
+fn restarted_without_a_boat(d: &Dir) -> Kit {
+    {
+        let mut kit = builder(&d.0).start().unwrap();
+        pick(&mut kit, "settings", "boat");
+        pick(&mut kit, "boats", "motor");
+        press(&mut kit, "back");
+        set_to(&mut kit);
+    }
+    let kit = builder(&d.0).fix_data(real_fix(120_000)).start().unwrap();
+    assert_eq!(from_at(&kit), None);
+    assert!(find(&panel(&kit), "find").unwrap().off.is_some());
+    assert!(texts(&kit).contains(&"No GPS fix".to_string()));
+    kit
+}
+
+#[test]
+fn the_first_good_fix_draws_the_boat_and_find_route_with_no_press() {
+    let d = dir("kp-firstfix");
+    let mut kit = restarted_without_a_boat(&d);
+    kit.clock().set_utc_ms(wall_ms() - 10_000);
+    kit.push_fix(50.0, -5.0).unwrap();
+    assert_eq!(from_at(&kit), Some((50.0, -5.0)));
+    assert!(!texts(&kit).contains(&"No GPS fix".to_string()));
+    let find_route = find(&panel(&kit), "find").unwrap().off.clone();
+    assert_eq!(find_route, None);
+    // fixes come every second: with the boat there, none draws the panel
+    kit.push_fix(50.01, -5.0).unwrap();
+    assert_eq!(from_at(&kit), Some((50.0, -5.0)), "not drawn again");
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
 /// The request the last Compute press sent to the job.
 fn started_spec(kit: &Kit) -> serde_json::Value {
     let started = kit.started_jobs();
@@ -1304,6 +1337,63 @@ fn from_to_and_the_stops_are_still_there_after_a_restart() {
     drop(kit);
     let kit = builder(&d.0).start().unwrap();
     assert_eq!(format!("{:?}", panel(&kit)), before);
+}
+
+/// A route found, then Change: the plan is where the person is.
+fn changing(d: &Dir) -> Kit {
+    let mut kit = ready(d);
+    leave_at(&mut kit, T0);
+    press(&mut kit, "find");
+    assert!(find(&panel(&kit), "figures").is_some(), "{:?}", ids(&kit));
+    press(&mut kit, "edit");
+    kit
+}
+
+#[test]
+fn a_stop_added_after_change_is_still_there_after_a_restart() {
+    let d = dir("kp-change-stop");
+    let mut kit = changing(&d);
+    kit.ui(
+        "routing",
+        "addStop",
+        UiAction::SetPosition(PickedPlace {
+            at: at(50.0, -4.4),
+            name: Some("Halfway".to_string()),
+        }),
+    )
+    .unwrap();
+    press(&mut kit, "back");
+    let before = format!("{:?}", panel(&kit));
+    assert!(before.contains("Halfway"), "{before}");
+    drop(kit);
+    let mut kit = builder(&d.0).start().unwrap();
+    assert_eq!(format!("{:?}", panel(&kit)), before);
+    // the found route is on the chart all the same
+    assert_eq!(kit.chart_buttons().len(), 1);
+    press(&mut kit, "find");
+    let stop = started_spec(&kit)["waypoints"][0].clone();
+    assert_eq!(stop["name"], "Halfway", "{stop}");
+}
+
+#[test]
+fn after_change_and_a_restart_the_found_route_is_one_press_away() {
+    let d = dir("kp-change-back");
+    drop(changing(&d));
+    let mut kit = builder(&d.0).start().unwrap();
+    assert!(find(&panel(&kit), "backres").is_some(), "{:?}", ids(&kit));
+    press(&mut kit, "backres");
+    assert!(find(&panel(&kit), "figures").is_some(), "{:?}", ids(&kit));
+}
+
+#[test]
+fn a_found_route_left_open_is_open_after_a_restart() {
+    let d = dir("kp-open-route");
+    let mut kit = ready(&d);
+    leave_at(&mut kit, T0);
+    press(&mut kit, "find");
+    drop(kit);
+    let kit = builder(&d.0).start().unwrap();
+    assert!(find(&panel(&kit), "figures").is_some(), "{:?}", ids(&kit));
 }
 
 /// Design §7: a run cut short leaves the plan.

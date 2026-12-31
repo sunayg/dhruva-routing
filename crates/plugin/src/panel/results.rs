@@ -148,14 +148,17 @@ impl Model {
             })
             .collect();
         let selected = picked.map(|f| f.letter.to_string());
+        // a new id for each new route, so a phone brings them into view
+        let newest = all.iter().map(|f| f.found_ms).max().unwrap_or(0);
         c.push(
-            rows("routes", "", list, selected)
+            rows(&format!("routes#{newest}"), "", list, selected)
                 .hint("columns", "3")
                 .hint("heads", text::HEADS)
                 .hint("words", text::WORDS)
                 .hint("look", "board")
                 // a tap on a route on the chart picks its row
-                .hint("chart", crate::layers::ROUTE),
+                .hint("chart", crate::layers::ROUTE)
+                .hint("fit", crate::layers::ROUTE),
         );
         c.push(more(quiet("compare", text::COMPARE_TIMES)));
         if picked.is_some_and(|f| env.lined.contains(&f.letter)) {
@@ -190,7 +193,8 @@ impl Model {
         let Some(f) = env.routes.picked() else {
             return Vec::new();
         };
-        match (id, a) {
+        // the list's id names its newest route after a '#'
+        match (id.split('#').next().unwrap_or(id), a) {
             ("routes", UiAction::PickRow(r)) => {
                 if let Some(l) = env.routes.all().iter().find(|f| r == f.letter.to_string()) {
                     return vec![Effect::Pick(l.letter)];

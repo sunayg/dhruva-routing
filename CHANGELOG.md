@@ -5,6 +5,9 @@
 ## Unreleased
 
 - From, To and the stops are kept when the app is closed.
+- Find route comes on as soon as GPS has a fix, also right after a start.
+- A stop added after Change is kept when the app is closed.
+- On a phone, routes compared are brought into view (needs a newer Dhruva).
 - **Undo** right after Clear or Clear all brings the routes back.
 - A route's page says the result first, then its settings.
 - Routes, places and chart buttons show only while the Routing panel is open, in
