@@ -27,13 +27,8 @@ const ALL: &[Permission] = &[
 const ME: &str = "org.dhruva.routing";
 const RUN_MS: i64 = T0 - 6 * 3_600_000;
 
-/// The kit's warnings, but for hints newer than the kit pinned here. Drop
-/// the filter once the pinned kit knows them.
 fn warnings(kit: &Kit) -> Vec<String> {
-    let newer = ["\"nav\"", "\"look\"", "\"words\""];
-    let mut all = kit.warnings();
-    all.retain(|w| !(w.ends_with("is not known") && newer.iter().any(|h| w.contains(h))));
-    all
+    kit.warnings()
 }
 
 fn wasm_path(name: &str) -> PathBuf {
