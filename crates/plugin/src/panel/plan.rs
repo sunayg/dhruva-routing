@@ -37,6 +37,10 @@ impl Model {
         let start = start_of(plan, env);
         let mut c = Vec::new();
         let kept = !env.routes.all().is_empty() && !new_trip(plan, env);
+        if let Some(n) = self.cleared {
+            c.push(status("cleared", Level::Info, &text::cleared(n)));
+            c.push(quiet("undo", text::UNDO));
+        }
         // first, where it is seen: Find route below is always in view
         if new_trip(plan, env) {
             self.warned.set(true);

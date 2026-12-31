@@ -264,20 +264,14 @@ pub fn was_running(files: &dyn Files) -> bool {
     files.exists(RUN_FILE)
 }
 
-/// Keeps the plan of the run that is starting. A full disk only means it is
-/// not kept.
+/// Keeps the plan. A full disk only means it is not kept.
 pub fn save_plan(files: &dyn Files, plan: &SavedPlan) {
     if let Ok(bytes) = serde_json::to_vec(plan) {
         let _ = files.write(PLAN_FILE, &bytes);
     }
 }
 
-/// The plan of a run that never ended.
+/// The plan as it was when the app was closed.
 pub fn load_plan(files: &dyn Files) -> Option<SavedPlan> {
     serde_json::from_slice(&files.read(PLAN_FILE).ok()?).ok()
-}
-
-/// The run ended: nothing to bring back.
-pub fn drop_plan(files: &dyn Files) {
-    let _ = files.remove(PLAN_FILE);
 }

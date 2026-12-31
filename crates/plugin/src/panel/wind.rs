@@ -110,15 +110,7 @@ impl Model {
         }
         // the back line names the page
         c.push(rows("winds", "", list, chosen));
-        let mut sources: Vec<&str> = Vec::new();
-        for f in &all {
-            if !sources.contains(&f.model.as_str()) {
-                sources.push(&f.model);
-            }
-        }
-        for (i, source) in sources.into_iter().enumerate() {
-            c.extend(source_line(&format!("source{i}"), source));
-        }
+        // right under the row that brings them
         if matches!(wind, Wind::Hand) {
             c.push(number(
                 "hand_kn",
@@ -134,6 +126,15 @@ impl Model {
                 DIRECTIONS_DEG,
                 Quantity::BearingDegTrue,
             ));
+        }
+        let mut sources: Vec<&str> = Vec::new();
+        for f in &all {
+            if !sources.contains(&f.model.as_str()) {
+                sources.push(&f.model);
+            }
+        }
+        for (i, source) in sources.into_iter().enumerate() {
+            c.extend(source_line(&format!("source{i}"), source));
         }
         c.push(caption("note_saved", text::SAVED_FORECASTS));
         column("root", c)
