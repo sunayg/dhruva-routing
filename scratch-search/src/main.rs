@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod chartmap;
+mod fast;
+mod gate;
 mod host;
 mod new;
+mod polish;
+mod scenarios;
 mod sail;
 mod world;
 
@@ -14,7 +18,7 @@ use isochrone::result::{Control, Error, Finish, Progress};
 use isochrone::run::{Request, route};
 use polar::{Boat, Polar};
 use routing_plugin::chart::{ChartHazards, Policy};
-use sail::{Rng, T0, Wind, referee};
+use sail::{Env, Rng, T0, Wind, referee};
 use std::sync::Arc;
 use std::time::Instant;
 use world::{Real, Synth, World};
@@ -103,12 +107,13 @@ fn main() {
     let mut i = 0;
     while i < args.len() {
         if let Some(k) = args[i].strip_prefix("--") { 
-            const KNOWN: [&str; 14] = ["seed", "departures", "days", "coast-lmin", "tile-ms", "weight", "sketch-div", "refine-div", "lmin", "corridor-steps", "trust-nm", "json", "only", "cache"];
+            const KNOWN: [&str; 27] = ["gate", "shut-palk", "mid-reefs", "bucket", "stream", "wind-json", "polish", "max-wind", "max-wave", "wait", "motor", "motor-below", "beyond", "seed", "departures", "days", "coast-lmin", "tile-ms", "weight", "sketch-div", "refine-div", "lmin", "corridor-steps", "trust-nm", "json", "only", "cache"];
             assert!(KNOWN.contains(&k), "unknown option --{k}");
             opt.insert(k.to_string(), args[i + 1].clone()); i += 2; }
         else { pos.push(args[i].clone()); i += 1; }
     }
     if pos.len() < 3 {
+        eprintln!("scenarios: {}", scenarios::NAMES);
         eprintln!("usage: <synth|cm93> <1..5|random N SEED LO-HI> <old|new|both> [--seed n] [--departures n] [--days n] [--coast-lmin nm] [--tile-ms x] [--weight w] [--sketch-div n] [--refine-div n] [--lmin nm] [--corridor-steps n] [--trust-nm d] [--json path]");
         std::process::exit(2);
     }
@@ -117,12 +122,17 @@ fn main() {
     let departures = num("departures", 1.0) as usize;
     let tile_ms = num("tile-ms", 6.5);
     let d = new::Params::default();
-    let par = new::Params { weight: num("weight", d.weight), sketch_div: num("sketch-div", d.sketch_div), refine_div: num("refine-div", d.refine_div), lmin: num("lmin", d.lmin), coast_lmin: num("coast-lmin", d.coast_lmin), corridor_steps: num("corridor-steps", d.corridor_steps), trust_nm: num("trust-nm", d.trust_nm) };
+    let par = new::Params { weight: num("weight", d.weight), sketch_div: num("sketch-div", d.sketch_div), refine_div: num("refine-div", d.refine_div), lmin: num("lmin", d.lmin), coast_lmin: num("coast-lmin", d.coast_lmin), corridor_steps: num("corridor-steps", d.corridor_steps), trust_nm: num("trust-nm", d.trust_nm), wait: num("wait", 0.0) != 0.0, polish: num("polish", 1.0) != 0.0, bucket_h: num("bucket", d.bucket_h), gate: num("gate", 1.0) != 0.0 };
+    let palk = num("shut-palk", 0.0) as u8;
+    let mid_reefs = num("mid-reefs", 0.0) != 0.0;
+    let (max_wind, max_wave) = (num("max-wind", f64::INFINITY), num("max-wave", f64::INFINITY));
+    let (motor, motor_below) = (num("motor", 0.0), num("motor-below", 2.0));
+    let beyond = match opt.get("beyond").map(String::as_str) { None => false, Some("average") => true, Some(x) => panic!("unknown --beyond {x}") };
     sail::DAYS.store(num("days", 16.0) as i64, std::sync::atomic::Ordering::Relaxed);
     let world = Arc::new(World::new());
-    let data = |delay: f64| -> Arc<dyn ChartData> {
+    let data = |delay: f64, reefs: &[(f64, f64, f64)]| -> Arc<dyn ChartData> {
         match pos[0].as_str() {
-            "synth" => Arc::new(Synth { world: world.clone(), tile_ms: delay }),
+            "synth" => Arc::new(Synth { world: world.clone(), tile_ms: delay, palk, reefs: reefs.to_vec() }),
             "cm93" => Arc::new(Real::open(world.clone())),
             x => panic!("unknown charts {x}"),
         }
@@ -134,7 +144,10 @@ fn main() {
         ("ocean", ll(-33.85, 18.35), ll(-8.05, -34.80)),
         ("around", ll(18.85, 72.75), ll(13.10, 80.35)),
     ];
-    let (trips, method_at): (Vec<(String, LatLon, LatLon)>, usize) = if pos[1] == "random" {
+    let scenario = scenarios::get(&world, &pos[1], num("stream", 1.0));
+    let (trips, method_at): (Vec<(String, LatLon, LatLon)>, usize) = if let Some(s) = &scenario {
+        (vec![(s.name.clone(), s.from, s.to)], 2)
+    } else if pos[1] == "random" {
         let (lo, hi) = pos[4].split_once('-').expect("LO-HI");
         (random_trips(&world, pos[2].parse().unwrap(), pos[3].parse().unwrap(), lo.parse().unwrap(), hi.parse().unwrap()), 5)
     } else {
@@ -144,20 +157,60 @@ fn main() {
     let method = pos[method_at].as_str();
     let only: Option<usize> = opt.get("only").map(|v| v.parse().unwrap());
     let polar = Polar::open_bytes("cruiser-35ft.pol", POLAR).expect("polar");
-    let probe = ChartQuery::with_limits(data(0.0), Limits { budget_burst_ms: 1e12, budget_refill_ms_per_s: 1e9, ..Limits::default() });
-    let referee_q = ChartQuery::with_limits(data(0.0), Limits { budget_burst_ms: 1e12, budget_refill_ms_per_s: 1e9, call_deadline: std::time::Duration::from_secs(600), ..Limits::default() });
+    let probe = ChartQuery::with_limits(data(0.0, &[]), Limits { budget_burst_ms: 1e12, budget_refill_ms_per_s: 1e9, ..Limits::default() });
+    let mk_referee = |reefs: &[(f64, f64, f64)]| ChartQuery::with_limits(data(0.0, reefs), Limits { budget_burst_ms: 1e12, budget_refill_ms_per_s: 1e9, call_deadline: std::time::Duration::from_secs(600), ..Limits::default() });
     let mut json = Vec::new();
+    if let (Some(path), Some(s)) = (opt.get("wind-json"), &scenario) {
+        let mut days = Vec::new();
+        for day in [2, 4, 6, 8] {
+            let mut v = Vec::new();
+            for la in (5..=55).step_by(2) {
+                for lo in (-75..=-15).step_by(2) {
+                    if let Some((kn, from)) = s.wind.at(ll(f64::from(la), f64::from(lo)), f64::from(day * 24)) { v.push(format!("[{la},{lo},{kn:.1},{from:.0}]")); }
+                }
+            }
+            days.push(format!("{{\"day\":{day},\"lat_lon_kn_from\":[{}]}}", v.join(",")));
+        }
+        std::fs::write(path, format!("[{}]", days.join(","))).expect("wind json");
+    }
     for (ti, (name, a, b)) in trips.iter().enumerate() {
         if only.is_some_and(|n| n != ti + 1) { continue; }
         let start = nudge(&world, &probe, *a);
         let end = nudge(&world, &probe, *b);
-        let wind: Wind = sail::wind(start, end, seed.wrapping_add(if pos[1] == "random" { ti as u64 * 31 } else { 0 }));
-        let vmax = (0..=160).map(|k| { let tws = wind.max_kn * k as f64 / 160.0; (40..=160).map(|a| sail::speed(&polar, a as f64, tws)).fold(0.0, f64::max) }).fold(0.0, f64::max);
+        let own_wind;
+        let wind: &Wind = match &scenario {
+            Some(s) => &s.wind,
+            None => { own_wind = sail::wind(start, end, seed.wrapping_add(if pos[1] == "random" { ti as u64 * 31 } else { 0 })); &own_wind }
+        };
+        let mut wind_beyond;
+        let wind: &Wind = if beyond {
+            wind_beyond = Wind { weather: wind.weather.clone(), ..*wind };
+            wind_beyond.beyond = true;
+            &wind_beyond
+        } else { wind };
+        let env = Env { wind, polar: &polar, max_wind, max_wave, motor, motor_below };
+        let vmax = (0..=160).map(|k| { let tws = (wind.max_kn + wind.max_current_kn).max(18.0) * k as f64 / 160.0; (40..=160).map(|a| sail::speed(&polar, a as f64, tws)).fold(0.0, f64::max) }).fold(0.0, f64::max).max(motor) + wind.max_current_kn;
         println!("# trip {name}: {:.4},{:.4} -> {:.4},{:.4} (nudged {:.1} / {:.1} nm), {:.0} nm direct, wind seed {seed}, max {:.0} kn, vmax {vmax:.1}",
             start.lat_deg, start.lon_deg, end.lat_deg, end.lon_deg, gc_distance_nm(*a, start), gc_distance_nm(*b, end), gc_distance_nm(start, end), wind.max_kn);
+        // reefs on the unhindered route, far from land
+        let mut reefs: Vec<(f64, f64, f64)> = Vec::new();
+        let mut clear_h = f64::NAN;
+        if mid_reefs {
+            let host = Host::new(data(tile_ms, &[]));
+            host.t0.set(Instant::now());
+            let r = new::route(&world, env, vmax, &host, &mut chartmap::ChartMap::default(), start, end, 0.0, par);
+            let pts = gate::samples(r.route.as_deref().expect("unhindered route"), 2.0);
+            clear_h = referee(r.route.as_deref().unwrap(), &r.waits, 0.0, &env).arrival_h;
+            let far: Vec<LatLon> = pts.iter().copied().filter(|p| !world.land_within(p.lat_deg, p.lon_deg, 40.0)).collect();
+            for (k, rad) in [(0.2, 0.5), (0.4, 2.5), (0.6, 1.0), (0.8, 2.0)] {
+                if let Some(p) = far.get((far.len() as f64 * k) as usize) { reefs.push((p.lat_deg, p.lon_deg, rad)); }
+            }
+            println!("# unhindered {clear_h:.2} h, reefs {reefs:?}");
+        }
+        let referee_q = mk_referee(&reefs);
         for m in ["old", "new"] {
             if method != "both" && method != m { continue; }
-            let host = Host::new(data(tile_ms));
+            let host = Host::new(data(tile_ms, &reefs));
             let mut chart = chartmap::ChartMap::default();
             for dep in 0..departures {
                 let dep_h = dep as f64 * 6.0;
@@ -166,11 +219,18 @@ fn main() {
                 let t = Instant::now();
                 host.t0.set(t);
                 let (route_pts, search_h, cands, peak, rounds, note, extra);
+                let mut waits: Vec<f64> = Vec::new();
+                let mut gate_s = 0.0;
+                let (mut polish_s, mut unpolished_h) = (0.0, f64::NAN);
                 let mut extra_json = String::new();
                 if m == "old" {
                     let boat = BoatModel::Sail(Boat { polars: vec![polar.clone()] });
                     let mut cfg = Config::new_route_defaults(boat);
                     cfg.hazard.min_depth_m = 5.0;
+                    if max_wind.is_finite() { cfg.max_true_wind_kn = max_wind; }
+                    if max_wave.is_finite() { cfg.max_swell_m = max_wave; }
+                    cfg.currents = wind.has_current;
+                    if motor > 0.0 { cfg.use_motor = true; cfg.motor_speed_kn = motor; cfg.motor_speed_threshold_kn = motor_below; }
                     cfg.hazard.clearance_m = 185.2;
                     cfg.step = Step::FollowWater { min_s: 300.0, max_s: 10800.0 };
                     let mut req = Request::new(start, end, T0 + (dep_h * sail::HOUR_MS) as i64, cfg);
@@ -199,7 +259,11 @@ fn main() {
                         }
                     }
                 } else {
-                    let r = new::route(&world, &wind, &polar, vmax, &host, &mut chart, start, end, dep_h, par);
+                    let r = new::route(&world, env, vmax, &host, &mut chart, start, end, dep_h, par);
+                    waits = r.waits.clone();
+                    polish_s = r.polish_s;
+                    gate_s = r.gate_s;
+                    unpolished_h = r.unpolished_h;
                     route_pts = r.route.clone();
                     search_h = r.arrival_h;
                     cands = r.stats.labels;
@@ -209,7 +273,9 @@ fn main() {
                     extra = format!(" popped={} sketch_h={:.2} hint={} prove_fail={} W={:?} trusted={}", r.stats.popped, r.sketch_h, r.res, r.prove_failures, r.corridor_nm.iter().map(|w| w.round()).collect::<Vec<_>>(), chart.trusted);
                     for l in &r.log { println!("#   {l}"); }
                     let blocks: Vec<String> = chart.coarse.keys().map(|k| format!("[{:.2},{:.2},0.25]", k.1 as f64 * 0.25, k.0 as f64 * 0.25)).chain(chart.fine.keys().map(|k| format!("[{:.2},{:.2},0.05]", k.1 as f64 * 0.05, k.0 as f64 * 0.05))).collect();
-                    extra_json = format!(",\"sketch\":{},\"corridor_nm\":{:?},\"blocks\":[{}]", pts_json(&r.sketch), r.corridor_nm, blocks.join(","));
+                    let unasked: Vec<String> = chart.unasked.iter().map(|k| format!("[{:.2},{:.2},0.25]", k.1 as f64 * 0.25, k.0 as f64 * 0.25)).collect();
+                    let blocks: Vec<String> = blocks.into_iter().filter(|b| !unasked.contains(b)).collect();
+                    extra_json = format!(",\"sketch\":{},\"corridor_nm\":{:?},\"blocks\":[{}],\"not_needed\":[{}],\"reefs\":{:?}", pts_json(&r.sketch), r.corridor_nm, blocks.join(","), unasked.join(","), reefs.iter().map(|r| [r.0, r.1, r.2]).collect::<Vec<_>>());
                 }
                 let total = t.elapsed().as_secs_f64();
                 let c = host.counts().since(before);
@@ -217,16 +283,22 @@ fn main() {
                 let (mut ref_h, mut dist, mut legs) = (f64::NAN, f64::NAN, "no route".to_string());
                 let mut more = String::new();
                 if let Some(pts) = &route_pts {
-                    let r = referee(pts, dep_h, &wind, &polar);
+                    let judge = match scenario.as_ref().and_then(|s| s.changed.as_ref()) {
+                        // planned on one forecast, sailed in another
+                        Some(w) => Env { wind: w, max_wind: if max_wind.is_finite() { max_wind } else { 30.0 }, ..env },
+                        None => env,
+                    };
+                    let r = referee(pts, &waits, dep_h, &judge);
                     ref_h = r.arrival_h; dist = r.dist_nm;
+                    more = format!(" clamped={} past_forecast={} beyond_h={:.1} beyond_nm={:.0} wait_h={:.1} motor_h={:.1} max_wind={:.1} max_wave={:.1} over_h={:.2}", r.clamped, r.past, r.past_h, r.past_nm, r.wait_h, r.motor_h, r.max_wind, r.max_wave, r.over_h);
+                    if let Some((la, lo, t)) = r.over_at { more += &format!(" worst_over={:.0}% at {la:.2},{lo:.2} +{:.0}h", 100.0 * (r.excess - 1.0), t - dep_h); }
                     let segs: Vec<p::ChartSegment> = pts.windows(2).map(|w| p::ChartSegment { from: pl(w[0]), to: pl(w[1]) }).collect();
                     let res = referee_q.check_segments(&segs, &OPTS).expect("recheck");
                     let count = |c| res.iter().filter(|r| r.class == c).count();
                     let (la, sh, un) = (count(p::SegmentClass::Land), count(p::SegmentClass::Shallow), count(p::SegmentClass::Unknown));
                     legs = if la + sh == 0 { format!("clear({} legs,{un} unknown)", segs.len()) } else { format!("BAD(land {la},shallow {sh} of {})", segs.len()) };
-                    more = format!(" clamped={} past_forecast={}", r.clamped, r.past);
-                }
-                println!("RESULT trip={name} method={m} dep=+{dep_h:.0}h total_s={total:.2} own_s={:.2} chart_s={:.2} wait_s={:.2} check_calls={} segments={} mask_calls={} mask_cells={} tiles={} busy={} refused={} cands={cands} peak_MiB={:.1} dist_nm={dist:.1} search_h={search_h:.2} referee_h={ref_h:.2} rounds={rounds} legs={legs}{more}{extra} note=\"{note}\" blocks_new={}",
+                                    }
+                println!("RESULT trip={name} method={m} dep=+{dep_h:.0}h total_s={total:.2} own_s={:.2} chart_s={:.2} wait_s={:.2} check_calls={} segments={} mask_calls={} mask_cells={} tiles={} busy={} refused={} cands={cands} peak_MiB={:.1} dist_nm={dist:.1} search_h={search_h:.2} referee_h={ref_h:.2} rounds={rounds} polish_s={polish_s:.2} gate_s={gate_s:.2} unhindered_h={clear_h:.2} unpolished_h={unpolished_h:.2} legs={legs}{more}{extra} note=\"{note}\" blocks_new={}",
                     total - c.chart_s - c.wait_s, c.chart_s, c.wait_s, c.check_calls, c.segments, c.mask_calls, c.mask_cells, c.tiles, c.busy, c.refused, peak as f64 / 1048576.0, chart.coarse.len() + chart.fine.len() - blocks_before);
                 json.push(format!("{{\"trip\":\"{name}\",\"method\":\"{m}\",\"departure_h\":{dep_h},\"route\":{}{extra_json}}}", pts_json(route_pts.as_deref().unwrap_or(&[]))));
             }

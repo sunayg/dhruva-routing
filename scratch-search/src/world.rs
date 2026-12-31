@@ -179,7 +179,9 @@ fn rect(b: [f64; 4]) -> Vec<LatLon> {
     vec![ll(b[1], b[0]), ll(b[3], b[0]), ll(b[3], b[2]), ll(b[1], b[2]), ll(b[1], b[0])]
 }
 
-pub struct Synth { pub world: Arc<World>, pub tile_ms: f64 }
+/// `palk`: a 2 m shoal across the Palk Strait (1 wide, 2 thin, 3 wide with a
+/// 1 nm gap). `reefs`: round 1 m shoals, (lat, lon, radius nm).
+pub struct Synth { pub world: Arc<World>, pub tile_ms: f64, pub palk: u8, pub reefs: Vec<(f64, f64, f64)> }
 
 impl ChartData for Synth {
     fn generation(&self) -> u64 { 1 }
@@ -224,6 +226,27 @@ impl ChartData for Synth {
                     features.push(feature("DEPARE", Geometry::Area(vec![ring]), &[("DRVAL1", "2"), ("DRVAL2", "5")]));
                 }
             }
+        }
+        let mut shoal = |ring: &[LatLon], depth: &str| {
+            let mut c = clip(ring, wide);
+            if c.len() >= 3 {
+                c.push(c[0]);
+                features.push(feature("DEPARE", Geometry::Area(vec![c]), &[("DRVAL1", depth), ("DRVAL2", "2")]));
+            }
+        };
+        match self.palk {
+            1 => shoal(&rect([78.5, 8.95, 80.2, 9.35]), "2"),
+            2 => shoal(&rect([78.5, 9.15, 80.2, 9.16]), "2"),
+            3 => { shoal(&rect([78.5, 8.95, 79.49, 9.35]), "2"); shoal(&rect([79.51, 8.95, 80.2, 9.35]), "2") }
+            _ => {}
+        }
+        for &(lat, lon, rad) in &self.reefs {
+            let k = lat.to_radians().cos().max(0.1);
+            let ring: Vec<LatLon> = (0..16).map(|v| {
+                let a = v as f64 * std::f64::consts::TAU / 16.0;
+                LatLon { lat: lat + rad / 60.0 * a.cos(), lon: lon + rad / 60.0 * a.sin() / k }
+            }).collect();
+            shoal(&ring, "1");
         }
         let r = rect(cover);
         let c = PreparedCell::new(S57Cell {

@@ -3,7 +3,8 @@
 use crate::host::Host;
 use dhruva_plugin_protocol::MaskArea;
 use isochrone::geo::{LatLon, gc_destination, gc_inverse};
-use std::collections::HashMap;
+use crate::fast::FastMap;
+use std::collections::HashSet;
 
 pub const CHECK: u8 = 0;
 pub const LAND: u8 = 1;
@@ -13,10 +14,12 @@ pub const UNCH: u8 = 3;
 #[derive(Default)]
 pub struct ChartMap {
     /// 0.01 degree cells in 0.25 degree blocks (25 x 25), row 0 south.
-    pub coarse: HashMap<(i32, i32), Box<[u8]>>,
+    pub coarse: FastMap<(i32, i32), Box<[u8]>>,
     /// 0.001 degree cells in 0.05 degree blocks (50 x 50).
-    pub fine: HashMap<(i32, i32), Box<[u8]>>,
+    pub fine: FastMap<(i32, i32), Box<[u8]>>,
     pub trusted: u64,
+    /// coarse blocks taken as open without asking
+    pub unasked: HashSet<(i32, i32)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -87,6 +90,7 @@ impl ChartMap {
                     let Some(h) = host else { return true };
                     let block = if trust((f64::from(key.1) + 0.5) * 0.25, (f64::from(key.0) + 0.5) * 0.25) {
                         self.trusted += 1;
+                        self.unasked.insert(key);
                         vec![OPEN; 625].into_boxed_slice()
                     } else {
                         match Self::block(h, key.0, key.1, 25, 0.01) { Some(b) => b, None => { out = Leg::GaveUp; return false } }
@@ -118,6 +122,48 @@ impl ChartMap {
         out
     }
 
+    /// The 0.01 cell, asking its block if need be. None: gave up.
+    pub fn coarse_at(&mut self, host: &Host, trust: &dyn Fn(f64, f64) -> bool, ix: i32, iy: i32) -> Option<u8> {
+        let key = (ix.div_euclid(25), iy.div_euclid(25));
+        if !self.coarse.contains_key(&key) {
+            let block = if trust((f64::from(key.1) + 0.5) * 0.25, (f64::from(key.0) + 0.5) * 0.25) {
+                self.trusted += 1;
+                self.unasked.insert(key);
+                vec![OPEN; 625].into_boxed_slice()
+            } else {
+                Self::block(host, key.0, key.1, 25, 0.01)?
+            };
+            self.coarse.insert(key, block);
+        }
+        Some(self.coarse[&key][(iy.rem_euclid(25) * 25 + ix.rem_euclid(25)) as usize])
+    }
+    /// The 0.001 cell.
+    pub fn fine_at(&mut self, host: &Host, fx: i32, fy: i32) -> Option<u8> {
+        let k = (fx.div_euclid(50), fy.div_euclid(50));
+        if !self.fine.contains_key(&k) { let b = Self::block(host, k.0, k.1, 50, 0.001)?; self.fine.insert(k, b); }
+        Some(self.fine[&k][(fy.rem_euclid(50) * 50 + fx.rem_euclid(50)) as usize])
+    }
+    /// Ask for real the blocks round a place that were only taken as open.
+    /// How many there were.
+    pub fn ask_around(&mut self, host: &Host, at: LatLon) -> usize {
+        let (bx, by) = ((at.lon_deg * 4.0).floor() as i32, (at.lat_deg * 4.0).floor() as i32);
+        let mut n = 0;
+        for x in bx - 1..=bx + 1 {
+            for y in by - 1..=by + 1 {
+                n += usize::from(self.ask_if_unasked(host, (x, y)));
+            }
+        }
+        n
+    }
+
+    pub fn ask_if_unasked(&mut self, host: &Host, k: (i32, i32)) -> bool {
+        if self.unasked.contains(&k) && let Some(b) = Self::block(host, k.0, k.1, 25, 0.01) {
+            self.coarse.insert(k, b);
+            self.unasked.remove(&k);
+            return true;
+        }
+        false
+    }
     /// 0.01 cell known to hold no open water at all.
     pub fn shut(&self, ix: i32, iy: i32) -> bool {
         let Some(b) = self.coarse.get(&(ix.div_euclid(25), iy.div_euclid(25))) else { return false };
