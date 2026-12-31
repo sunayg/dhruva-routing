@@ -141,9 +141,7 @@ impl Env {
                     .then_some((x, size(area)))
             })
             // the one that goes furthest, then the biggest
-            .max_by(|a, b| {
-                (a.0.last_valid_ms.cmp(&b.0.last_valid_ms)).then(a.1.total_cmp(&b.1))
-            })
+            .max_by(|a, b| (a.0.last_valid_ms.cmp(&b.0.last_valid_ms)).then(a.1.total_cmp(&b.1)))
             .map(|x| x.0)
     }
 
@@ -414,9 +412,8 @@ fn forecast_names(list: &[&ForecastInfo], areas: &BTreeMap<String, Bbox>) -> Vec
         .iter()
         .zip(&plain)
         .map(|(f, p)| {
-            let other_run = |(x, q): (&&ForecastInfo, &String)| {
-                q == p && x.run_time_ms != f.run_time_ms
-            };
+            let other_run =
+                |(x, q): (&&ForecastInfo, &String)| q == p && x.run_time_ms != f.run_time_ms;
             if list.iter().zip(&plain).any(other_run) {
                 let day = crate::progress::day_name(f.run_time_ms);
                 text::forecast_name_day(&f.model, day, hour(f))

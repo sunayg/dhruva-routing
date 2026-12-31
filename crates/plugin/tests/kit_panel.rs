@@ -426,7 +426,11 @@ fn save_as_route_proposes_a_named_draft_with_etas_and_activates_nothing() {
     assert_eq!(drafts.len(), 1);
     match &drafts[0].proposal.data {
         ProposedData::NewNamedRoute(r) => {
-            assert!(r.name.starts_with("To ") && r.name.ends_with(" UTC"), "{}", r.name);
+            assert!(
+                r.name.starts_with("To ") && r.name.ends_with(" UTC"),
+                "{}",
+                r.name
+            );
             let names: Vec<_> = r.points.iter().filter_map(|p| p.name.as_deref()).collect();
             assert!(names.contains(&"Cowes, stop 12 h"), "{names:?}");
             assert_eq!(r.points[0].eta_ms, Some(T0));
@@ -828,7 +832,7 @@ fn every_page_is_taken_by_the_app_with_no_warning() {
     let mut kit = ready(&d);
     let fine = |kit: &Kit| {
         assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-        assert_eq!(warnings(&kit), Vec::<String>::new());
+        assert_eq!(warnings(kit), Vec::<String>::new());
     };
     kit.ui(
         "routing",
@@ -1170,7 +1174,7 @@ fn routes_are_compared_picked_saved_and_removed_in_the_app() {
     let letters = || folder().all().iter().map(|f| f.letter).collect::<String>();
     let fine = |kit: &Kit| {
         assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-        assert_eq!(warnings(&kit), Vec::<String>::new());
+        assert_eq!(warnings(kit), Vec::<String>::new());
     };
     pick(&mut kit, "more", "compare");
     kit.ui("routing", "every", UiAction::SetChoice(0)).unwrap();
