@@ -123,6 +123,8 @@ pub struct FakeHost {
     pub cancel: Cell<bool>,
     pub elapsed_s: Cell<f64>,
     pub chart_calls: Cell<u32>,
+    /// Every area the safety mask was asked for, with its cell size.
+    pub mask_asked: RefCell<Vec<[u64; 5]>>,
     /// The chart calls with these numbers (from 1, both ends) answer busy.
     pub busy_on_calls: Cell<(u32, u32)>,
     pub segment_calls: Cell<u32>,
@@ -159,6 +161,7 @@ impl FakeHost {
             cancel: Cell::new(false),
             elapsed_s: Cell::new(0.0),
             chart_calls: Cell::new(0),
+            mask_asked: RefCell::new(Vec::new()),
             busy_on_calls: Cell::new((0, 0)),
             segment_calls: Cell::new(0),
             land_on_call: Cell::new(None),
@@ -297,6 +300,16 @@ impl ChartCalls for FakeHost {
         cell_deg: f64,
         options: &wit::CheckOptions,
     ) -> Result<wit::SafetyGrid, HostError> {
+        self.mask_asked.borrow_mut().push(
+            [
+                area.south_deg,
+                area.west_deg,
+                area.north_deg,
+                area.east_deg,
+                cell_deg,
+            ]
+            .map(f64::to_bits),
+        );
         if self.busy_after_depth {
             return Err(HostError::Busy);
         }

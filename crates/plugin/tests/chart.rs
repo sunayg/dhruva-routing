@@ -6,14 +6,19 @@
 
 use dhruva_plugin_sdk::dhruva::plugin::chart_query as wit;
 use dhruva_plugin_sdk::dhruva::plugin::types::{HostError, LatLon as WitLatLon};
+use isochrone::config::{BoatModel, Config};
 use isochrone::geo::LatLon;
 use isochrone::hazards::{
     Cell, CheckOptions, Hazards, MaskRequest, Segment, SegmentCheck, SegmentClass,
 };
+use isochrone::result::NoControl;
+use isochrone::run::{Request, route};
+use isochrone::weather::{Coverage, Waves, Weather};
+use polar::{Boat, Polar};
 use routing_plugin::chart::{ChartCalls, ChartHazards, Policy};
 use routing_plugin::job::JobIo;
 use std::cell::{Cell as StdCell, RefCell};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 fn ll(lat: f64, lon: f64) -> LatLon {
     LatLon {
@@ -463,9 +468,10 @@ fn mask_cells_are_decoded_by_name_and_rows_flip_to_south_first() {
     // open 2, open-uncharted 3. NW check, NE land, SW open, SE uncharted:
     // 0 | 1<<2 | 2<<4 | 3<<6.
     let packed = 0b11_10_01_00;
+    // off the fixed grid: one call with the box as it is, one scripted grid
     let calls = FakeCalls::new();
     *calls.grid.borrow_mut() = Some(Ok(grid(
-        area(50.0, -5.0, 51.0, -4.0),
+        area(50.25, -5.0, 51.25, -4.0),
         0.5,
         2,
         2,
@@ -474,7 +480,7 @@ fn mask_cells_are_decoded_by_name_and_rows_flip_to_south_first() {
     let io = FakeIo::new();
     let h = open(&calls, &io);
     let m = h
-        .mask(&request(50.0, -5.0, 51.0, -4.0, 0.5))
+        .mask(&request(50.25, -5.0, 51.25, -4.0, 0.5))
         .expect("a mask");
     assert_eq!((m.columns(), m.rows()), (2, 2));
     // the engine's rows run from the south
@@ -486,7 +492,7 @@ fn mask_cells_are_decoded_by_name_and_rows_flip_to_south_first() {
         "NW: WIT 0 is check, not open"
     );
     assert_eq!(m.get(1, 1), Some(Cell::Land), "NE");
-    assert_eq!((m.south_deg(), m.west_deg()), (50.0, -5.0));
+    assert_eq!((m.south_deg(), m.west_deg()), (50.25, -5.0));
 }
 
 #[test]
@@ -517,7 +523,7 @@ fn the_engine_mask_hangs_from_the_north_edge_not_the_asked_south() {
 fn a_mask_across_180_is_asked_as_a_wrapping_area() {
     let calls = FakeCalls::new();
     *calls.grid.borrow_mut() = Some(Ok(grid(
-        area(10.0, 179.5, 10.5, -179.5),
+        area(10.25, 179.5, 10.75, -179.5),
         0.5,
         2,
         1,
@@ -526,7 +532,7 @@ fn a_mask_across_180_is_asked_as_a_wrapping_area() {
     let io = FakeIo::new();
     let h = open(&calls, &io);
     let m = h
-        .mask(&request(10.0, 179.5, 10.5, 180.5, 0.5))
+        .mask(&request(10.25, 179.5, 10.75, 180.5, 0.5))
         .expect("a mask");
     let a = calls.asked_area.borrow().unwrap();
     assert_eq!((a.west_deg, a.east_deg), (179.5, -179.5));
@@ -538,7 +544,7 @@ fn a_mask_across_180_is_asked_as_a_wrapping_area() {
 fn a_mask_west_of_minus_180_is_shifted_into_range_for_the_service() {
     let calls = FakeCalls::new();
     *calls.grid.borrow_mut() = Some(Ok(grid(
-        area(10.0, 179.5, 10.5, -179.5),
+        area(10.25, 179.5, 10.75, -179.5),
         0.5,
         2,
         1,
@@ -546,7 +552,10 @@ fn a_mask_west_of_minus_180_is_shifted_into_range_for_the_service() {
     )));
     let io = FakeIo::new();
     let h = open(&calls, &io);
-    assert!(h.mask(&request(10.0, -180.5, 10.5, -179.5, 0.5)).is_some());
+    assert!(
+        h.mask(&request(10.25, -180.5, 10.75, -179.5, 0.5))
+            .is_some()
+    );
     let a = calls.asked_area.borrow().unwrap();
     assert_eq!((a.west_deg, a.east_deg), (179.5, -179.5));
 }
@@ -563,10 +572,10 @@ fn no_mask_when_the_service_cannot_give_one_so_every_segment_is_checked() {
 #[test]
 fn a_mask_that_does_not_fit_its_own_size_is_refused() {
     let calls = FakeCalls::new();
-    *calls.grid.borrow_mut() = Some(Ok(grid(area(50.0, -5.0, 51.0, -4.0), 0.5, 2, 2, vec![])));
+    *calls.grid.borrow_mut() = Some(Ok(grid(area(50.25, -5.0, 51.25, -4.0), 0.5, 2, 2, vec![])));
     let io = FakeIo::new();
     let h = open(&calls, &io);
-    assert!(h.mask(&request(50.0, -5.0, 51.0, -4.0, 0.5)).is_none());
+    assert!(h.mask(&request(50.25, -5.0, 51.25, -4.0, 0.5)).is_none());
 }
 
 #[test]
@@ -714,7 +723,7 @@ fn past_the_rate_limit_the_mask_and_the_safety_depth_are_asked_again() {
     assert!(calls.call().is_ok(), "the window is used up");
     let h = ChartHazards::open(&calls, &io, policy()).expect("opens");
     assert_eq!(h.safety_depth_m(), Some(3.0));
-    assert!(h.mask(&request(50.0, -5.0, 51.0, -4.0, 0.5)).is_some());
+    assert!(h.mask(&request(50.25, -5.0, 51.25, -4.0, 0.5)).is_some());
     assert_eq!(h.failure(), None);
 }
 
@@ -815,7 +824,7 @@ fn a_mask_of_another_cell_size_is_no_mask() {
     let calls = FakeCalls::new();
     // 4 × 4 cells of 0.25°: well formed, but not what was asked
     *calls.grid.borrow_mut() = Some(Ok(grid(
-        area(50.0, -5.0, 51.0, -4.0),
+        area(50.25, -5.0, 51.25, -4.0),
         0.25,
         4,
         4,
@@ -823,14 +832,14 @@ fn a_mask_of_another_cell_size_is_no_mask() {
     )));
     let io = FakeIo::new();
     let h = open(&calls, &io);
-    assert!(h.mask(&request(50.0, -5.0, 51.0, -4.0, 0.5)).is_none());
+    assert!(h.mask(&request(50.25, -5.0, 51.25, -4.0, 0.5)).is_none());
 }
 
 #[test]
 fn a_mask_of_another_area_is_no_mask() {
     let calls = FakeCalls::new();
     *calls.grid.borrow_mut() = Some(Ok(grid(
-        area(50.0, -6.0, 51.0, -5.0),
+        area(50.25, -6.0, 51.25, -5.0),
         0.5,
         2,
         2,
@@ -838,7 +847,7 @@ fn a_mask_of_another_area_is_no_mask() {
     )));
     let io = FakeIo::new();
     let h = open(&calls, &io);
-    assert!(h.mask(&request(50.0, -5.0, 51.0, -4.0, 0.5)).is_none());
+    assert!(h.mask(&request(50.25, -5.0, 51.25, -4.0, 0.5)).is_none());
 }
 
 #[test]
@@ -847,7 +856,7 @@ fn a_mask_with_other_rows_than_the_area_needs_is_no_mask() {
     // for it), so its rows would not lie where the engine thinks they do
     let calls = FakeCalls::new();
     *calls.grid.borrow_mut() = Some(Ok(grid(
-        area(50.0, -5.0, 51.0, -4.0),
+        area(50.25, -5.0, 51.25, -4.0),
         0.5,
         2,
         3,
@@ -855,7 +864,7 @@ fn a_mask_with_other_rows_than_the_area_needs_is_no_mask() {
     )));
     let io = FakeIo::new();
     let h = open(&calls, &io);
-    assert!(h.mask(&request(50.0, -5.0, 51.0, -4.0, 0.5)).is_none());
+    assert!(h.mask(&request(50.25, -5.0, 51.25, -4.0, 0.5)).is_none());
 }
 
 #[test]
@@ -1428,4 +1437,333 @@ fn the_same_mask_asked_twice_asks_the_service_once() {
     // another request is asked for
     assert!(h.mask(&request(50.0, -5.0, 51.0, -4.0, 0.05)).is_some());
     assert_eq!(calls.asked.borrow().len(), asked + 1);
+}
+
+// ------------------------------------------- the same blocks for any passage
+
+struct Calm;
+
+impl Weather for Calm {
+    fn wind(&self, _: LatLon, _: i64) -> Option<(f64, f64)> {
+        None
+    }
+    fn current(&self, _: LatLon, _: i64) -> Option<(f64, f64)> {
+        None
+    }
+    fn waves(&self, _: LatLon, _: i64) -> Option<Waves> {
+        None
+    }
+    fn covers(&self, _: i64, _: bool) -> Coverage {
+        Coverage::Covered
+    }
+}
+
+#[derive(Default)]
+struct Capture(StdCell<Option<MaskRequest>>);
+
+impl Hazards for Capture {
+    fn check_segments(&self, _: &[Segment], _: &CheckOptions) -> Vec<SegmentCheck> {
+        Vec::new()
+    }
+    fn mask(&self, request: &MaskRequest) -> Option<isochrone::mask::Mask> {
+        self.0.set(Some(*request));
+        None
+    }
+}
+
+/// The request the engine itself makes for a passage.
+fn real_request(from: LatLon, to: LatLon) -> MaskRequest {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/polars/flat-6kn.pol"
+    );
+    let bytes = std::fs::read(path).expect("polar file");
+    let boat = BoatModel::Sail(Boat {
+        polars: vec![Polar::open_bytes("flat-6kn.pol", &bytes).expect("polar")],
+    });
+    let mut req = Request::new(from, to, 0, Config::new(boat));
+    req.max_steps = 1;
+    let got = Capture::default();
+    // only the request matters, not how the run ends
+    let _ = route(&req, &Calm, &got, &mut NoControl);
+    got.0.get().expect("a mask is asked for")
+}
+
+type Bits = [u64; 5];
+
+fn bits(a: &wit::MaskArea, cell: f64) -> Bits {
+    [a.south_deg, a.west_deg, a.north_deg, a.east_deg, cell].map(f64::to_bits)
+}
+
+/// What the charts are asked for one mask, `answer` deciding each call.
+fn asked_by(r: &MaskRequest, answer: impl Fn(wit::MaskArea, f64) -> MaskReply) -> BTreeSet<Bits> {
+    let io = FakeIo::new();
+    let calls = masks(|_, a, cell| answer(a, cell));
+    let p = Policy {
+        mask_budget_ms: 3_600_000,
+        ..policy()
+    };
+    let h = ChartHazards::open(&calls, &io, p).unwrap();
+    assert!(h.mask(r).is_some(), "{r:?}");
+    calls
+        .asked
+        .borrow()
+        .iter()
+        .map(|a| bits(a, r.cell_deg))
+        .collect()
+}
+
+/// An asked area without its quarter cell: south, west, north, east.
+fn lines(b: &Bits) -> [f64; 4] {
+    let [s, w, n, e, cell] = b.map(f64::from_bits);
+    [s + cell / 4.0, w, n, e - cell / 4.0]
+}
+
+#[test]
+fn passages_a_few_miles_apart_share_their_whole_blocks() {
+    let (a, b) = (ll(18.9075, 72.8488), ll(16.568, 73.32));
+    let first_r = real_request(a, b);
+    let first = asked_by(&first_r, all_open);
+    assert_eq!(first, asked_by(&real_request(b, a), all_open), "reversed");
+    for (c, d) in [
+        (ll(18.95, 72.80), ll(16.52, 73.36)),
+        (ll(18.87, 72.90), ll(16.62, 73.27)),
+        (ll(19.00, 72.82), ll(16.50, 73.30)),
+    ] {
+        let second_r = real_request(c, d);
+        let second = asked_by(&second_r, all_open);
+        assert_eq!(first_r.cell_deg, second_r.cell_deg);
+        // every whole degree block inside both boxes
+        let inside = |r: &MaskRequest, lat: f64, lon: f64| {
+            lat >= r.south_deg
+                && lat + 1.0 <= r.north_deg
+                && lon >= r.west_deg
+                && lon + 1.0 <= r.east_deg
+        };
+        let whole = |set: &BTreeSet<Bits>, lat: f64, lon: f64| {
+            set.iter()
+                .find(|k| {
+                    lines(k).map(f64::round) == [lat, lon, lat + 1.0, lon + 1.0]
+                        && lines(k)[2] - lines(k)[0] > 0.999
+                        && lines(k)[3] - lines(k)[1] > 0.999
+                })
+                .copied()
+        };
+        let mut common = 0;
+        for lat in 10..25 {
+            for lon in 65..80 {
+                let (lat, lon) = (f64::from(lat), f64::from(lon));
+                if inside(&first_r, lat, lon) && inside(&second_r, lat, lon) {
+                    let k = whole(&second, lat, lon).expect("asked");
+                    assert_eq!(Some(k), whole(&first, lat, lon));
+                    common += 1;
+                }
+            }
+        }
+        assert!(common >= 15, "{common}");
+        let size = |k: &Bits| {
+            let [s, w, n, e] = lines(k);
+            (n - s) * (e - w)
+        };
+        let shared: f64 = second.intersection(&first).map(size).sum();
+        let all: f64 = second.iter().map(size).sum();
+        println!(
+            "{c:?}: {shared:.1} of {all:.1} square degrees, {:.0} %",
+            100.0 * shared / all
+        );
+        // 56 to 70 % here: the blocks cut short by the box's edge are not
+        // shared
+        assert!(shared > 0.55 * all, "{shared:.1} of {all:.1}");
+    }
+}
+
+#[test]
+fn the_parts_of_a_slow_block_are_the_same_for_any_passage() {
+    let slow = |a: wit::MaskArea, cell: f64| {
+        if cells_of(a, cell) > 30.0 {
+            return Err(HostError::TooLarge);
+        }
+        all_open(a, cell)
+    };
+    let first_r = real_request(ll(50.02, -5.0), ll(50.61, -3.6));
+    let second_r = real_request(ll(50.07, -4.94), ll(50.52, -3.25));
+    assert_eq!(first_r.cell_deg, second_r.cell_deg);
+    let side = if first_r.cell_deg < 0.05 { 0.5 } else { 1.0 };
+    // the parts of the blocks both boxes hold whole
+    let in_common = |k: &&Bits| {
+        let [s, w, _, _] = lines(k);
+        let at = |x: f64| (x / side + 1e-6).floor() * side;
+        [&first_r, &second_r].iter().all(|r| {
+            at(s) >= r.south_deg
+                && at(s) + side <= r.north_deg
+                && at(w) >= r.west_deg
+                && at(w) + side <= r.east_deg
+        })
+    };
+    let first = asked_by(&first_r, slow);
+    let second = asked_by(&second_r, slow);
+    let first: Vec<_> = first.iter().filter(in_common).collect();
+    let second: Vec<_> = second.iter().filter(in_common).collect();
+    assert!(first.len() > 100, "{}", first.len());
+    assert_eq!(first, second);
+}
+
+/// A value for each place, on a mesh no cell middle falls between.
+fn speckled(cell: f64) -> impl Fn(f64, f64) -> Result<u8, HostError> {
+    move |lat, lon| {
+        let at = |v: f64| (v / (cell * 0.173_205) + 0.414_213).floor() as i64;
+        let h = (at(lat) as u64)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add((at((lon + 180.0 + 0.001_234).rem_euclid(360.0)) as u64) << 1)
+            .wrapping_mul(0xD6E8_FEB8_6659_FD93);
+        Ok((h >> 62) as u8)
+    }
+}
+
+#[test]
+fn a_mask_on_the_grid_is_cell_for_cell_the_mask_of_one_call() {
+    let mut rng = Rng(311);
+    let (mut half_blocks, mut degree_blocks) = (0, 0);
+    for case in 0..320 {
+        let cell: f64 = [0.01, 0.0125, 0.02, 0.025, 0.05, 0.1, 0.25, 0.5][case % 8];
+        // a few blocks a side, or many
+        let most: f64 = if case % 8 < 6 || cell < 0.05 {
+            3.0
+        } else {
+            15.0
+        };
+        let per = (1.0 / cell).round();
+        let on_grid = |x: f64| (x * per).round() / per;
+        let (width, height) = (
+            on_grid(rng.between(cell, most.max(2.0 * cell))),
+            on_grid(rng.between(cell, most.max(2.0 * cell))),
+        );
+        let west = match case % 5 {
+            0 => on_grid(180.0 - rng.between(0.0, width)),
+            1 => on_grid(-180.0 - rng.between(0.0, width)),
+            2 => 180.0,
+            3 => -180.0,
+            _ => on_grid(rng.between(-179.0, 160.0)),
+        };
+        let south = match case % 7 {
+            0 => on_grid(89.9 - height),
+            1 => on_grid(-89.9),
+            _ => on_grid(rng.between(-60.0, 40.0)),
+        };
+        let (north, east) = (on_grid(south + height), on_grid(west + width));
+        let mut r = request(south, west, north, east, cell);
+        r.passage = (
+            ll(south + rng.unit() * height, west + rng.unit() * width),
+            ll(south + rng.unit() * height, west + rng.unit() * width),
+        );
+        let what = format!("case {case}: {r:?}");
+        let value = speckled(cell);
+        let io = FakeIo::new();
+        let calls = masks(|_, a, cell| {
+            let mut v = &value;
+            host_grid(a, cell, &mut v)
+        });
+        let h = ChartHazards::open(&calls, &io, policy()).unwrap();
+        let m = h.mask(&r).expect(&what);
+        assert_eq!(h.failure(), None, "{what}");
+
+        let columns = (width / cell).round() as u32;
+        let rows = (height / cell).round() as u32;
+        assert_eq!((m.columns(), m.rows()), (columns, rows), "{what}");
+        assert_eq!(m.west_deg(), r.west_deg, "{what}");
+        assert!((m.south_deg() - south).abs() < 1e-9, "{what}");
+
+        // one call for the whole box, as the service would answer it
+        let norm = |lon: f64| (lon + 180.0).rem_euclid(360.0) - 180.0;
+        let whole = area(r.south_deg, norm(r.west_deg), r.north_deg, norm(r.east_deg));
+        let mut v = &value;
+        let one = host_grid(whole, cell, &mut v).expect("a valid area");
+        for row in 0..rows {
+            for col in 0..columns {
+                let i = (row * one.columns + col) as usize;
+                let want = match (one.cells[i / 4] >> ((i % 4) * 2)) & 3 {
+                    0 => Cell::Check,
+                    1 => Cell::Land,
+                    2 => Cell::Open,
+                    _ => Cell::OpenUncharted,
+                };
+                assert_eq!(m.get(col, rows - 1 - row), Some(want), "{what} {col},{row}");
+            }
+        }
+
+        // each block: fixed lines, and a quarter cell past the south and east
+        let side = if cell < 0.05 {
+            half_blocks += 1;
+            0.5
+        } else {
+            degree_blocks += 1;
+            1.0
+        };
+        for a in calls.asked.borrow().iter() {
+            assert!(a.west_deg >= -180.0 && a.west_deg < 180.0, "{what} {a:?}");
+            // the south edge is held at the pole, with no quarter cell there
+            let south_line = if a.south_deg == -90.0 {
+                -90.0
+            } else {
+                a.south_deg + cell / 4.0
+            };
+            let east_u = if a.east_deg > a.west_deg {
+                a.east_deg
+            } else {
+                a.east_deg + 360.0
+            };
+            let east_line = east_u - cell / 4.0;
+            let (h, w) = (a.north_deg - south_line, east_line - a.west_deg);
+            assert!(h > 0.0 && h <= side + 1e-9, "{what} {a:?}");
+            assert!(w > 0.0 && w <= side + 1e-9, "{what} {a:?}");
+            // cut only at multiples of the side, or at the box's edge
+            let line = |x: f64| (x / side - (x / side).round()).abs() < 1e-9;
+            let at = |x: f64, edge: f64| (norm(x) - norm(edge)).abs() < 1e-9;
+            assert!(
+                line(a.west_deg) || at(a.west_deg, r.west_deg),
+                "{what} {a:?}"
+            );
+            assert!(line(east_line) || at(east_line, r.east_deg), "{what} {a:?}");
+            assert!(
+                line(a.north_deg) || a.north_deg == r.north_deg,
+                "{what} {a:?}"
+            );
+            assert!(
+                line(south_line) || (south_line - r.south_deg).abs() < 1e-9,
+                "{what} {a:?}"
+            );
+        }
+    }
+    assert!(
+        half_blocks > 100 && degree_blocks > 5,
+        "{half_blocks} {degree_blocks}"
+    );
+}
+
+#[test]
+fn the_long_passage_box_the_engine_asks_is_still_made_in_time() {
+    let io = FakeIo::new();
+    let lru = RefCell::new(Lru::default());
+    let calls = masks(|_, a, cell| {
+        let mut us = 0u64;
+        let got = host_grid(a, cell, &mut |lat, lon| {
+            let key = ((lon * 12.0).floor() as i64, (lat * 12.0).floor() as i64);
+            if !lru.borrow_mut().get(key) {
+                if us > 8_000_000 {
+                    return Err(HostError::Busy);
+                }
+                us += 2_500;
+                lru.borrow_mut().put(key);
+            }
+            Ok(OPEN)
+        });
+        io.take_ms(us / 1000);
+        got
+    });
+    let h = ChartHazards::open(&calls, &io, Policy::default()).unwrap();
+    let r = real_request(ll(18.9075, 72.8488), ll(16.568, 73.32));
+    let m = h.mask(&r).expect("a mask");
+    assert_eq!(h.failure(), None);
+    assert_eq!(count(&m, Cell::Open), u64::from(m.columns() * m.rows()));
+    assert!(io.now_ms() < 30_000, "{} ms", io.now_ms());
 }

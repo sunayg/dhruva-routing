@@ -26,6 +26,8 @@
 - Works offline.
 - Long passages no longer fail with "Charts unchecked: busy": the charts'
   safety mask is asked in small blocks.
+- The next routes in the same area are found sooner: chart checks already
+  done are used again (needs a Dhruva that keeps them).
 - Shows the search on the chart while a route is found.
 - An Isochrones switch: the search's lines stay under the route picked once
   it is found, and can be taken off.

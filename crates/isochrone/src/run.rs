@@ -569,9 +569,14 @@ fn validate(req: &Request) -> Result<Stepping, Error> {
 }
 
 /// What to ask the chart engine for as the safety mask (design §6.2): the
-/// area of the passage with a margin, in cells of about 1/100 of its width,
-/// between 0.005° and 0.05°, and never more than the cap of cells. `None`
-/// if no such mask can be asked for.
+/// area of the passage with a margin, and never more than the cap of cells.
+/// `None` if no such mask can be asked for.
+///
+/// The grid is fixed, so that passages in the same waters ask for the same
+/// chart blocks, which the app can keep: the cell size is one of a few,
+/// about 1/100 of the box, and the edges lie on that cell's lines counted
+/// from 0°. An edge moves by half a cell at most, so the box the search
+/// sees hardly changes.
 fn mask_request(
     cfg: &Config,
     line: Option<(LatLon, LatLon)>,
@@ -611,26 +616,37 @@ fn mask_request(
     if !(h > 0.0 && w > 0.0 && w <= 360.0) || !h.is_finite() {
         return None;
     }
-    let mut cell = (h.max(w) / 100.0).clamp(0.005, 0.05);
+    let want = h.max(w) / 100.0;
+    // the nearest of the small cells; each divides half a degree
+    let first = if want <= 0.01125 {
+        0.01
+    } else if want <= 0.01625 {
+        0.0125
+    } else if want <= 0.0225 {
+        0.02
+    } else if want <= 0.0375 {
+        0.025
+    } else {
+        0.05
+    };
     // over the cap: coarser cells, never more cells
-    for _ in 0..4 {
-        let cells = (h / cell).ceil() * (w / cell).ceil();
-        if cells <= MAX_MASK_CELLS as f64 {
-            // the far edges sit a quarter cell short of the last column and
-            // row, so a host that rounds up gets exactly these
-            let cols = (w / cell).ceil();
-            let rows = (h / cell).ceil();
+    for cell in [first, 0.1, 0.25, 0.5] {
+        // whole cells in a degree, so a line is the same number every time
+        let per: f64 = (1.0f64 / cell).round();
+        let line = |x: f64| (x * per).round();
+        let (s_line, n_line, w_line) = (line(south), line(north), line(west));
+        let e_line = line(east).min(w_line + 360.0 * per);
+        if (n_line - s_line) * (e_line - w_line) <= MAX_MASK_CELLS as f64 {
             return Some(MaskRequest {
-                south_deg: south,
-                west_deg: west,
-                north_deg: south + (rows - 0.25) * cell,
-                east_deg: west + (cols - 0.25) * cell,
+                south_deg: s_line / per,
+                west_deg: w_line / per,
+                north_deg: n_line / per,
+                east_deg: e_line / per,
                 cell_deg: cell,
                 options,
                 passage: (s, e),
             });
         }
-        cell *= (cells / MAX_MASK_CELLS as f64).sqrt() * 1.01;
     }
     None
 }

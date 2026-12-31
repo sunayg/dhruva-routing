@@ -837,6 +837,18 @@ fn no_runs_or_seven_are_refused() {
     assert_eq!(h.chart_calls.get(), 0);
 }
 
+#[test]
+fn every_route_of_a_comparison_asks_the_same_mask_blocks() {
+    let mut h = FakeHost::uniform_w();
+    h.charts = Some(island_charts());
+    let (d, _) = run_many(&h, &batch(&hourly(3)));
+    assert_eq!(places(&d), [0, 1, 2]);
+    let asked = h.mask_asked.borrow();
+    assert!(!asked.is_empty() && asked.len() % 3 == 0, "{}", asked.len());
+    let each: Vec<_> = asked.chunks(asked.len() / 3).collect();
+    assert!(each[0] == each[1] && each[0] == each[2]);
+}
+
 // ------------------------------------------------------- wind by hand, and none
 
 /// 60 nm of open water, due east.
