@@ -19,6 +19,11 @@
 //!   call that does is asked again in smaller parts). The mask only saves
 //!   calls, so an unfinished one never fails a run: what was not answered
 //!   stays `check`, after at most [`Policy::mask_budget_ms`].
+//! - **The blocks are the same for every passage.** A box on the fixed
+//!   grid's lines is cut at fixed lines of the globe and each block is asked
+//!   from its own edges alone, so the app can keep a finished block and give
+//!   it back at once. Blocks cut short by the box's edge are not shared.
+//!   The plugin keeps none itself: it cannot know when the charts change.
 //! - **What cannot be answered is a short answer.** The engine refuses an
 //!   answer of the wrong length whole (every leg counts as failed), so
 //!   nothing is ever padded with `Clear`; the reason is kept in
@@ -145,6 +150,11 @@ const MAX_SILENCE_MS: u64 = 1_000;
 /// The most one side of a block of the mask spans, degrees (at least one
 /// cell).
 const MASK_BLOCK_DEG: f64 = 1.0;
+
+/// On the grid, cells under this are cut into blocks of half a degree,
+/// others into blocks of a degree: by the cell size alone, so that short and
+/// long passages with the same cells share blocks.
+const HALF_BLOCK_UNDER_CELL_DEG: f64 = 0.05;
 
 /// A call that was busy after this long ran out of its own time: the block
 /// is too big for one call. A busy at once is the host's CPU budget.
@@ -401,6 +411,79 @@ struct Whole {
     /// east edge: the service says `check` for them, so they are not asked.
     ask_columns: u32,
     ask_rows: u32,
+    grid: Option<Grid>,
+}
+
+/// Where a box on the grid lies on the globe, counted in whole cells, so
+/// that a block's edges come out the same to the last bit from any box.
+#[derive(Clone, Copy)]
+struct Grid {
+    /// Cells in a degree.
+    per_deg: i64,
+    /// The north and west edges, in cells north of 0° and east of 0°.
+    north: i64,
+    west: i64,
+    /// The box's size in cells.
+    rows: u32,
+    columns: u32,
+    /// Cells a side of a block.
+    side: u32,
+}
+
+impl Grid {
+    /// `None` unless all four edges are on cell lines counted from 0° (to a
+    /// millionth of a cell) and half a degree is a whole number of cells.
+    fn of(r: &MaskRequest) -> Option<Grid> {
+        let half_cells = (0.5 / r.cell_deg).round();
+        if half_cells < 1.0 || (half_cells * r.cell_deg - 0.5).abs() > 1e-12 {
+            return None;
+        }
+        let per_deg = 2 * half_cells as i64;
+        let line = |x: f64| {
+            let cells = x * per_deg as f64;
+            ((cells - cells.round()).abs() <= 1e-6).then_some(cells.round() as i64)
+        };
+        let block_deg = if r.cell_deg < HALF_BLOCK_UNDER_CELL_DEG - 1e-12 {
+            0.5
+        } else {
+            1.0
+        };
+        let (north, west) = (line(r.north_deg)?, line(r.west_deg)?);
+        let rows = u32::try_from(north - line(r.south_deg)?).ok()?;
+        let mut columns = line(r.east_deg)? - west;
+        if columns <= 0 {
+            columns += 360 * per_deg;
+        }
+        Some(Grid {
+            per_deg,
+            north,
+            west,
+            rows,
+            columns: u32::try_from(columns).ok()?,
+            side: (block_deg * per_deg as f64) as u32,
+        })
+    }
+
+    /// A block's area, from its own edges only. It asks a quarter cell more
+    /// to the south and east than it needs (so a service that rounds up has
+    /// all its cells), at the box's edge too.
+    fn area(&self, b: &Block, cell: f64) -> wit::MaskArea {
+        let per = self.per_deg as f64;
+        let north = self.north - i64::from(b.row);
+        // the west edge in -180…180, never 180 itself
+        let lap = 360 * self.per_deg;
+        let west = (self.west + i64::from(b.col) + lap / 2).rem_euclid(lap) - lap / 2;
+        let mut east = (west + i64::from(b.columns)) as f64 / per + cell / 4.0;
+        if east > 180.0 {
+            east -= 360.0;
+        }
+        wit::MaskArea {
+            south_deg: ((north - i64::from(b.rows)) as f64 / per - cell / 4.0).max(-90.0),
+            west_deg: west as f64 / per,
+            north_deg: north as f64 / per,
+            east_deg: east,
+        }
+    }
 }
 
 impl Whole {
@@ -412,8 +495,14 @@ impl Whole {
         }
         let cell = request.cell_deg;
         let east_u = east_of(&area);
-        let columns = snapped_cells((east_u - area.west_deg) / cell) as u32;
-        let rows = snapped_cells((area.north_deg - area.south_deg) / cell) as u32;
+        let grid = Grid::of(request);
+        let (columns, rows) = match grid {
+            Some(g) => (g.columns, g.rows),
+            None => (
+                snapped_cells((east_u - area.west_deg) / cell) as u32,
+                snapped_cells((area.north_deg - area.south_deg) / cell) as u32,
+            ),
+        };
         // bounds the counts before anything walks them
         if u64::from(columns) * u64::from(rows) > MAX_MASK_CELLS {
             return None;
@@ -436,21 +525,36 @@ impl Whole {
             },
             columns,
             rows,
-            ask_columns,
-            ask_rows,
+            // on the grid every cell is inside the box
+            ask_columns: if grid.is_some() { columns } else { ask_columns },
+            ask_rows: if grid.is_some() { rows } else { ask_rows },
+            grid,
         })
     }
 
     /// The blocks to ask, nearest to the passage line first.
     fn blocks(&self) -> VecDeque<Block> {
-        let side = ((MASK_BLOCK_DEG / self.request.cell_deg + 1e-9).floor() as u32).max(1);
+        // how far the first block goes: to the next fixed line on the grid
+        let (side, first_rows, first_columns) = match self.grid {
+            Some(g) => {
+                let s = i64::from(g.side);
+                let rows = (g.north - 1).rem_euclid(s) + 1;
+                let columns = s - g.west.rem_euclid(s);
+                (g.side, rows as u32, columns as u32)
+            }
+            None => {
+                let s = ((MASK_BLOCK_DEG / self.request.cell_deg + 1e-9).floor() as u32).max(1);
+                (s, s, s)
+            }
+        };
         let mut out = Vec::new();
         let mut row = 0;
         while row < self.ask_rows {
-            let rows = side.min(self.ask_rows - row);
+            let rows = if row == 0 { first_rows } else { side }.min(self.ask_rows - row);
             let mut col = 0;
             while col < self.ask_columns {
-                let columns = side.min(self.ask_columns - col);
+                let columns =
+                    if col == 0 { first_columns } else { side }.min(self.ask_columns - col);
                 out.push(Block {
                     col,
                     row,
@@ -497,12 +601,15 @@ impl Whole {
         libm::hypot(px - t * dx, py - t * dy)
     }
 
-    /// What to ask for a block: a quarter cell more to the south and east
-    /// than it needs (so a service that rounds up has all its cells), and
-    /// never past the request's own edges. A block at the last cells asks
-    /// to those edges, so a mask of one block is asked as it is.
+    /// What to ask for a block. On the grid: see [`Grid::area`]. Off it: a
+    /// quarter cell more to the south and east than it needs, and never past
+    /// the request's own edges. A block at the last cells asks to those
+    /// edges, so a mask of one block is asked as it is.
     fn area(&self, b: &Block) -> Option<wit::MaskArea> {
         let r = &self.request;
+        if let Some(g) = &self.grid {
+            return Some(g.area(b, r.cell_deg));
+        }
         let cell = r.cell_deg;
         let north = r.north_deg - f64::from(b.row) * cell;
         let west = r.west_deg + f64::from(b.col) * cell;

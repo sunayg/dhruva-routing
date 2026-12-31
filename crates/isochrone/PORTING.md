@@ -656,10 +656,12 @@ changed: the A5, A6 and A7 goldens pass unchanged.
   is also **never more than the distance to the mask's edge**
   (`edge_distance_nm`): the grid knows nothing outside it.
 - **The mask request** (`run.rs::mask_request`): the box of start and end
-  with a margin of half its size (at least 0.5°), cells of 1/100 of its
-  width held to 0.005°…0.05°, and made coarser if that would pass the
-  cap. The far edges are a quarter cell short of the last column and row,
-  so a host that rounds up gives exactly these cells.
+  with a margin of its own size (at least 0.5°), in cells of 0.01°,
+  0.0125°, 0.02°, 0.025° or 0.05° (the one near 1/100 of the box), coarser
+  (0.1°, 0.25°, 0.5°) if that would pass the cap. Each edge is then taken
+  to the nearest cell line counted from 0°, so it moves by half a cell at
+  most. The grid is fixed so that passages in the same waters ask for the
+  same chart blocks.
 - **`Step::FollowWater { min_s, max_s }`**: once an isochrone is made, its
   own points give *d* (the smallest `distance_nm` over them) and *v* (an
   upper bound on the boat's speed: the polar's fastest cell in the wind of

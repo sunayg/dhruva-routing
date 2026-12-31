@@ -752,7 +752,8 @@ impl Hazards for FakeHazards {
     }
 
     fn mask(&self, r: &MaskRequest) -> Option<Mask> {
-        let span = |a: f64, b: f64| ((b - a) / r.cell_deg).ceil();
+        // a hair over a whole number of cells is that number
+        let span = |a: f64, b: f64| ((b - a) / r.cell_deg - 1e-9).ceil();
         let (cols, rows) = (span(r.west_deg, r.east_deg), span(r.south_deg, r.north_deg));
         if !(cols >= 1.0 && rows >= 1.0) || cols * rows > MAX_MASK_CELLS as f64 {
             return None;

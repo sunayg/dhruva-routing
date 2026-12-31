@@ -189,12 +189,14 @@ fn an_end_by_the_world_map_coast_is_not_said_to_be_within_the_setting() {
 /// with a fixed hour: 70 chart calls at c074cea, and since #271 one more
 /// that asks about the two ends, and one more that asks the draft's own legs.
 /// Since #310 the mask here is four blocks, not one call: three more.
+/// On the fixed grid its cells are 0.0125°, not 0.0156°, in half-degree
+/// blocks: twelve calls (eight more) and 90 legs to be checked, not 70.
 #[test]
 fn a_route_the_first_run_finds_is_not_searched_again() {
     let h = host(vec![land(-0.5, 3.0, 0.5, 3.5)]);
     let s = run(&h, &spec((0.0, 0.0), (0.0, 8.0), ""));
     assert_eq!(s.status, "reached", "{}", s.message);
-    assert_eq!(h.chart_calls.get(), 75);
+    assert_eq!(h.chart_calls.get(), 103);
 }
 
 /// A step that was asked for stays in the second run.
