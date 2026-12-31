@@ -612,6 +612,27 @@ fn the_list_says_which_end_is_in_the_dark() {
 }
 
 #[test]
+fn the_details_say_a_dark_start_and_end_in_one_line() {
+    let env = env_one(|f| {
+        let (leave, arrive) = (f.summary.departure_ms, f.summary.arrival_ms);
+        f.summary.warnings = [("night-arrival", arrive), ("night-departure", Some(leave))]
+            .into_iter()
+            .map(|(code, time_ms)| routing_plugin::job::WarningOut {
+                code: code.into(),
+                text: code.into(),
+                leg: None,
+                lat_deg: None,
+                lon_deg: None,
+                time_ms,
+            })
+            .collect()
+    });
+    let words = words_on(&shown().tree(&env));
+    let dark: Vec<_> = words.iter().filter(|w| w.contains("dark")).collect();
+    assert_eq!(dark, ["Leaves and arrives in the dark"]);
+}
+
+#[test]
 fn the_list_goes_back_to_the_plan_and_keeps_its_lesser_actions_behind_the_dots() {
     let env = env_of(3);
     let mut m = shown();

@@ -64,6 +64,8 @@ fn warning_lines(s: &Summary) -> Vec<String> {
     for w in &s.warnings {
         let line = match w.code.as_str() {
             "depth-not-checked" | "night-arrival" | "route-hits-hazard" => continue,
+            // said with the arrival, in one line
+            "night-departure" if leaves_dark(s) => continue,
             "night-departure" => text::LEAVES_DARK.to_string(),
             "legs-past-forecast" => text::PAST_FORECAST.to_string(),
             _ => w.text.clone(),
@@ -270,8 +272,14 @@ impl Model {
         } else if !s.wind_looked_at {
             c.push(status("nowindused", Level::Warning, text::WIND_NOT_LOOKED));
         }
-        if short.is_none() && arrives_dark(s) {
-            c.push(status("dark", Level::Warning, text::ARRIVES_DARK));
+        let dark = match (leaves_dark(s), short.is_none() && arrives_dark(s)) {
+            (true, true) => Some(text::DARK_BOTH),
+            (true, false) => Some(text::LEAVES_DARK),
+            (false, true) => Some(text::ARRIVES_DARK),
+            (false, false) => None,
+        };
+        if let Some(words) = dark {
+            c.push(status("dark", Level::Warning, words));
         }
         let warnings = warning_lines(s);
         // a note said above is not said twice
