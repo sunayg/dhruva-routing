@@ -146,11 +146,11 @@ impl Model {
         };
         c.push(btn("findmore", &label, ButtonStyle::Primary).off_if(why.map(str::to_string)));
         if let Some(w) = other_wind(f, env).filter(|_| room) {
-            let all: Vec<&ForecastInfo> = env.all_winds().collect();
+            let all = env.listed_winds(&places_of(&self.plan, env));
             let name = all
                 .iter()
                 .position(|x| x.field_id == w.field_id)
-                .and_then(|i| forecast_names(&all).into_iter().nth(i))
+                .and_then(|i| forecast_names(&all, &env.areas).into_iter().nth(i))
                 .unwrap_or_default();
             let detail = super::wind::age_and_end(w).to_vec();
             let line = pick_row("other", &text::same_trip_with(&name), detail, false);

@@ -566,6 +566,28 @@ pub fn forecast_name_day(model: &str, day: &str, hour: i64) -> String {
     format!("{} {day} {hour:02}Z", short_model(model))
 }
 
+/// A side of a forecast's area.
+#[derive(Clone, Copy, Debug)]
+pub enum Edge {
+    North,
+    South,
+    East,
+    West,
+}
+
+/// "ICON 06Z, north to 42°N": two areas of one run, told apart.
+pub fn area_to(name: &str, edge: Edge, deg: f64) -> String {
+    let (side, plus, minus) = match edge {
+        Edge::North => ("north", 'N', 'S'),
+        Edge::South => ("south", 'N', 'S'),
+        Edge::East => ("east", 'E', 'W'),
+        Edge::West => ("west", 'E', 'W'),
+    };
+    let at = deg.round();
+    let half = if at < 0.0 { minus } else { plus };
+    format!("{name}, {side} to {}°{half}", at.abs())
+}
+
 /// Words, not counting the "·" separators and "›".
 pub fn word_count(s: &str) -> usize {
     s.split_whitespace()
@@ -857,6 +879,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("forecast_name", forecast_name("GFS 0.25°", 6)),
         ("finding_route", finding_route(2, 4)),
         ("routes_found", routes_found(4)),
+        ("area_to", area_to("GFS 06Z", Edge::North, 42.0)),
         (
             "forecast_name_day",
             forecast_name_day("GFS 0.25°", "Wed", 6),
