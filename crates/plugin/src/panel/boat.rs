@@ -41,7 +41,8 @@ impl Model {
         });
         let mut c = vec![
             back(text::YOUR_BOAT),
-            rows("boats", text::YOUR_BOAT, list, chosen),
+            // the back line names the page
+            rows("boats", "", list, chosen),
         ];
         if env.motor() {
             let v = self.speed_kn(env);

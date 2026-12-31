@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Routes, places and chart buttons show only while the Routing panel is open, in
+  an app that can do that.
 - Has its own icon in Dhruva: a path that splits in two. Needs a Dhruva
   with dhruva-nav 4909dec or later; test builds before it say that the
   plugin file is not valid.

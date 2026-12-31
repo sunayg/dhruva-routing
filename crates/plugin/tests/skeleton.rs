@@ -77,7 +77,22 @@ fn the_reason_for_reading_fields_says_what_and_not_from_whom() {
         .as_str()
         .unwrap()
         .to_string();
-    assert_eq!(why, "Read wind, current and wave forecasts");
+    assert_eq!(why, "Wind, current and waves");
+}
+
+/// The app says what each permission may do; the reason adds only what for.
+#[test]
+fn each_reason_says_what_for() {
+    let m = manifest();
+    for (name, why) in [
+        ("chart_query", "Keeps routes off land and shallows"),
+        ("files", "Your boat's polar file"),
+        ("position", "To start a route at the boat"),
+        ("propose", "The route it finds"),
+        ("routes_read", "For the start and end"),
+    ] {
+        assert_eq!(m["permissions"][name].as_str(), Some(why), "{name}");
+    }
 }
 
 #[test]

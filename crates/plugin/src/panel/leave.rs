@@ -43,7 +43,8 @@ impl Model {
         let mut when = node(
             "when",
             UiKind::DateTime(UiDateTime {
-                label: text::LEAVE.to_string(),
+                // the back line names the page
+                label: String::new(),
                 utc_ms: at,
             }),
         )
@@ -53,21 +54,17 @@ impl Model {
         if let Some(end) = wind_ends_ms(&self.plan, env) {
             when = when.hint("until", end.to_string());
         }
-        column(
-            "root",
-            vec![
-                back(text::WHEN_TO_LEAVE),
-                when,
-                self.leave_caption(env, at),
-                btn("done", text::DONE, ButtonStyle::Primary).hint("pin", "bottom"),
-            ],
-        )
+        let mut c = vec![back(text::WHEN_TO_LEAVE), when];
+        c.extend(self.leave_caption(env, at));
+        c.push(btn("done", text::DONE, ButtonStyle::Primary).hint("pin", "bottom"));
+        column("root", c)
     }
 
     /// How long until then and where the wind ends, or why the time can't
     /// be used. A list of one line, the only node that holds a time in
-    /// words.
-    fn leave_caption(&self, env: &Env, at: i64) -> Node {
+    /// words. With Now picked the button says it, so only the wind's end
+    /// is here, and nothing if that is not known.
+    fn leave_caption(&self, env: &Env, at: i64) -> Option<Node> {
         let end = wind_ends_ms(&self.plan, env);
         let until = |end: Option<i64>| {
             end.map_or_else(Vec::new, |end| {
@@ -78,11 +75,13 @@ impl Model {
             pick_row("line", text::TIME_PASSED, Vec::new(), true)
         } else if end.is_some_and(|end| at > end) {
             pick_row("line", text::LEAVE_BEFORE_WIND_ENDS, until(end), true)
+        } else if self.plan.leave_ms.is_none() {
+            pick_row("line", "", until(Some(end?)), false)
         } else {
             let min = (at - env.now_ms + 30_000) / 60_000;
             pick_row("line", &text::in_time(min), until(end), false)
         };
-        rows("caption", "", vec![line], None)
+        Some(rows("caption", "", vec![line], None))
     }
 
     /// A moment from the control. One close to the plugin's clock is Now.

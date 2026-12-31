@@ -692,7 +692,7 @@ fn keep_switch(on: bool) {
     }
 }
 
-/// "Route here" on a tapped place: it is where to go, and the panel opens
+/// "Find route" on a tapped place: it is where to go, and the panel opens
 /// (`late`: a job took the press, and opened it then).
 fn route_here(command: &str, action: UiAction, late: bool) {
     let UiAction::SetPosition(place) = action else {
@@ -790,9 +790,9 @@ impl Guest for Routing {
         });
         // what an older version kept
         let _ = files.remove("last.json");
-        if ROUTES.with(|r| r.borrow().picked().is_some()) {
+        let picked = ROUTES.with(|r| r.borrow().picked().is_some());
+        if picked {
             MODEL.with(|m| m.borrow_mut().show_routes());
-            show_routes();
         }
         // The plan of a run that never ended is still wanted.
         if let Some(saved) = keep::load_plan(&files) {
@@ -808,7 +808,11 @@ impl Guest for Routing {
             MODEL.with(|m| m.borrow_mut().background_stop());
         }
         keep_wind();
+        // The panel first: it says when the chart shows the rest.
         show_all();
+        if picked {
+            show_routes();
+        }
         Ok(offers::offers())
     }
 

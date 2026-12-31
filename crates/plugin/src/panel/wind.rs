@@ -103,7 +103,8 @@ impl Model {
         if matches!(wind, Wind::Gone) {
             c.push(status("gone", Level::Warning, text::WHY_WIND_GONE));
         }
-        c.push(rows("winds", text::WIND, list, chosen));
+        // the back line names the page
+        c.push(rows("winds", "", list, chosen));
         let mut sources: Vec<&str> = Vec::new();
         for f in &all {
             if !sources.contains(&f.model.as_str()) {

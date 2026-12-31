@@ -512,7 +512,7 @@ fn a_run_mark_left_behind_says_the_app_was_in_the_background() {
     std::fs::write(d.0.join("running"), b"1").unwrap();
     let kit = builder(&d.0).start().unwrap();
     assert!(
-        texts(&kit).contains(&"Stopped: app in background".to_string()),
+        texts(&kit).contains(&"Stopped when you left Dhruva".to_string()),
         "{:?}",
         texts(&kit)
     );
@@ -968,11 +968,11 @@ fn a_place_on_land_is_said_when_picked() {
     let off = |kit: &Kit| find(&panel(kit), "find").unwrap().off.clone();
     kit.press_place("route-here", at(49.55, -3.0), None)
         .unwrap();
-    assert_eq!(off(&kit).as_deref(), Some("Pick a place on the water"));
+    assert_eq!(off(&kit).as_deref(), Some(""));
     assert!(find(&panel(&kit), "toLand").is_some());
     kit.press_place("route-here", at(49.99, -3.4), None)
         .unwrap();
-    assert_ne!(off(&kit).as_deref(), Some("Pick a place on the water"));
+    assert_ne!(off(&kit).as_deref(), Some(""));
     assert!(find(&panel(&kit), "toLand").is_none());
     // a stop on land too
     kit.ui(
@@ -985,7 +985,7 @@ fn a_place_on_land_is_said_when_picked() {
     )
     .unwrap();
     press(&mut kit, "back");
-    assert_eq!(off(&kit).as_deref(), Some("Rock is on land"));
+    assert_eq!(off(&kit).as_deref(), Some(""));
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }
 
@@ -1018,12 +1018,12 @@ fn a_place_in_shallows_or_close_to_land_is_said_when_picked() {
         .unwrap();
     let off = |kit: &Kit| find(&panel(kit), "find").unwrap().off.clone();
     set_place(&mut kit, "to", 49.35, -3.0, None);
-    assert_eq!(off(&kit).as_deref(), Some("Pick deeper water"));
+    assert_eq!(off(&kit).as_deref(), Some(""));
     assert_eq!(marks(&kit), ["To: too shallow"]);
     assert!(matches!(mark_role(&kit, "To"), ColourRole::Danger));
     // 100 m north of the land, inside the 0.1 nm kept off it
     set_place(&mut kit, "to", 49.6009, -3.0, None);
-    assert_eq!(off(&kit).as_deref(), Some("Pick a place further off land"));
+    assert_eq!(off(&kit).as_deref(), Some(""));
     assert_eq!(marks(&kit), ["To: too close to land"]);
     // a changed limit clears it at once
     pick(&mut kit, "settings", "limits");
@@ -1440,7 +1440,7 @@ fn press_in_job(kit: &mut Kit, id: &str, action: UiAction) {
     kit.press_during_job("routing", id, action);
 }
 
-/// "Route here" on a tapped place, while the job runs.
+/// "Find route" on a tapped place, while the job runs.
 fn route_here_in_job(kit: &mut Kit) {
     let place = PickedPlace {
         at: LatLon {

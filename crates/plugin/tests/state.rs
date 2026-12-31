@@ -31,7 +31,7 @@ fn a_replaced_field_the_run_read_makes_the_result_stale() {
     assert!(s.field_replaced("c1"));
     assert_eq!(s.freshness(), Freshness::Stale);
     assert_eq!(s.status_text(), "stale");
-    assert_eq!(s.panel_line(), "Forecast updated: compute again");
+    assert_eq!(s.panel_line(), "Newer forecast. Find again.");
 }
 
 #[test]

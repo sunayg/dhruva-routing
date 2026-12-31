@@ -453,21 +453,12 @@ fn why_off(plan: &Plan, env: &Env) -> Option<String> {
     let Some(to) = plan.to else {
         return say(text::WHY_NO_END);
     };
+    // A bad place is said in its own line (From, To or the stop's), so
+    // the button is off without saying it again.
     let from = plan.from.map_or(Verdict::Fine, |f| env.verdict(f));
-    match env.verdict(to).max(from) {
-        Verdict::Fine => {}
-        Verdict::OnLand => return say(text::WHY_ON_LAND),
-        Verdict::TooShallow => return say(text::WHY_TOO_SHALLOW),
-        Verdict::TooClose => return say(text::WHY_TOO_CLOSE),
-    }
-    for (i, r) in plan.rows.iter().enumerate() {
-        let name = || -> String { r.name(i).chars().take(MAX_NAME_CHARS).collect() };
-        match env.verdict_of(r) {
-            Verdict::Fine => {}
-            Verdict::OnLand => return Some(text::stop_on_land(&name())),
-            Verdict::TooShallow => return Some(text::stop_too_shallow(&name())),
-            Verdict::TooClose => return Some(text::stop_too_close(&name())),
-        }
+    let ends = env.verdict(to).max(from);
+    if ends != Verdict::Fine || plan.rows.iter().any(|r| env.verdict_of(r) != Verdict::Fine) {
+        return say("");
     }
     if plan
         .rows
@@ -865,7 +856,7 @@ impl Model {
         matches!(self.view, View::Running(_))
     }
 
-    /// "Route here" on a tapped place: that place is where to go, and the
+    /// "Find route" on a tapped place: that place is where to go, and the
     /// stops of the plan before are gone. A run is left alone.
     pub fn route_here(&mut self, at: LatLon, name: Option<String>) {
         if self.is_running() {
@@ -1267,7 +1258,14 @@ impl Model {
 
     // -------------------------------------------------------------- trees
 
+    /// What the plugin draws on the chart belongs to this panel: the hint on
+    /// the root, of every page, asks the app to show it only while the panel
+    /// is open.
     pub fn tree(&self, env: &Env) -> Node {
+        self.page(env).hint("on-chart", "while-open")
+    }
+
+    fn page(&self, env: &Env) -> Node {
         self.warned.set(false);
         match &self.view {
             View::Plan => self.plan_tree(env),

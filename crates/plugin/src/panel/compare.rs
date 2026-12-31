@@ -110,13 +110,14 @@ impl Model {
         let every = node(
             "every",
             UiKind::Choice(UiChoice {
-                label: text::LEAVING_TIMES.to_string(),
+                // the back line names the page
+                label: String::new(),
                 options: text::APART.iter().map(|s| s.to_string()).collect(),
                 selected: self.every as u32,
             }),
         )
         .hint("look", "chips");
-        let mut c = vec![back(text::COMPARE), every];
+        let mut c = vec![back(text::LEAVING_TIMES), every];
         let gone = to_compare(f, env).is_none();
         if gone {
             c.push(status("gone", Level::Warning, text::WHY_WIND_GONE));

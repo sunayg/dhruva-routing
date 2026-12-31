@@ -242,28 +242,22 @@ fn a_place_the_run_would_refuse_is_said_at_once() {
             Verdict::TooShallow,
             "Too shallow. Pick deeper water",
             "Too shallow. Move it",
-            "Pick deeper water",
-            "Cowes is too shallow",
             "too shallow",
         ),
         (
             Verdict::TooClose,
             "Closer than 0.1 nm to land or shallow water",
             "Closer than 0.1 nm to land or shallow water",
-            "Pick a place further off land",
-            "Cowes is too close to land",
             "too close to land",
         ),
         (
             Verdict::OnLand,
             "On land. Pick a place on the water",
             "On land. Move it",
-            "Pick a place on the water",
-            "Cowes is on land",
             "on land",
         ),
     ];
-    for (why, end_line, stop_line, off, stop_off, mark) in cases {
+    for (why, end_line, stop_line, mark) in cases {
         let mut env = ready_env();
         let mut m = three(&env);
         let from = m.plan().from.unwrap();
@@ -271,7 +265,8 @@ fn a_place_the_run_would_refuse_is_said_at_once() {
             env.bad = vec![(at, why)];
             let t = m.tree(&env);
             assert_eq!(status_text(&t, id), end_line);
-            assert_eq!(off_of(&t, "find").as_deref(), Some(off));
+            // said in the line, so not under the button too
+            assert_eq!(off_of(&t, "find").as_deref(), Some(""));
             let p = one(&m, &env, &label.to_lowercase());
             assert!(p.bad);
             assert_eq!(p.label, format!("{label}: {mark}"));
@@ -281,7 +276,7 @@ fn a_place_the_run_would_refuse_is_said_at_once() {
         assert!(!has(&t, "fromLand") && !has(&t, "toLand"));
         assert_eq!(detail(&t, "stops", "stop0"), stop_line);
         assert_eq!(row_of(&t, "stops", "stop0").level, Level::Warning);
-        assert_eq!(off_of(&t, "find").as_deref(), Some(stop_off));
+        assert_eq!(off_of(&t, "find").as_deref(), Some(""));
         assert_eq!(one(&m, &env, "stop0").label, format!("Cowes: {mark}"));
         assert!(!one(&m, &env, "to").bad);
         // the stop's own page says it too
@@ -314,7 +309,7 @@ fn round_marks_and_gate_ends_are_bad_only_on_land() {
             m.act(&env, "back", UiAction::Press);
         }
         env.bad = vec![(FIRST, Verdict::OnLand)];
-        assert_eq!(m.why_off(&env).as_deref(), Some("Buoy is on land"));
+        assert_eq!(m.why_off(&env).as_deref(), Some(""));
         env.bad.clear();
     }
     // the gate's second end, under its own control
