@@ -51,6 +51,10 @@ pub fn in_time(min: i64) -> String {
         (h, m) => format!("In {h} h {m} min"),
     }
 }
+/// The same mid-line, after the time itself.
+pub fn in_time_mid(min: i64) -> String {
+    in_time(min).replacen("In ", "in ", 1)
+}
 pub const AFTER_WIND: &str = "After the wind forecast ends";
 pub const LIMITS: &str = "Limits";
 pub const KEEP_OFF_LAND: &str = "Keep off land";
@@ -645,6 +649,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("WIND_UNTIL", WIND_UNTIL),
         c("LEAVE_BEFORE_WIND_ENDS", LEAVE_BEFORE_WIND_ENDS),
         ("in_time", in_time(200)),
+        ("in_time_mid", in_time_mid(200)),
         c("AFTER_WIND", AFTER_WIND),
         c("LIMITS", LIMITS),
         c("CHART_DEPTH", CHART_DEPTH),

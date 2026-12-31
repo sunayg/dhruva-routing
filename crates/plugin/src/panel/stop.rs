@@ -34,7 +34,7 @@ impl Model {
         };
         let mut c = vec![
             back(&r.name(i)),
-            rows("kind", &r.name(i), list, chosen.map(str::to_string)),
+            rows("kind", "", list, chosen.map(str::to_string)),
         ];
         match r.kind {
             StopKind::Stop => c.push(number(

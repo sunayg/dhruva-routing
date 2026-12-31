@@ -377,7 +377,7 @@ fn the_plan_names_the_winds_age_and_end() {
     m.act(&env, "back", UiAction::Press);
     assert_eq!(
         detail(&m.tree(&env), "settings", "leave"),
-        format!("<{at}>, In 40 h 43 min")
+        format!("<{at}>, in 40 h 43 min")
     );
 }
 
