@@ -221,7 +221,7 @@ fn hints_say_what_each_thing_is() {
                 seen.insert("done");
             }
             UiKind::Rows(_) => {
-                let fact = facts.contains(&n.id.as_str());
+                let fact = facts.contains(&base(&n.id));
                 assert_eq!(hinted(n, "look", "facts"), fact, "{page}: {}", n.id);
                 if fact {
                     seen.insert("facts");

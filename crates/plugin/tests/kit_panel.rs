@@ -126,8 +126,13 @@ fn seed(kit: &mut Kit) -> String {
     )
 }
 
+/// The id without what makes it new for each route found.
+fn base(id: &str) -> &str {
+    id.split('#').next().unwrap_or(id)
+}
+
 fn find<'a>(n: &'a UiNode, id: &str) -> Option<&'a UiNode> {
-    if n.id == id {
+    if base(&n.id) == id {
         return Some(n);
     }
     n.children.iter().find_map(|c| find(c, id))

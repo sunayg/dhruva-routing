@@ -156,6 +156,22 @@ fn one_route_shows_details_two_show_the_list() {
 }
 
 #[test]
+fn each_route_found_is_brought_into_view_once() {
+    let id = |env: &Env| find(&page(env), "figures").unwrap().id.clone();
+    let env = env_of(1);
+    let t = page(&env);
+    let f = find(&t, "figures").unwrap();
+    assert!(
+        f.hints
+            .iter()
+            .any(|h| h == &("fit".into(), routing_plugin::layers::ROUTE.into()))
+    );
+    assert_eq!(id(&env), id(&env), "the same route keeps its id");
+    let again = env_one(|f| f.found_ms += MIN);
+    assert_ne!(id(&env), id(&again), "found again: a new id");
+}
+
+#[test]
 fn the_figures_are_arrive_time_and_distance_typed() {
     let env = env_of(1);
     let t = page(&env);

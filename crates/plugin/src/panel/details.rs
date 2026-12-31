@@ -84,8 +84,10 @@ fn figure(id: &str, title: &str, value: Cell) -> UiRow {
     }
 }
 
-/// `leave`: say when it leaves too.
-fn figures(s: &Summary, leave: bool) -> Node {
+/// `leave`: say when it leaves too. The id is new for each route found, so
+/// that the app brings each into view once.
+fn figures(f: &Found, leave: bool) -> Node {
+    let s = &f.summary;
     let real_ms = s
         .arrival_ms
         .or_else(|| s.route.last().map(|p| p.time_ms))
@@ -109,7 +111,9 @@ fn figures(s: &Summary, leave: bool) -> Node {
     if leave {
         list.insert(0, figure("leave", text::LEAVE, Cell::Time(s.departure_ms)));
     }
-    facts("figures", "", list).hint("look", "big")
+    facts(&format!("figures#{}{}", f.found_ms, f.letter), "", list)
+        .hint("look", "big")
+        .hint("fit", crate::layers::ROUTE)
 }
 
 /// The stops the route reaches, when it gets there and when it leaves.
@@ -250,7 +254,7 @@ impl Model {
             c.push(status("newer", Level::Warning, text::NEWER_WIND));
             c.push(caption("older", text::USED_OLDER));
         }
-        c.push(figures(s, of_many));
+        c.push(figures(f, of_many));
         // a way checked and clear is not a warning: small print, with no
         // sign or bold, which a status has
         let line = text::way_line(&s.way);
