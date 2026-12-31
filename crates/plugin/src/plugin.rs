@@ -59,6 +59,8 @@ thread_local! {
     static KEPT_PLAN: RefCell<Option<SavedPlan>> = const { RefCell::new(None) };
     /// What the charts said of the places picked.
     static CHECKER: RefCell<Checker> = RefCell::new(Checker::default());
+    /// The panel as last drawn knew where the boat is.
+    static DRAWN_WITH_BOAT: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(feature = "test-probe")]
@@ -102,6 +104,14 @@ fn pos_of(p: LatLon) -> Pos {
     Pos {
         lat_deg: p.lat_deg,
         lon_deg: p.lon_deg,
+    }
+}
+
+fn gps_fix(f: FixData) -> gps::Fix {
+    gps::Fix {
+        at: pos_of(f.at),
+        utc_ms: f.utc_ms,
+        simulated: f.simulated,
     }
 }
 
@@ -156,11 +166,7 @@ fn list_winds() -> Result<Vec<fields::FieldInfo>, HostError> {
 /// What the panel needs now: the boat, the boats kept and the forecasts
 /// that cover the start. Best effort: a refusal is "none".
 fn env() -> Env {
-    let fix = patiently(nav::latest_fix).ok().flatten().map(|f| gps::Fix {
-        at: pos_of(f.at),
-        utc_ms: f.utc_ms,
-        simulated: f.simulated,
-    });
+    let fix = patiently(nav::latest_fix).ok().flatten().map(gps_fix);
     // An old fix is not the boat's position, and only a simulated fix
     // brings its own clock (the engine keeps the last fix after a loss).
     let boat = gps::boat_and_now(fix, now_ms());
@@ -244,8 +250,9 @@ fn bad_places(limits: &Limits) -> Vec<(Pos, Verdict)> {
 
 fn set_panel(env: &Env) {
     let tree = MODEL.with(|m| m.borrow().tree(env)).flatten();
-    if let Err(e) = patiently(|| ui::set_panel(offers::PANEL, &tree)) {
-        warn(format!("Cannot set the panel: {e:?}"));
+    match patiently(|| ui::set_panel(offers::PANEL, &tree)) {
+        Ok(()) => DRAWN_WITH_BOAT.set(env.boat_fix.is_some()),
+        Err(e) => warn(format!("Cannot set the panel: {e:?}")),
     }
 }
 
@@ -857,14 +864,24 @@ impl Guest for Routing {
         Ok(offers::offers())
     }
 
-    // A draft was approved, dismissed or ran out.
     fn on_event(e: Event) {
-        let Event::DraftResult(d) = e else {
-            return;
-        };
-        if ROUTES.with(|r| r.borrow_mut().draft_answered(&d.draft, d.approved)) {
-            keep_routes();
-            set_panel(&env());
+        match e {
+            // A draft was approved, dismissed or ran out.
+            Event::DraftResult(d) => {
+                if ROUTES.with(|r| r.borrow_mut().draft_answered(&d.draft, d.approved)) {
+                    keep_routes();
+                    set_panel(&env());
+                }
+            }
+            // Fixes come every second: only the first good one after a panel
+            // drawn without the boat (at a restart, say) draws it again.
+            Event::Fix(f)
+                if !DRAWN_WITH_BOAT.get()
+                    && gps::boat_and_now(Some(gps_fix(f)), now_ms()).at.is_some() =>
+            {
+                show_all();
+            }
+            _ => {}
         }
     }
 

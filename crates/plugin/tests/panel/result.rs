@@ -3,7 +3,7 @@
 
 use super::*;
 use routing_plugin::job::{BatchSpec, WindSpec};
-use routing_plugin::keep::{load_plan, save_plan};
+use routing_plugin::keep::{Files, load_plan, save_plan};
 use routing_plugin::panel::{Miss, WindPick, round_5_min};
 use routing_plugin::way::Way;
 
@@ -941,6 +941,31 @@ fn a_tap_on_a_line_of_the_chart_picks_its_row() {
     );
 }
 
+/// A phone brings the routes into view when the list has a new id.
+#[test]
+fn the_list_is_fitted_once_for_each_newest_route() {
+    let mut env = env_of(2);
+    let t = page(&env);
+    let list = find(&t, "routes").unwrap();
+    assert_eq!(list.id, format!("routes#{T0}"));
+    assert!(
+        list.hints.iter().any(|(k, v)| k == "fit" && v == "route"),
+        "{:?}",
+        list.hints
+    );
+    // picking another row is no new result
+    let mut m = shown();
+    let pick = UiAction::PickRow("B".into());
+    assert_eq!(m.act(&env, &list.id, pick), [Effect::Pick('B')]);
+    env.routes.pick('B');
+    assert_eq!(find(&m.tree(&env), "routes").unwrap().id, list.id);
+    let mut newer = found(result_summary(), T0 + 9 * H, 7);
+    newer.found_ms = T0 + 5;
+    env.routes.add(newer).unwrap();
+    let newest = find(&page(&env), "routes").unwrap().id.clone();
+    assert_eq!(newest, format!("routes#{}", T0 + 5));
+}
+
 #[test]
 fn cancel_keeps_the_finished_ones() {
     let env = env_of(2);
@@ -1258,6 +1283,27 @@ fn a_run_from_an_empty_plan_keeps_the_runs_places() {
     let mut after = Model::new();
     after.restore_plan(load_plan(&files).unwrap(), &[]);
     assert_eq!(after.plan().to, Some(spec.end));
+}
+
+/// A plan kept by an older version does not say where the person was: the
+/// app still opens on the routes.
+#[test]
+fn a_plan_kept_without_where_it_was_left_still_loads() {
+    let env = env_of(1);
+    let mut m = shown();
+    let spec = env.routes.all()[0].spec.clone();
+    let files = MemFiles::new();
+    save_plan(&files, &m.plan_to_keep(&env, &spec));
+    let name = files.names().remove(0);
+    let mut kept: serde_json::Value = serde_json::from_slice(&files.read(&name).unwrap()).unwrap();
+    kept.as_object_mut().unwrap().remove("planning");
+    files
+        .write(&name, &serde_json::to_vec(&kept).unwrap())
+        .unwrap();
+    let mut after = shown();
+    after.restore_plan(load_plan(&files).unwrap(), &[]);
+    assert_eq!(after.plan().to, Some(spec.end));
+    assert!(has(&after.tree(&env), "figures"), "still on the route");
 }
 
 // ------------------------------------------------------------------ drafts

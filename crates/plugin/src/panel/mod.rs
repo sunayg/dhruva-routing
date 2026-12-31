@@ -341,6 +341,9 @@ pub struct SavedPlan {
     plan: Plan,
     /// The forecast the person picked.
     wind: Option<WindId>,
+    /// The person was at the plan or one of its pages, not at the routes.
+    #[serde(default)]
+    planning: bool,
 }
 
 /// What Find route asks for.
@@ -1036,6 +1039,10 @@ impl Model {
                 model: f.model.clone(),
                 run_time_ms: f.run_time_ms,
             }),
+            planning: matches!(
+                self.view,
+                View::Plan | View::Leave | View::Boat | View::Wind | View::Limits | View::Stop(_)
+            ),
         }
     }
 
@@ -1043,6 +1050,9 @@ impl Model {
     /// is, to find the picked one under the id it has now.
     pub fn restore_plan(&mut self, saved: SavedPlan, winds: &[ForecastInfo]) {
         self.plan = saved.plan;
+        if saved.planning {
+            self.view = View::Plan;
+        }
         if let WindPick::Field(id) = &mut self.plan.wind {
             let now = winds
                 .iter()
