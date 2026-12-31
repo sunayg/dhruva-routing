@@ -475,11 +475,11 @@ fn the_button_is_a_typed_time_and_fits() {
     let mut r = Routes::default();
     r.add(short.clone()).unwrap();
     let b = routes_buttons(&r);
-    assert!(matches!(b[0].label.as_slice(), [Cell::Text(t)] if t == "Route, part way"));
+    assert!(matches!(b[0].label.as_slice(), [Cell::Text(t)] if t == "Route stops short"));
     assert!(matches!(b[0].level, Level::Warning));
     r.add(short).unwrap();
     let b = routes_buttons(&r);
-    assert!(matches!(b[0].label.as_slice(), [Cell::Text(t)] if t == "2 routes, A part way"));
+    assert!(matches!(b[0].label.as_slice(), [Cell::Text(t)] if t == "2 routes, A stops short"));
 }
 
 #[test]

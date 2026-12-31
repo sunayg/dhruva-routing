@@ -28,6 +28,9 @@ fn from_the_design(name: &str) -> bool {
             "NO_ROUTE_TRY_AGAIN",
             "not_found_again",
             "OTHER_CHANGES",
+            "WORLD_MAP_COAST",
+            "LIMITS_UNREADABLE",
+            "STATE_STALE",
             "no_way_to",
             "end_bad",
         ]
@@ -84,6 +87,67 @@ fn the_approved_wording() {
         t::WAY_CLEAR,
         "Clear of land and shallow water on your charts. Not for primary navigation."
     );
+}
+
+/// The wording approved in the review of vague and long phrases.
+#[test]
+fn the_shorter_wording() {
+    use routing_plugin::text as t;
+    for (got, want) in [
+        (t::ROUTE_HERE, "Find route"),
+        (t::ADD_STOP, "Stop"),
+        (t::CHART_DEPTH, "your chart's safety depth"),
+        (
+            t::LEAVE_BEFORE_WIND_ENDS,
+            "Leave sooner, or pick a longer forecast",
+        ),
+        (t::SAME_SPEED, "One steady speed"),
+        (
+            t::TYPICAL_SPEEDS,
+            "These are typical speeds. For your own boat, open its polar file.",
+        ),
+        (t::OPEN_POLAR, "Open polar file"),
+        (t::SET_BY_HAND, "Set wind"),
+        (
+            t::SAVED_FORECASTS,
+            "All forecasts on this device, shown on the chart or not.",
+        ),
+        (t::MOTOR_WITHOUT, "Not needed for a motor boat"),
+        (t::USES_HAND_WIND, "Wind set by hand"),
+        (t::WIND_NOT_LOOKED, "Wind not checked"),
+        (t::PAST_FORECAST, "Forecast ends before some legs"),
+        (t::NEWER_WIND, "Newer wind forecast available"),
+        (t::USED_OLDER, "This route used the older one"),
+        (t::WORLD_MAP_COAST, "Rough coastline only. Keep well off."),
+        (t::COMPARE_TIMES, "Compare leaving times"),
+        (
+            t::OTHER_CHANGES,
+            "Use Change to add a route with another boat, stop or limit.",
+        ),
+        (
+            t::NO_ROOM_FOR_MORE,
+            "No later times: the wind forecast ends",
+        ),
+        (t::HOUR_WIND, "wind"),
+        (t::WIND, "Wind"),
+        (t::ROUTE_PART_WAY, "Route stops short"),
+        (
+            t::LIMITS_UNREADABLE,
+            "Limits could not be read. Using the defaults.",
+        ),
+        (t::STATE_STALE, "Newer forecast. Find again."),
+        (t::BACKGROUND_STOP, "Stopped when you left Dhruva"),
+        (t::POLAR_NOT_KEPT, "Boat not saved"),
+        (t::BUSY, "Already finding a route"),
+    ] {
+        assert_eq!(got, want);
+    }
+    assert_eq!(t::routes_part_way(4, 'B'), "4 routes, B stops short");
+    assert_eq!(
+        t::end_by_world_map(t::THE_BOAT),
+        "The boat is too close to the rough coastline"
+    );
+    assert_eq!(t::at_least_deep(8.0), "at least 8 m deep");
 }
 
 #[test]

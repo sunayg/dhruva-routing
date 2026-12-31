@@ -229,11 +229,11 @@ fn wind_by_hand_no_wind_and_the_dark_are_said() {
         }
     });
     let t = page(&env);
-    assert_eq!(status_text(&t, "byhand"), "Uses wind you set by hand");
+    assert_eq!(status_text(&t, "byhand"), "Wind set by hand");
     assert_eq!(row_of(&t, "wind", "used").title, "Wind used");
     let env = env_one(|f| f.summary.wind_looked_at = false);
     let t = page(&env);
-    assert_eq!(status_text(&t, "nowindused"), "Wind not looked at");
+    assert_eq!(status_text(&t, "nowindused"), "Wind not checked");
     assert!(!has(&t, "wind"));
     let env = env_one(|f| {
         f.summary.warnings = vec![routing_plugin::job::WarningOut {
@@ -317,6 +317,8 @@ fn hour_by_hour_is_typed_and_says_when_depth_is_unknown() {
     assert!(!rows.is_empty() && rows.len() <= 24);
     assert!(rows.iter().all(|r| matches!(r.detail[0], Cell::Time(_))));
     assert!(matches!(rows[0].level, Level::Info));
+    // mid-line, after the time: "Thu 04:01, wind 12.0 kn"
+    assert!(matches!(&rows[0].detail[1], Cell::Text(t) if t == "wind"));
     let last = rows.last().unwrap();
     assert!(matches!(last.level, Level::Warning));
     assert!(
@@ -365,7 +367,7 @@ fn newer_wind_offers_find_again() {
     env.now_ms = T0 + H;
     let mut m = shown();
     let t = m.tree(&env);
-    assert_eq!(status_text(&t, "newer"), "There is a newer wind forecast");
+    assert_eq!(status_text(&t, "newer"), "Newer wind forecast available");
     assert_eq!(ids(find(&t, "pin").unwrap()), ["again", "save"]);
     assert_eq!(button(&t, "again").label, "Find again");
     assert_eq!(button(&t, "save").label, "Save");
@@ -656,6 +658,9 @@ fn comparing_offers_times_apart_and_finds_them() {
         other => panic!("{other:?}"),
     }
     assert_eq!(list(&t, "times").rows.len(), 4);
+    // the back line names the page, so the chips do not
+    assert_eq!(button(&t, "back").label, "‹ Leaving times");
+    assert!(matches!(&every.kind, UiKind::Choice(c) if c.label.is_empty()));
     assert_eq!(button(&t, "findmore").label, "Find 4 more");
     m.act(&env, "every", UiAction::SetChoice(3));
     let b = specs(&m.act(&env, "findmore", UiAction::Press));
@@ -836,7 +841,7 @@ fn a_run_cut_short_by_the_background_says_so_over_the_plan_it_left() {
     let plan = m.plan().clone();
     m.background_stop();
     let t = m.tree(&env);
-    assert_eq!(status_text(&t, "note"), "Stopped: app in background");
+    assert_eq!(status_text(&t, "note"), "Stopped when you left Dhruva");
     assert!(has(&t, "find") && !has(&t, "again"), "{:?}", ids(&t));
     assert_eq!(m.plan(), &plan);
 }
@@ -1337,7 +1342,7 @@ fn a_saved_route_with_newer_wind_still_offers_find_again() {
     env.forecasts = vec![newer];
     let mut m = shown();
     let t = m.tree(&env);
-    assert_eq!(status_text(&t, "newer"), "There is a newer wind forecast");
+    assert_eq!(status_text(&t, "newer"), "Newer wind forecast available");
     assert_eq!(ids(find(&t, "pin").unwrap()), ["again", "save", "edit"]);
     assert_eq!(button(&t, "save").label, "Saved");
     assert!(matches!(

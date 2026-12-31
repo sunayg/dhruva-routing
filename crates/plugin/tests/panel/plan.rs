@@ -37,7 +37,7 @@ fn the_plan_is_one_list_from_top_to_bottom() {
     assert!(detail(&t, "settings", "wind").starts_with("GFS 0.25° 21Z, "));
     assert_eq!(
         detail(&t, "settings", "limits"),
-        "0.1 nm off land, Your chart's safety depth"
+        "0.1 nm off land, your chart's safety depth"
     );
     assert_eq!(button(&t, "find").label, "Find route");
 }
@@ -119,7 +119,7 @@ fn why_off_is_the_spec_line() {
 
     let mut land = env.clone();
     land.bad = vec![(there(), Verdict::OnLand)];
-    assert_eq!(why(&m, &land).as_deref(), Some("Pick a place on the water"));
+    assert_eq!(why(&m, &land).as_deref(), Some(""), "said in To's own line");
 
     let stop = Pos {
         lat_deg: 50.0,
@@ -129,7 +129,11 @@ fn why_off_is_the_spec_line() {
     m.act(&env, "back", UiAction::Press);
     let mut land = env.clone();
     land.bad = vec![(stop, Verdict::OnLand)];
-    assert_eq!(why(&m, &land).as_deref(), Some("Cowes is on land"));
+    assert_eq!(
+        why(&m, &land).as_deref(),
+        Some(""),
+        "said in the stop's own line"
+    );
 
     let mut no_fix = env.clone();
     no_fix.boat_fix = None;
@@ -321,7 +325,10 @@ fn a_busy_or_refused_start_is_a_short_status() {
     let mut m = Model::new();
     set_to(&mut m, &env);
     m.start_refused(true);
-    assert_eq!(status_text(&m.tree(&env), "note"), "Already routing");
+    assert_eq!(
+        status_text(&m.tree(&env), "note"),
+        "Already finding a route"
+    );
     m.start_refused(false);
     assert_eq!(status_text(&m.tree(&env), "note"), "Cannot start");
     // the note goes when the plan changes
@@ -337,7 +344,7 @@ fn limits_that_could_not_be_read_are_said() {
     env.limits.unreadable = true;
     assert_eq!(
         status_text(&m.tree(&env), "limitsBad"),
-        "Limits could not be read, using the usual ones"
+        "Limits could not be read. Using the defaults."
     );
 }
 

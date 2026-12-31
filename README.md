@@ -9,7 +9,7 @@ is a draft route the user approves.
 
 ## Using it
 
-1. Tap a place on the chart, then **Route here**.
+1. Tap a place on the chart, then **Find route**.
 2. Pick your boat (a typical one, or your polar file) and **Find route**.
 3. Read when you arrive and whether the way was checked, then **Save as
    route**. You approve the draft before it becomes a route.

@@ -41,8 +41,11 @@ fn the_typical_boats_and_a_motor_boat_are_listed_with_none_chosen() {
         ]
     );
     assert_eq!(l.selected, None, "no boat is chosen for the person");
-    assert_eq!(detail(&t, "boats", "motor"), "Same speed all the way");
-    assert_eq!(button(&t, "open").label, "Open a polar file");
+    // the back line names the page, so the list does not
+    assert_eq!(button(&t, "back").label, "‹ Your boat");
+    assert_eq!(l.label, "");
+    assert_eq!(detail(&t, "boats", "motor"), "One steady speed");
+    assert_eq!(button(&t, "open").label, "Open polar file");
 }
 
 #[test]
