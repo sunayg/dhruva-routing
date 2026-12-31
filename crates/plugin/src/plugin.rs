@@ -25,6 +25,7 @@ use dhruva_plugin_sdk::dhruva::plugin::chart_query as wit;
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::LatLon as GeoLatLon;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 fn warn(text: String) {
@@ -172,8 +173,10 @@ fn env() -> Env {
     let leave = MODEL.with(|m| m.borrow().plan().leave_ms).unwrap_or(now);
     let (mut forecasts, mut other_times) = (Vec::new(), Vec::new());
     let mut route_winds = Vec::new();
+    let mut areas = BTreeMap::new();
     let began = ROUTES.with(|r| r.borrow().picked().map(|f| f.spec.start));
     if let (Some(at), Ok(list)) = (start, list_winds()) {
+        areas = list.iter().map(|f| (f.id.clone(), f.area)).collect();
         forecasts = wind_choices(&list, at, leave)
             .iter()
             .map(ForecastInfo::from)
@@ -207,6 +210,7 @@ fn env() -> Env {
         forecasts,
         other_times,
         route_winds,
+        areas,
         gps_old: boat.old,
         limits,
         routes: ROUTES.with(|r| r.borrow().clone()),

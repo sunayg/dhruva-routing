@@ -34,7 +34,7 @@ impl Model {
         };
         let mut c = vec![
             back(&r.name(i)),
-            rows("kind", &r.name(i), list, chosen.map(str::to_string)),
+            rows("kind", "", list, chosen.map(str::to_string)),
         ];
         match r.kind {
             StopKind::Stop => c.push(number(
@@ -61,7 +61,7 @@ impl Model {
         let at = position("move", text::MOVE_IT, Some(r.at), r.at_name.as_deref());
         c.push(on_chart(at, true));
         c.extend(said("moveLand", r.at));
-        c.push(quiet("rm", text::REMOVE));
+        c.push(btn("rm", text::REMOVE, ButtonStyle::Danger));
         column("root", c)
     }
 

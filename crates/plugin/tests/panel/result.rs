@@ -333,7 +333,7 @@ fn save_proposes_the_picked_route_once() {
     let mut env = env_of(2);
     env.routes.pick('B');
     let mut m = shown();
-    assert_eq!(button(&m.tree(&env), "save").label, "Save B as route");
+    assert_eq!(button(&m.tree(&env), "save").label, "Save B");
     assert_eq!(m.act(&env, "save", UiAction::Press), [Effect::Save('B')]);
     env.routes.set_draft('B', "d1".into());
     assert_eq!(button(&m.tree(&env), "save").label, "Waiting for your yes");
@@ -503,7 +503,9 @@ fn the_lists_cells_are_leave_arrive_time_top_wind() {
     let n = find(&t, "routes").unwrap();
     for h in [
         ("columns", "3"),
-        ("heads", "Leave|Arrive about|Time|Top wind"),
+        ("heads", "Leave|Arrive|Time|Top wind"),
+        ("words", "Leave|Arrive about||top wind"),
+        ("look", "board"),
     ] {
         assert!(n.hints.iter().any(|(k, v)| k == h.0 && v == h.1), "{h:?}");
     }
@@ -517,19 +519,135 @@ fn the_lists_cells_are_leave_arrive_time_top_wind() {
         Some(Cell::Number((_, Quantity::SpeedKn)))
     ));
     assert!(r.detail.len() <= 6);
-    // the tag is mid-line: after the distance, first of the words
-    assert!(matches!(
-        r.detail[3],
-        Cell::Number((_, Quantity::DistanceNm))
-    ));
+    // then only what tells it apart
     assert!(
-        matches!(&r.detail[4], Cell::Text(t) if t.starts_with("quickest, ")),
+        matches!(&r.detail[3], Cell::Text(t) if t == "Quickest"),
         "{}",
         detail(&t, "routes", "A")
     );
     assert_eq!(list(&t, "routes").selected.as_deref(), Some("A"));
-    assert_eq!(button(&t, "save").label, "Save A as route");
+    assert_eq!(button(&t, "save").label, "Save A");
     assert_eq!(button(&t, "details").label, "Details");
+}
+
+/// What the line over the list says.
+fn over(env: &Env) -> String {
+    let t = page(env);
+    let UiKind::Text(x) = &find(&t, "primary").unwrap().kind else {
+        unreachable!()
+    };
+    x.text.clone()
+}
+
+#[test]
+fn what_the_routes_share_is_said_once_over_the_list() {
+    let env = env_of(2);
+    let far = format!("{:.1} nm", env.routes.all()[0].summary.distance_nm);
+    let clear = format!("All: {far}, way clear. Not for primary navigation");
+    let set = |f: &dyn Fn(&mut Found)| {
+        let mut env = env_of(1);
+        let mut r = found(result_summary(), T0 + H, 7);
+        f(&mut r);
+        env.routes.add(r).unwrap();
+        env
+    };
+    let same = set(&|f| f.summary.way = Way::Clear);
+    if same.routes.all()[0].summary.way == Way::Clear {
+        assert_eq!(over(&same), clear);
+        assert!(!detail(&page(&same), "routes", "B").contains("way clear"));
+    }
+    // one that is not clear says so itself, last, and is the marked one
+    let env = set(&|f| f.summary.way = Way::NotChecked);
+    assert_eq!(
+        over(&env),
+        format!("All: {far}. Not for primary navigation")
+    );
+    let t = page(&env);
+    let r = row_of(&t, "routes", "B");
+    assert_eq!(r.level, Level::Warning);
+    assert!(matches!(r.detail.last(), Some(Cell::Text(t)) if t.starts_with("Way not checked")));
+    // another distance: each says its own
+    let env = set(&|f| f.summary.distance_nm += 5.0);
+    assert!(!over(&env).contains(" nm"), "{}", over(&env));
+    assert!(detail(&page(&env), "routes", "A").contains(&far));
+}
+
+#[test]
+fn the_list_says_which_end_is_in_the_dark() {
+    let said = |codes: &[&str]| {
+        let mut env = env_of(1);
+        let mut r = found(result_summary(), T0 + H, 7);
+        r.summary.warnings = codes
+            .iter()
+            .map(|c| routing_plugin::job::WarningOut {
+                code: c.to_string(),
+                text: String::new(),
+                leg: None,
+                lat_deg: None,
+                lon_deg: None,
+                time_ms: match *c {
+                    "night-arrival" => r.summary.arrival_ms,
+                    _ => Some(r.summary.departure_ms),
+                },
+            })
+            .collect();
+        env.routes.add(r).unwrap();
+        let t = page(&env);
+        let level = row_of(&t, "routes", "B").level;
+        (detail(&t, "routes", "B"), level)
+    };
+    for (codes, want) in [
+        (&["night-departure"][..], "Leaves in the dark"),
+        (&["night-arrival"], "Arrives in the dark"),
+        (
+            &["night-arrival", "night-departure"],
+            "Leaves and arrives in the dark",
+        ),
+    ] {
+        let (line, level) = said(codes);
+        assert!(line.ends_with(want), "{line}");
+        assert_eq!(level, Level::Warning);
+    }
+    assert!(!said(&[]).0.contains("dark"));
+}
+
+#[test]
+fn the_details_say_a_dark_start_and_end_in_one_line() {
+    let env = env_one(|f| {
+        let (leave, arrive) = (f.summary.departure_ms, f.summary.arrival_ms);
+        f.summary.warnings = [("night-arrival", arrive), ("night-departure", Some(leave))]
+            .into_iter()
+            .map(|(code, time_ms)| routing_plugin::job::WarningOut {
+                code: code.into(),
+                text: code.into(),
+                leg: None,
+                lat_deg: None,
+                lon_deg: None,
+                time_ms,
+            })
+            .collect()
+    });
+    let words = words_on(&shown().tree(&env));
+    let dark: Vec<_> = words.iter().filter(|w| w.contains("dark")).collect();
+    assert_eq!(dark, ["Leaves and arrives in the dark"]);
+}
+
+#[test]
+fn the_list_goes_back_to_the_plan_and_keeps_its_lesser_actions_behind_the_dots() {
+    let env = env_of(3);
+    let mut m = shown();
+    let t = m.tree(&env);
+    assert_eq!(button(&t, "back").label, "‹ 3 routes");
+    let hidden: Vec<&str> = t
+        .children
+        .iter()
+        .filter(|n| n.hints.contains(&("nav".into(), "more".into())))
+        .map(|n| n.id.as_str())
+        .collect();
+    assert_eq!(hidden, ["compare", "removeA", "clear"]);
+    assert_eq!(ids(find(&t, "pin").unwrap()), ["save", "details", "edit"]);
+    m.act(&env, "back", UiAction::Press);
+    assert!(has(&m.tree(&env), "find") && has(&m.tree(&env), "backres"));
 }
 
 #[test]
@@ -542,7 +660,7 @@ fn a_route_that_is_short_has_no_arrival_in_the_list() {
     env.routes.add(r).unwrap();
     let t = page(&env);
     let d = detail(&t, "routes", "B");
-    assert!(d.contains("stops 3 nm short, wind forecast ends"), "{d}");
+    assert!(d.contains("Stops 3 nm short, wind forecast ends"), "{d}");
     assert!(matches!(&row_of(&t, "routes", "B").detail[1], Cell::Text(t) if t == "–"));
 }
 

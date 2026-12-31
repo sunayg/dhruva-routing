@@ -283,7 +283,7 @@ fn same_box(a: &Bbox, b: &Bbox) -> bool {
         && a.east_deg == b.east_deg
 }
 
-fn covers(area: &Bbox, at: LatLon) -> bool {
+pub(crate) fn covers(area: &Bbox, at: LatLon) -> bool {
     (area.south_deg..=area.north_deg).contains(&at.lat_deg)
         && (area.west_deg..=area.east_deg).contains(&at.lon_deg)
 }

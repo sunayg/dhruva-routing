@@ -30,15 +30,13 @@ pub struct DraftRoute {
     pub points: Vec<DraftPoint>,
 }
 
-/// What the route is called, so that saved trips do not look alike.
+/// What the route is called: where it goes and when it leaves, so that two
+/// routes to one place differ. The plugin is not told the person's time
+/// zone, so the time is UTC and says so.
 fn route_name(spec: &RunSpec) -> String {
-    let said = |n: &Option<String>| n.clone().filter(|n| !n.trim().is_empty());
-    match (said(&spec.from_name), said(&spec.end_name)) {
-        (Some(from), Some(to)) => text::route_between(&from, &to),
-        (None, Some(to)) => text::route_to(&to),
-        (Some(from), None) => text::route_from(&from),
-        (None, None) => text::route_to(&text::whole_minutes(spec.end.lat_deg, spec.end.lon_deg)),
-    }
+    let to = spec.end_name.clone().filter(|n| !n.trim().is_empty());
+    let to = to.unwrap_or_else(|| text::whole_minutes(spec.end.lat_deg, spec.end.lon_deg));
+    text::route_to(&to, spec.departure_ms)
 }
 
 /// The draft for a result of the request `spec`; `None` if there is no

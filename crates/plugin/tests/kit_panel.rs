@@ -27,6 +27,10 @@ const ALL: &[Permission] = &[
 const ME: &str = "org.dhruva.routing";
 const RUN_MS: i64 = T0 - 6 * 3_600_000;
 
+fn warnings(kit: &Kit) -> Vec<String> {
+    kit.warnings()
+}
+
 fn wasm_path(name: &str) -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
@@ -281,7 +285,7 @@ fn at_the_start_the_plan_is_set_and_the_layers_are_offered() {
     let kit = builder(&d.0).start().unwrap();
     assert_eq!(
         ids(&kit),
-        ["nowind", "byhand", "from", "to", "settings", "find"]
+        ["nowind", "byhand", "from", "to", "line", "settings", "find"]
     );
     let layers: Vec<_> = kit.offers().layers.iter().map(|l| l.id.as_str()).collect();
     assert_eq!(layers, ["route", "limits"]);
@@ -384,7 +388,7 @@ fn a_run_sets_the_run_panel_the_isochrones_then_the_result_and_the_route() {
     // the panel now shows the result
     assert_eq!(figure_titles(&kit), ["Arrive about", "Time", "Distance"]);
     assert!(texts(&kit).contains(&"Save as route".to_string()));
-    assert_eq!(kit.warnings(), Vec::<String>::new());
+    assert_eq!(warnings(&kit), Vec::<String>::new());
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
     assert!(kit.faults().is_empty());
 }
@@ -417,7 +421,11 @@ fn save_as_route_proposes_a_named_draft_with_etas_and_activates_nothing() {
     assert_eq!(drafts.len(), 1);
     match &drafts[0].proposal.data {
         ProposedData::NewNamedRoute(r) => {
-            assert!(r.name.starts_with("Weather route to "), "{}", r.name);
+            assert!(
+                r.name.starts_with("To ") && r.name.ends_with(" UTC"),
+                "{}",
+                r.name
+            );
             let names: Vec<_> = r.points.iter().filter_map(|p| p.name.as_deref()).collect();
             assert!(names.contains(&"Cowes, stop 12 h"), "{names:?}");
             assert_eq!(r.points[0].eta_ms, Some(T0));
@@ -692,7 +700,7 @@ fn a_picked_marks_name_is_shown_and_goes_into_the_request_and_the_draft() {
     press(&mut kit, "save");
     match &kit.drafts()[0].proposal.data {
         ProposedData::NewNamedRoute(r) => {
-            assert_eq!(r.name, "Weather route to Cowes");
+            assert!(r.name.starts_with("To Cowes, "), "{}", r.name);
         }
         other => panic!("{other:?}"),
     }
@@ -754,7 +762,7 @@ fn when_to_leave_is_a_page_the_app_takes() {
     kit.ui("routing", "when", UiAction::SetDateTime(T0 + 3_600_000))
         .unwrap();
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-    assert_eq!(kit.warnings(), Vec::<String>::new());
+    assert_eq!(warnings(&kit), Vec::<String>::new());
 }
 
 #[test]
@@ -767,7 +775,7 @@ fn a_boat_picked_from_the_list_is_kept() {
         kit.ui("routing", "speed", UiAction::SetNumber(6.5))
             .unwrap();
         assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-        assert_eq!(kit.warnings(), Vec::<String>::new());
+        assert_eq!(warnings(&kit), Vec::<String>::new());
     }
     let kit = builder(&d.0).start().unwrap();
     assert_eq!(line(&kit, "boat").as_deref(), Some("Motor boat 6.5 kn"));
@@ -786,7 +794,7 @@ fn the_wind_page_and_wind_by_hand_are_taken_by_the_app() {
     kit.ui("routing", "when", UiAction::SetDateTime(T0 + 3_600_000))
         .unwrap();
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-    assert_eq!(kit.warnings(), Vec::<String>::new());
+    assert_eq!(warnings(&kit), Vec::<String>::new());
     press(&mut kit, "back");
     leave_at(&mut kit, T0);
     press(&mut kit, "find");
@@ -803,7 +811,7 @@ fn limits_changed_on_their_page_are_kept_and_sent() {
         kit.ui("routing", "unknown", UiAction::SetBool(true))
             .unwrap();
         assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-        assert_eq!(kit.warnings(), Vec::<String>::new());
+        assert_eq!(warnings(&kit), Vec::<String>::new());
     }
     let mut kit = ready(&d);
     leave_at(&mut kit, T0);
@@ -819,7 +827,7 @@ fn every_page_is_taken_by_the_app_with_no_warning() {
     let mut kit = ready(&d);
     let fine = |kit: &Kit| {
         assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-        assert_eq!(kit.warnings(), Vec::<String>::new());
+        assert_eq!(warnings(kit), Vec::<String>::new());
     };
     kit.ui(
         "routing",
@@ -958,7 +966,7 @@ fn route_here_fills_to_and_opens_the_panel() {
         other => panic!("{other:?}"),
     }
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-    assert_eq!(kit.warnings(), Vec::<String>::new());
+    assert_eq!(warnings(&kit), Vec::<String>::new());
 }
 
 #[test]
@@ -1161,7 +1169,7 @@ fn routes_are_compared_picked_saved_and_removed_in_the_app() {
     let letters = || folder().all().iter().map(|f| f.letter).collect::<String>();
     let fine = |kit: &Kit| {
         assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-        assert_eq!(kit.warnings(), Vec::<String>::new());
+        assert_eq!(warnings(kit), Vec::<String>::new());
     };
     pick(&mut kit, "more", "compare");
     kit.ui("routing", "every", UiAction::SetChoice(0)).unwrap();

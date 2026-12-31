@@ -55,22 +55,21 @@ impl Model {
 
     /// The forecast's short name, told apart from the others listed.
     fn wind_name(&self, env: &Env, f: &ForecastInfo) -> String {
-        let all: Vec<&ForecastInfo> = env.all_winds().collect();
+        let all = env.listed_winds(&places_of(&self.plan, env));
         let at = all.iter().position(|x| x.field_id == f.field_id);
-        at.and_then(|i| forecast_names(&all).into_iter().nth(i))
+        at.and_then(|i| forecast_names(&all, &env.areas).into_iter().nth(i))
             .unwrap_or_default()
     }
 
     pub(super) fn wind_tree(&self, env: &Env) -> Node {
-        let all: Vec<&ForecastInfo> = env.all_winds().collect();
+        let all = env.listed_winds(&places_of(&self.plan, env));
         let mut list: Vec<UiRow> = all
             .iter()
-            .zip(forecast_names(&all))
-            .enumerate()
-            .map(|(i, (f, name))| {
+            .zip(forecast_names(&all, &env.areas))
+            .map(|(f, name)| {
                 let mut detail = age_and_end(f).to_vec();
-                // those past the first list do not cover the leaving time
-                let then = i >= env.forecasts.len();
+                // those of the second list do not cover the leaving time
+                let then = !env.forecasts.iter().any(|x| x.field_id == f.field_id);
                 if then {
                     detail.push(words(text::NO_WIND_THEN));
                 }
@@ -96,7 +95,13 @@ impl Model {
             (Wind::Forecast(f), _) => Some(format!("{FIELD}{}", f.field_id)),
             (Wind::Hand, _) => Some(HAND.to_string()),
             (Wind::Calm, _) => Some(NONE.to_string()),
-            (Wind::NotThen, WindPick::Field(id)) => Some(format!("{FIELD}{id}")),
+            (Wind::NotThen, WindPick::Field(id)) => {
+                let picked = env.all_winds().find(|f| &f.field_id == id);
+                let places = places_of(&self.plan, env);
+                let shown = picked.and_then(|f| env.covering(f, &places));
+                let id = shown.map_or(id, |f| &f.field_id);
+                Some(format!("{FIELD}{id}"))
+            }
             _ => None,
         };
         let mut c = vec![back(text::WIND)];

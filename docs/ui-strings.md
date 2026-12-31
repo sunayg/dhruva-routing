@@ -162,9 +162,7 @@
 | 7 | stops_short_of | stops 7 nm short, wind forecast ends |
 | 3 | wind_named | Wind ICON 06Z |
 | 6 | stops_short | Stops 7 nm short of Roscoff |
-| 3 | route_between | Cowes to Yarmouth |
-| 4 | route_to | Weather route to Yarmouth |
-| 4 | route_from | Weather route from Cowes |
+| 6 | route_to | To Yarmouth, Thu 00:00 UTC |
 | 2 | whole_minutes | 50°45′N 1°18′W |
 | 3 | apart | 1 h apart |
 | 3 | find_more | Find 4 more |
