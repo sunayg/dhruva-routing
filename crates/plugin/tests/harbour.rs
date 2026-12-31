@@ -181,7 +181,7 @@ fn an_end_by_the_world_map_coast_is_not_said_to_be_within_the_setting() {
     let s = run(&h, &spec((0.0, 0.0), (0.0, 3.0), ""));
     assert_eq!(
         s.message,
-        "The destination is too close to the world-map coast"
+        "The destination is too close to the rough coastline"
     );
 }
 

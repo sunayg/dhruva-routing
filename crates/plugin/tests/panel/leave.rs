@@ -18,7 +18,7 @@ fn when(m: &Model, env: &Env) -> (i64, Vec<(String, String)>) {
     let UiKind::DateTime(d) = &n.kind else {
         panic!("a date and time");
     };
-    assert_eq!(d.label, "Leave");
+    assert_eq!(d.label, "");
     (d.utc_ms, n.hints.clone())
 }
 
@@ -126,7 +126,8 @@ fn the_caption_says_how_long_or_why_not() {
     let mut m = on_page(&env);
     let end = T0 + 40 * H;
     let until = format!("Wind forecast until, <{end}>");
-    assert_eq!(caption_of(&m, &env), ("Now".into(), until.clone(), false));
+    // "Now" is on the button: not said again
+    assert_eq!(caption_of(&m, &env), (String::new(), until.clone(), false));
     pick(&mut m, &env, T0 + 30 * H);
     assert_eq!(
         caption_of(&m, &env),
@@ -137,7 +138,7 @@ fn the_caption_says_how_long_or_why_not() {
     assert_eq!(
         caption_of(&m, &env),
         (
-            "Leave before the wind ends, or pick other wind".into(),
+            "Leave sooner, or pick a longer forecast".into(),
             until,
             true
         )
@@ -156,6 +157,9 @@ fn the_caption_says_how_long_or_why_not() {
         caption_of(&m, &none),
         ("In 20 min".into(), String::new(), false)
     );
+    // Now with no end to the wind: nothing to say
+    pick(&mut m, &none, T0);
+    assert_eq!(ids(&m.tree(&none)), ["back", "when", "done"]);
 }
 
 #[test]

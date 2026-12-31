@@ -449,7 +449,7 @@ fn a_leg_flagged_base_map_only_says_the_coast_is_from_the_world_map() {
         .iter()
         .find(|w| w.code == "base-map-only")
         .unwrap_or_else(|| panic!("{:?}", s.warnings));
-    assert_eq!(w.text, "World-map coast: keep well off");
+    assert_eq!(w.text, "Rough coastline only. Keep well off.");
     // and not when the legs are charted
     let mut h = FakeHost::uniform_w();
     h.charts = Some(island_charts());

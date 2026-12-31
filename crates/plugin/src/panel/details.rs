@@ -216,7 +216,7 @@ fn hour_rows(f: &Found) -> Vec<UiRow> {
         };
         let mut detail = vec![Cell::Time(p.time_ms)];
         if let Some(tws) = p.tws_kn.filter(|_| s.wind_looked_at) {
-            detail.push(words(text::WIND));
+            detail.push(words(text::HOUR_WIND));
             detail.push(Cell::Number((tws, Quantity::SpeedKn)));
         }
         if unknown {
@@ -280,12 +280,7 @@ impl Model {
             c.push(self.switch());
         }
         if !of_many {
-            let compare = pick_row(
-                "compare",
-                text::COMPARE_TIMES,
-                vec![words(text::COMPARE_HINT)],
-                false,
-            );
+            let compare = pick_row("compare", text::COMPARE_TIMES, Vec::new(), false);
             c.push(rows("more", "", vec![compare], None).hint("opens", "more"));
         }
         c.extend(stops_at(s));

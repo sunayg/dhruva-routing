@@ -103,7 +103,7 @@ fn a_change_is_kept() {
     m.act(&env, "back", UiAction::Press);
     assert_eq!(
         detail(&m.tree(&env), "settings", "limits"),
-        "0.5 nm off land, Your chart's safety depth"
+        "0.5 nm off land, your chart's safety depth"
     );
 }
 

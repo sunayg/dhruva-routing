@@ -692,7 +692,7 @@ fn keep_switch(on: bool) {
     }
 }
 
-/// "Route here" on a tapped place: it is where to go, and the panel opens
+/// "Find route" on a tapped place: it is where to go, and the panel opens
 /// (`late`: a job took the press, and opened it then).
 fn route_here(command: &str, action: UiAction, late: bool) {
     let UiAction::SetPosition(place) = action else {

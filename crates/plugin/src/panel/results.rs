@@ -49,15 +49,14 @@ fn list_row(
         None => (words(text::NONE_HERE), words(text::NONE_HERE)),
     };
     let mut detail = vec![Cell::Time(s.departure_ms), arrive, time];
-    if let Some(tag) = tag {
-        detail.push(words(tag_word(tag)));
-    }
     detail.push(Cell::Number((s.distance_nm, Quantity::DistanceNm)));
     let short = short_of(s);
-    let mut rest = vec![match short {
+    // mid-line, after the distance
+    let mut rest: Vec<String> = tag.map(|t| tag_word(t).to_string()).into_iter().collect();
+    rest.push(match short {
         Some(nm) => text::stops_short_of(nm),
         None => way_short(&s.way),
-    }];
+    });
     if short.is_none() && arrives_dark(s) {
         rest.push(text::DARK_SHORT.to_string());
     }

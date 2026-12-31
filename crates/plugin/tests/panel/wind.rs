@@ -51,6 +51,9 @@ fn the_forecasts_have_their_age_and_end_and_hand_comes_last() {
     let t = m.tree(&env);
     assert_eq!(ids(&t), ["back", "winds", "note_saved"]);
     let l = list(&t, "winds");
+    // the back line names the page, so the list does not
+    assert_eq!(button(&t, "back").label, "‹ Wind");
+    assert_eq!(l.label, "");
     let names: Vec<_> = l.rows.iter().map(|r| r.title.as_str()).collect();
     assert_eq!(names, ["GFS 21Z", "ICON 18Z", "Set by hand"]);
     assert_eq!(l.selected.as_deref(), Some("field:gfs"));
@@ -161,7 +164,7 @@ fn no_wind_shows_the_block_and_the_way_out() {
         status_text(&t, "nowind"),
         "No wind forecast here. Get one from a weather plugin."
     );
-    assert_eq!(button(&t, "byhand").label, "Set the wind by hand");
+    assert_eq!(button(&t, "byhand").label, "Set wind");
     assert!(
         list(&t, "settings").rows.iter().all(|r| r.id != "wind"),
         "the block says it"
@@ -188,7 +191,7 @@ fn a_motor_boat_needs_no_wind() {
     assert_eq!(wind_of(&m, &env), WindSpec::None);
     open(&mut m, &env, "wind");
     let t = m.tree(&env);
-    assert_eq!(detail(&t, "winds", "none"), "A motor boat can go without");
+    assert_eq!(detail(&t, "winds", "none"), "Not needed for a motor boat");
     assert_eq!(list(&t, "winds").selected.as_deref(), Some("none"));
 }
 

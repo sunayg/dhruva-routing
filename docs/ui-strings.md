@@ -6,7 +6,7 @@
 | 2 | THE_BOAT | The boat |
 | 1 | THEN | Then |
 | 1 | TO | To |
-| 3 | ADD_STOP | Add a stop |
+| 1 | ADD_STOP | Stop |
 | 1 | REMOVE | Remove |
 | 1 | LEAVE | Leave |
 | 1 | BOAT | Boat |
@@ -15,13 +15,13 @@
 | 4 | BOAT_SAIL_40 | Sailing boat 40 ft |
 | 3 | BOAT_CAT_40 | Catamaran 40 ft |
 | 2 | BOAT_MOTOR | Motor boat |
-| 5 | SAME_SPEED | Same speed all the way |
+| 3 | SAME_SPEED | One steady speed |
 | 3 | FROM_FILE | From your file |
 | 1 | SPEED | Speed |
-| 14 | TYPICAL_SPEEDS | The sailing boats use typical speeds. For your own boat, open its polar file. |
+| 12 | TYPICAL_SPEEDS | These are typical speeds. For your own boat, open its polar file. |
 | 4 | motor_boat | Motor boat 6.5 kn |
-| 9 | LIMITS_UNREADABLE | Limits could not be read, using the usual ones |
-| 4 | OPEN_POLAR | Open a polar file |
+| 8 | LIMITS_UNREADABLE | Limits could not be read. Using the defaults. |
+| 3 | OPEN_POLAR | Open polar file |
 | 2 | YOUR_BOAT | Your boat |
 | 1 | WIND | Wind |
 | 2 | FIND_ROUTE | Find route |
@@ -30,11 +30,11 @@
 | 1 | NOW | Now |
 | 1 | DONE | Done |
 | 3 | WIND_UNTIL | Wind forecast until |
-| 9 | LEAVE_BEFORE_WIND_ENDS | Leave before the wind ends, or pick other wind |
+| 7 | LEAVE_BEFORE_WIND_ENDS | Leave sooner, or pick a longer forecast |
 | 5 | in_time | In 3 h 20 min |
 | 5 | AFTER_WIND | After the wind forecast ends |
 | 1 | LIMITS | Limits |
-| 4 | CHART_DEPTH | Your chart's safety depth |
+| 4 | CHART_DEPTH | your chart's safety depth |
 | 3 | KEEP_OFF_LAND | Keep off land |
 | 2 | LEAST_DEPTH | Least depth |
 | 6 | DEPTH_ZERO | 0 means your chart's safety depth |
@@ -43,7 +43,7 @@
 | 2 | USE_CURRENTS | Use currents |
 | 2 | USE_WAVES | Use waves |
 | 4 | off_land | 0.1 nm off land |
-| 5 | at_least_deep | At least 8 m deep |
+| 5 | at_least_deep | at least 8 m deep |
 | 3 | back | ‹ Your boat |
 | 5 | back_to_routes | Back to the 3 routes |
 | 9 | new_trip | New trip. This clears the 3 routes you found. |
@@ -61,12 +61,6 @@
 | 2 | SECOND_PLACE | Second place |
 | 2 | MOVE_IT | Move it |
 | 4 | WHY_NO_END | Pick where to go |
-| 6 | WHY_ON_LAND | Pick a place on the water |
-| 5 | stop_on_land | Stop 1 is on land |
-| 3 | WHY_TOO_SHALLOW | Pick deeper water |
-| 6 | WHY_TOO_CLOSE | Pick a place further off land |
-| 5 | stop_too_shallow | Stop 1 is too shallow |
-| 7 | stop_too_close | Stop 1 is too close to land |
 | 4 | WHY_STOP_UNSET | Pick the second place |
 | 3 | WHY_NO_START | No boat position |
 | 3 | GPS_OLD | No GPS fix |
@@ -82,23 +76,23 @@
 | 3 | mark_too_shallow | To: too shallow |
 | 5 | mark_too_close | To: too close to land |
 | 10 | NO_WIND_HERE | No wind forecast here. Get one from a weather plugin. |
-| 5 | SET_BY_HAND | Set the wind by hand |
+| 2 | SET_BY_HAND | Set wind |
 | 3 | WIND_BY_HAND | Set by hand |
 | 4 | hand_wind | 12 kn from 225° |
 | 1 | ENDS | ends |
 | 6 | SAME_WIND | The same wind all the way |
-| 6 | MOTOR_WITHOUT | A motor boat can go without |
-| 14 | SAVED_FORECASTS | Forecasts saved on this device. They do not need to be on the chart. |
+| 6 | MOTOR_WITHOUT | Not needed for a motor boat |
+| 11 | SAVED_FORECASTS | All forecasts on this device, shown on the chart or not. |
 | 2 | NO_WIND_USED | No wind |
 | 2 | NEEDS_WIND | Needs wind |
 | 2 | OTHER_LIMITS | Other limits |
 | 3 | UNKNOWN_BOAT | Pick your boat |
 | 5 | NO_WIND_THEN | No wind at that time |
-| 2 | BUSY | Already routing |
+| 4 | BUSY | Already finding a route |
 | 2 | CANNOT_START | Cannot start |
 | 2 | PICK_POLAR | Boat polar |
 | 4 | POLAR_BAD | Not a polar file |
-| 3 | POLAR_NOT_KEPT | Boat not kept |
+| 3 | POLAR_NOT_KEPT | Boat not saved |
 | 2 | LOADING_WEATHER | Loading weather… |
 | 2 | CHECKING_CHARTS | Checking charts… |
 | 6 | SEARCHING_CLOSER | Searching closer to land, takes minutes |
@@ -122,37 +116,36 @@
 | 3 | HEADS | Leave|Arrive about|Time|Top wind |
 | 1 | NONE_HERE | – |
 | 5 | routes_arrive | 4 routes, A arrives about |
-| 3 | ROUTE_PART_WAY | Route, part way |
-| 5 | routes_part_way | 4 routes, B part way |
+| 3 | ROUTE_PART_WAY | Route stops short |
+| 5 | routes_part_way | 4 routes, B stops short |
 | 4 | NOT_PRIMARY | Not for primary navigation |
-| 1 | QUICKEST | Quickest |
-| 2 | ARRIVES_FIRST | Arrives first |
-| 2 | LEAST_WIND | Least wind |
+| 1 | QUICKEST | quickest |
+| 2 | ARRIVES_FIRST | arrives first |
+| 2 | LEAST_WIND | least wind |
 | 2 | WAY_CLEAR_SHORT | way clear |
 | 2 | WAY_NOT_CHECKED_SHORT | not checked |
 | 4 | DARK_SHORT | arrives in the dark |
 | 2 | THAT_PLACE | that place |
 | 12 | WIND_ENDS_FIRST | The wind forecast ends first. Get a longer one, or leave earlier. |
-| 6 | USES_HAND_WIND | Uses wind you set by hand |
-| 4 | WIND_NOT_LOOKED | Wind not looked at |
+| 4 | USES_HAND_WIND | Wind set by hand |
+| 3 | WIND_NOT_LOOKED | Wind not checked |
 | 4 | ARRIVES_DARK | Arrives in the dark |
 | 4 | LEAVES_DARK | Leaves in the dark |
-| 6 | PAST_FORECAST | Some legs are past the forecast |
-| 6 | NEWER_WIND | There is a newer wind forecast |
+| 5 | PAST_FORECAST | Forecast ends before some legs |
+| 4 | NEWER_WIND | Newer wind forecast available |
 | 6 | USED_OLDER | This route used the older one |
 | 6 | ALL_USED_OLDER | These routes used the older one |
 | 3 | COMPARE_TIMES | Compare leaving times |
-| 7 | COMPARE_HINT | See if waiting gives a better trip |
-| 1 | COMPARE | Compare |
 | 2 | LEAVING_TIMES | Leaving times |
 | 2 | FIND_MORE_NONE | Find more |
-| 9 | NO_ROOM_FOR_MORE | No room for more before the wind forecast ends |
+| 7 | NO_ROOM_FOR_MORE | No later times: the wind forecast ends |
 | 2 | ANOTHER_FORECAST | Another forecast |
-| 13 | OTHER_CHANGES | For another boat, stop or limit, use Change. The new route joins these. |
+| 12 | OTHER_CHANGES | Use Change to add a route with another boat, stop or limit. |
 | 1 | LEFT | leave |
 | 2 | STRONGEST_WIND | Strongest wind |
 | 2 | WIND_USED | Wind used |
 | 1 | WIND_FROM | from |
+| 1 | HOUR_WIND | wind |
 | 3 | HOUR_BY_HOUR | Hour by hour |
 | 4 | CLOSE_TO_WIND | Close to the wind |
 | 3 | ACROSS_WIND | Across the wind |
@@ -166,7 +159,7 @@
 | 2 | route_letter | Route B |
 | 4 | duration | 7 h 5 min |
 | 6 | depth_unknown_short | depth not known for 5 nm |
-| 4 | stops_short_of | stops 7 nm short |
+| 7 | stops_short_of | stops 7 nm short, wind forecast ends |
 | 3 | wind_named | Wind ICON 06Z |
 | 6 | stops_short | Stops 7 nm short of Roscoff |
 | 3 | route_between | Cowes to Yarmouth |
@@ -183,11 +176,11 @@
 | 2 | THE_START | The start |
 | 2 | THE_DESTINATION | The destination |
 | 13 | end_bad | The boat is closer than 0.1 nm to land, or in shallow water |
-| 9 | end_by_world_map | The boat is too close to the world-map coast |
+| 9 | end_by_world_map | The boat is too close to the rough coastline |
 | 4 | not_found_named | 1 not found: Roscoff |
 | 6 | not_found | 1 not found: no way through |
 | 1 | CANCELLED | Cancelled |
-| 4 | BACKGROUND_STOP | Stopped: app in background |
+| 5 | BACKGROUND_STOP | Stopped when you left Dhruva |
 | 3 | NO_WAY | No way through |
 | 7 | TOO_BIG | Trip too long. Try a shorter one. |
 | 7 | GATE_FAILED | Could not pass one of your stops |
@@ -196,7 +189,7 @@
 | 2 | BAD_REQUEST | Bad request |
 | 7 | NO_ROUTE_TRY_AGAIN | Could not find a route. Try again. |
 | 5 | not_found_again | 2 not found. Try again. |
-| 5 | WORLD_MAP_COAST | World-map coast: keep well off |
+| 6 | WORLD_MAP_COAST | Rough coastline only. Keep well off. |
 | 6 | AREA_CUT | Forecast cut at pole or 180° |
 | 2 | NO_CURRENT | No currents |
 | 3 | NO_WAVES | No wave data |
@@ -223,11 +216,11 @@
 | 2 | GRID_INVALID | grid invalid |
 | 3 | STATE_NONE | No route yet |
 | 2 | STATE_FRESH | Route ready |
-| 4 | STATE_STALE | Forecast updated: compute again |
+| 4 | STATE_STALE | Newer forecast. Find again. |
 | 1 | PANEL_TITLE | Routing |
 | 3 | CMD_COMPUTE | Compute a route |
 | 2 | CMD_STATUS | Routing status |
-| 2 | ROUTE_HERE | Route here |
+| 2 | ROUTE_HERE | Find route |
 | 1 | ISOCHRONES | Isochrones |
 | 1 | LAYER_ROUTE | Route |
 | 1 | LAYER_LIMITS | Stops |
