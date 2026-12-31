@@ -184,6 +184,15 @@ pub const DETAILS: &str = "Details";
 pub const CHANGE: &str = "Change";
 pub const CLEAR: &str = "Clear";
 pub const CLEAR_ALL: &str = "Clear all";
+pub const UNDO: &str = "Undo";
+/// On the plan, after Clear.
+pub fn cleared(n: usize) -> String {
+    if n > 1 {
+        format!("{n} routes cleared")
+    } else {
+        "Route cleared".to_string()
+    }
+}
 pub const REMOVE_THIS: &str = "Remove this route";
 pub fn remove_letter(l: char) -> String {
     format!("Remove {l}")
@@ -723,6 +732,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("CHANGE", CHANGE),
         c("CLEAR", CLEAR),
         c("CLEAR_ALL", CLEAR_ALL),
+        c("UNDO", UNDO),
         c("REMOVE_THIS", REMOVE_THIS),
         c("FIND_AGAIN", FIND_AGAIN),
         c("FIND_ALL_AGAIN", FIND_ALL_AGAIN),

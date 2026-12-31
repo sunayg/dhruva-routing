@@ -287,23 +287,23 @@ impl Model {
         for (i, line) in more.enumerate() {
             c.push(status(&format!("warn{i}"), Level::Warning, line));
         }
-        // in sight, so above the facts and the long table
-        if env.lined.contains(&f.letter) {
-            c.push(self.switch());
-        }
-        if !of_many {
-            let compare = pick_row("compare", text::COMPARE_TIMES, Vec::new(), false);
-            c.push(rows("more", "", vec![compare], None).hint("opens", "more"));
-        }
         c.extend(stops_at(s));
         c.extend(wind_facts(f));
         // the forecast's licence asks for it to be named
         c.extend(super::wind::source_line("source", &s.wind.model));
+        if !of_many {
+            let compare = pick_row("compare", text::COMPARE_TIMES, Vec::new(), false);
+            c.push(rows("more", "", vec![compare], None).hint("opens", "more"));
+        }
         c.push(Node::new(
             "hours",
             UiKind::Section(text::HOUR_BY_HOUR.to_string()),
             vec![facts("hourrows", "", hour_rows(f))],
         ));
+        // how the chart draws it comes after what it is
+        if env.lined.contains(&f.letter) {
+            c.push(self.switch());
+        }
         c.push(if of_many {
             let id = format!("remove{}", f.letter);
             btn(&id, text::REMOVE_THIS, ButtonStyle::Danger)
@@ -356,10 +356,7 @@ impl Model {
                 return self.again(env, vec![f]);
             }
             ("more", UiAction::PickRow(_)) => self.view = View::Compare,
-            ("clear", UiAction::Press) => {
-                self.view = View::Plan;
-                return vec![Effect::Clear];
-            }
+            ("clear", UiAction::Press) => return self.clear_routes(env),
             _ => {}
         }
         Vec::new()

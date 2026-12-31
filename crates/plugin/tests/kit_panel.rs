@@ -913,9 +913,9 @@ fn the_marks_follow_the_route_the_restart_and_clear() {
     }
     let mut kit = builder(&d.0).start().unwrap();
     assert_eq!(marks(&kit), ["From", "To"]);
-    // after a restart nothing is planned
+    // the plan is kept over a restart too
     press(&mut kit, "clear");
-    assert!(kit.layer("limits").is_none(), "{:?}", marks(&kit));
+    assert_eq!(marks(&kit), ["To"]);
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }
 
@@ -1255,6 +1255,50 @@ fn the_chart_button_opens_the_panel_and_goes_with_clear() {
     assert!(kit.chart_buttons().is_empty());
     assert!(kit.layer("route").is_none());
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn undo_brings_the_cleared_routes_back_also_after_a_restart() {
+    let d = dir("kp-undo");
+    let mut kit = ready(&d);
+    run_job(&mut kit, 5);
+    press(&mut kit, "clear");
+    assert!(kit.layer("route").is_none());
+    press(&mut kit, "undo");
+    assert!(kit.layer("route").is_some());
+    assert_eq!(kit.chart_buttons().len(), 1);
+    assert!(find(&panel(&kit), "figures").is_some());
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+    drop(kit);
+    let kit = builder(&d.0).start().unwrap();
+    assert_eq!(kit.chart_buttons().len(), 1);
+}
+
+#[test]
+fn from_to_and_the_stops_are_still_there_after_a_restart() {
+    let d = dir("kp-plan");
+    let mut kit = ready(&d);
+    let place = |lat_deg, name: &str| {
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg,
+                lon_deg: -5.0,
+            },
+            name: Some(name.to_string()),
+        })
+    };
+    kit.ui("routing", "from", place(50.1, "Start")).unwrap();
+    kit.ui("routing", "to", place(50.3, "End")).unwrap();
+    kit.ui("routing", "addStop", place(50.2, "Halfway"))
+        .unwrap();
+    press(&mut kit, "back");
+    let before = format!("{:?}", panel(&kit));
+    for name in ["Start", "Halfway", "End"] {
+        assert!(before.contains(name), "{name}: {before}");
+    }
+    drop(kit);
+    let kit = builder(&d.0).start().unwrap();
+    assert_eq!(format!("{:?}", panel(&kit)), before);
 }
 
 /// Design §7: a run cut short leaves the plan.

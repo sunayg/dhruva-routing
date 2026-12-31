@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- From, To and the stops are kept when the app is closed.
+- **Undo** right after Clear or Clear all brings the routes back.
+- A route's page says the result first, then its settings.
 - Routes, places and chart buttons show only while the Routing panel is open, in
   an app that can do that.
 - Has its own icon in Dhruva: a path that splits in two. Needs a Dhruva

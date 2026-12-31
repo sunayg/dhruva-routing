@@ -334,7 +334,8 @@ impl WindId {
     }
 }
 
-/// The plan as kept while a run goes, in case it is cut short.
+/// The plan as kept in the folder: it is there after a restart, and after a
+/// run that was cut short.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedPlan {
     plan: Plan,
@@ -722,8 +723,10 @@ pub enum Effect {
     Remove(char),
     /// Propose the route as a draft.
     Save(char),
-    /// Take the run off the chart.
+    /// Take the routes off the chart.
     Clear,
+    /// Bring back what the last Clear took.
+    Unclear,
     /// Keep the Isochrones switch like this, and draw by it.
     Isochrones(bool),
 }
@@ -732,6 +735,8 @@ pub struct Model {
     plan: Plan,
     view: View,
     note: Option<(Level, String)>,
+    /// How many routes the press just before cleared: Undo is offered.
+    cleared: Option<usize>,
     motor_kn: f64,
     /// Which of [`GAPS_H`] is picked for comparing.
     every: usize,
@@ -932,11 +937,19 @@ fn words(s: &str) -> Cell {
 }
 
 impl Model {
+    /// Clear: the plan again, with Undo over it.
+    fn clear_routes(&mut self, env: &Env) -> Vec<Effect> {
+        self.view = View::Plan;
+        self.cleared = Some(env.routes.all().len());
+        vec![Effect::Clear]
+    }
+
     pub fn new() -> Model {
         Model {
             plan: Plan::default(),
             view: View::Plan,
             note: None,
+            cleared: None,
             motor_kn: MOTOR_KN,
             every: 1,
             isochrones: true,
@@ -995,6 +1008,7 @@ impl Model {
         self.plan.to_name = clean_name(name);
         self.plan.rows.clear();
         self.note = None;
+        self.cleared = None;
         self.view = View::Plan;
     }
 
@@ -1006,6 +1020,11 @@ impl Model {
         if self.plan.to.is_none() {
             self.restore(run);
         }
+        self.kept_plan(env)
+    }
+
+    /// The plan as it is, to keep.
+    pub fn kept_plan(&self, env: &Env) -> SavedPlan {
         let wind = match &self.plan.wind {
             WindPick::Field(id) => env.all_winds().find(|f| &f.field_id == id),
             _ => None,
@@ -1020,7 +1039,7 @@ impl Model {
         }
     }
 
-    /// The plan of a run that was cut short. `winds`: every forecast there
+    /// The plan as it was before the app was closed. `winds`: every forecast there
     /// is, to find the picked one under the id it has now.
     pub fn restore_plan(&mut self, saved: SavedPlan, winds: &[ForecastInfo]) {
         self.plan = saved.plan;
@@ -1228,8 +1247,18 @@ impl Model {
         if self.is_running() {
             return Vec::new();
         }
-        // a note goes at the next change
+        // a note goes at the next change, and so does Undo
         self.note = None;
+        let cleared = self.cleared.take();
+        if id == "undo" {
+            return match cleared {
+                Some(_) if env.routes.all().is_empty() => {
+                    self.view = View::Results;
+                    vec![Effect::Unclear]
+                }
+                _ => Vec::new(),
+            };
+        }
         if id == "back" || id == "done" {
             self.view = match self.view {
                 View::Details(_) | View::Compare => View::Results,

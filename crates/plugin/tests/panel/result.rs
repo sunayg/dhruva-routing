@@ -1192,6 +1192,45 @@ fn the_plan_of_a_cut_run_comes_back() {
     assert_eq!(after.why_off(&env).as_deref(), Some("Forecast gone"));
 }
 
+#[test]
+fn undo_is_offered_right_after_clear_and_gone_at_the_next_press() {
+    let mut env = env_of(3);
+    let mut m = shown();
+    assert_eq!(m.act(&env, "clear", UiAction::Press), [Effect::Clear]);
+    env.routes.clear();
+    let t = m.tree(&env);
+    assert_eq!(status_text(&t, "cleared"), "3 routes cleared");
+    assert_eq!(button(&t, "undo").label, "Undo");
+    assert_eq!(m.act(&env, "undo", UiAction::Press), [Effect::Unclear]);
+    let env = env_of(3);
+    assert!(has(&m.tree(&env), "routes"));
+
+    let mut m = shown();
+    m.act(&env, "clear", UiAction::Press);
+    let mut env = env;
+    env.routes.clear();
+    m.act(&env, "useboat", UiAction::Press);
+    assert!(!has(&m.tree(&env), "undo"));
+    assert!(m.act(&env, "undo", UiAction::Press).is_empty());
+}
+
+/// The result, what is wrong with it, its wind; then what can be set.
+#[test]
+fn a_route_says_its_result_before_its_settings() {
+    let mut env = env_of(1);
+    env.lined = vec!['A'];
+    let ids = ids(&shown().tree(&env));
+    let at = |id: &str| {
+        ids.iter()
+            .position(|x| x == id)
+            .unwrap_or_else(|| panic!("{id}"))
+    };
+    assert!(at("figures") < at("wind"));
+    assert!(at("wind") < at("more"));
+    assert!(at("hours") < at("isochrones"));
+    assert!(at("isochrones") < at("clear"));
+}
+
 /// After a restart the plan is empty, and Compare can still start a run.
 #[test]
 fn a_run_from_an_empty_plan_keeps_the_runs_places() {

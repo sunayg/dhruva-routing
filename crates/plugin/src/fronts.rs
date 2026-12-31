@@ -91,6 +91,12 @@ pub struct Fronts {
 }
 
 impl Fronts {
+    /// These lines, which the file does not have (Undo after Clear).
+    pub fn unsaved(mut self) -> Fronts {
+        self.changed = true;
+        self
+    }
+
     /// The lines of a route just found, in the place of those under its
     /// letter.
     pub fn put(&mut self, letter: char, found_ms: i64, fronts: &[Front]) {
