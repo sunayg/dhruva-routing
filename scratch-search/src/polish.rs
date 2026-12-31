@@ -13,7 +13,7 @@ const SLICE: f64 = 1.0 / 6.0;
 pub fn leg_key(a: LatLon, b: LatLon) -> [u64; 4] { [a.lat_deg.to_bits(), a.lon_deg.to_bits(), b.lat_deg.to_bits(), b.lon_deg.to_bits()] }
 
 #[derive(Clone, Copy)]
-struct At { t: f64, cost: f64 }
+struct At { t: f64, cost: f64, side: i8 }
 
 struct P<'a> {
     env: &'a Env<'a>,
@@ -36,13 +36,13 @@ impl P<'_> {
         let lower = from.cost + wait + gc_distance_nm(a, b) / self.vmax;
         if lower >= best { return None; }
         let stop = t0 + (best - from.cost - wait);
-        let o = self.env.leg(a, b, t0, SLICE, !own, self.hard && !own, false, stop)?;
+        let o = self.env.leg(a, b, t0, SLICE, !own, self.hard && !own, false, stop, from.side)?;
         if !own && o.t1 > self.env.wind.horizon_h() { return None; }
         let pen = if self.hard { 0.0 } else { 5.0 * o.over_h };
         let cost = from.cost + wait + (o.t1 - t0) + pen;
         if cost >= best { return None; }
         if !own && !self.open(a, b) { return None; }
-        Some(At { t: o.t1, cost })
+        Some(At { t: o.t1, cost, side: o.side })
     }
 
     fn shortcut(&mut self, pts: &mut Vec<LatLon>, waits: &mut Vec<f64>, dep: f64) {
@@ -52,10 +52,10 @@ impl P<'_> {
         // at most ~200 points to jump from
         let every = n.div_ceil(200);
         let from: Vec<bool> = (0..n).map(|i| i % every == 0 || waits[i] > 0.0).collect();
-        let mut at = vec![At { t: dep, cost: 0.0 }; n];
+        let mut at = vec![At { t: dep, cost: 0.0, side: 0 }; n];
         let mut par = vec![0usize; n];
         for j in 1..n {
-            let mut best = At { t: f64::INFINITY, cost: f64::INFINITY };
+            let mut best = At { t: f64::INFINITY, cost: f64::INFINITY, side: 0 };
             let mut bi = j - 1;
             if let Some(a) = self.go(pts[j - 1], pts[j], at[j - 1], waits[j - 1], true, f64::INFINITY) { best = a; }
             let mut tried = 0;
@@ -79,7 +79,7 @@ impl P<'_> {
     fn nudge(&mut self, pts: &mut [LatLon], waits: &[f64], dep: f64) {
         for _sweep in 0..3 {
             let mut moved = 0;
-            let mut here = At { t: dep, cost: 0.0 };
+            let mut here = At { t: dep, cost: 0.0, side: 0 };
             // whether the leg into the current point is one the route came with
             let mut own_in = true;
             for k in 1..pts.len().saturating_sub(1) {

@@ -3,7 +3,7 @@
 //! corridor against the chart map, prove the result.
 use crate::chartmap::{ChartMap, Leg, arc};
 use crate::host::{GIVE_UP_S, Host};
-use crate::sail::{Env, Wind, referee};
+use crate::sail::{Env, TURN_H, Wind, referee};
 use crate::world::World;
 use crate::fast::FastMap;
 use dhruva_plugin_protocol as p;
@@ -32,9 +32,11 @@ pub struct Params {
     pub strict: Option<bool>,
     /// draw tacks and gybes on the finished route
     pub tack: bool,
+    /// no search: the tack pass gets one straight line
+    pub straight: bool,
 }
 impl Default for Params {
-    fn default() -> Self { Params { weight: 1.0, sketch_div: 40.0, refine_div: 120.0, lmin: 0.05, coast_lmin: 0.25, corridor_steps: 2.0, trust_nm: 12.0, bucket_h: 1.0, gate: true, wait: false, polish: true, strict: None, tack: true } }
+    fn default() -> Self { Params { weight: 1.0, sketch_div: 40.0, refine_div: 120.0, lmin: 0.05, coast_lmin: 0.25, corridor_steps: 2.0, trust_nm: 12.0, bucket_h: 1.0, gate: true, wait: false, polish: true, strict: None, tack: true, straight: false } }
 }
 
 /// Labels, heap, cells, grids and chart blocks together.
@@ -174,7 +176,7 @@ impl Trust {
 }
 
 #[derive(Clone, Copy)]
-struct Label { at: LatLon, t: f64, parent: u32, key: (u64, u32), len: f32, pen: f32, is_end: bool }
+struct Label { at: LatLon, t: f64, parent: u32, key: (u64, u32), len: f32, pen: f32, side: i8, is_end: bool }
 
 /// `t_h`: hours as ordered (with penalties); `real_h` without.
 pub struct Found { pub route: Vec<LatLon>, pub waits: Vec<f64>, pub t_h: f64, pub real_h: f64 }
@@ -295,7 +297,7 @@ fn search(cx: &Ctx, mode: &mut Mode, st: &mut Stats, seen: &mut Vec<bool>) -> Ou
     let bucket = |t: f64| if bucketed { 2 * ((t - cx.dep_h) / width) as u32 } else { 0 };
     let l0 = cx.leg_len(cx.start);
     let key = (cx.key(cx.start, l0), 0);
-    labels.push(Label { at: cx.start, t: cx.dep_h, parent: u32::MAX, key, len: l0 as f32, pen: 0.0, is_end: false });
+    labels.push(Label { at: cx.start, t: cx.dep_h, parent: u32::MAX, key, len: l0 as f32, pen: 0.0, side: 0, is_end: false });
     cells.insert(key, (0.0, 0));
     heap.push(Reverse((0, 0)));
     let near_end = |p: LatLon, d: f64| gc_distance_nm(p, cx.start) < d || gc_distance_nm(p, cx.end) < d;
@@ -364,7 +366,9 @@ fn search(cx: &Ctx, mode: &mut Mode, st: &mut Stats, seen: &mut Vec<bool>) -> Ou
         let from = cond.from;
         let strict = cx.par.strict.unwrap_or(cx.wind.max_current_kn < 1.0) && matches!(mode, Mode::Refine { .. });
         // the last hop: strict, but for the last half mile any way there will do
-        let hop = |strict| match cx.sail(p, &cond, lab.t, brg_end, true, d_end, strict) { Step::To(_, t, len, pen) => Some((t, len, pen)), _ => None };
+        let turn = |side: i8| if lab.side != 0 && side != 0 && side != lab.side { TURN_H } else { 0.0 };
+        let end_wait = turn(cx.env.side(&cond, brg_end, true));
+        let hop = |strict| match cx.sail(p, &cond, lab.t + end_wait, brg_end, true, d_end, strict) { Step::To(_, t, len, pen) => Some((t, len, pen)), _ => None };
         if d_end <= 2.02 * l
             && let Some((t, len, pen)) = hop(strict).or_else(|| if d_end <= 0.5 { hop(false) } else { None })
             && len >= d_end - 1e-9
@@ -373,7 +377,7 @@ fn search(cx: &Ctx, mode: &mut Mode, st: &mut Stats, seen: &mut Vec<bool>) -> Ou
             if ok {
                 let id = labels.len() as u32;
                 let pen = f64::from(lab.pen) + pen;
-                labels.push(Label { at: cx.end, t, parent: idx, key: (0, 0), len: 0.0, pen: pen as f32, is_end: true });
+                labels.push(Label { at: cx.end, t, parent: idx, key: (0, 0), len: 0.0, pen: pen as f32, side: 0, is_end: true });
                 heap.push(Reverse(((t - cx.dep_h + pen).to_bits(), id)));
             }
         }
@@ -388,7 +392,7 @@ fn search(cx: &Ctx, mode: &mut Mode, st: &mut Stats, seen: &mut Vec<bool>) -> Ou
                 let key = (cx.key(p, l), 2 * (t - cx.dep_h) as u32 + 1);
                 if cells.get(&key).is_none_or(|c| c.0 > f) {
                     let id = labels.len() as u32;
-                    labels.push(Label { at: p, t, parent: idx, key, len: lab.len, pen: pen as f32, is_end: false });
+                    labels.push(Label { at: p, t, parent: idx, key, len: lab.len, pen: pen as f32, side: lab.side, is_end: false });
                     cells.insert(key, (f, id));
                     heap.push(Reverse((f.to_bits(), id)));
                 }
@@ -409,7 +413,8 @@ fn search(cx: &Ctx, mode: &mut Mode, st: &mut Stats, seen: &mut Vec<bool>) -> Ou
             if g.h[c].is_finite() { headings.push((gc_inverse(p, g.centre(c)).0, cx.wind.has_current)); }
         }
         for &(hdg, hold) in &headings {
-            let Some((q, t, _, pen)) = cx.step(p, &cond, lab.t, hdg, hold, l, strict) else { continue };
+            let side = cx.env.side(&cond, hdg, hold);
+            let Some((q, t, _, pen)) = cx.step(p, &cond, lab.t + turn(side), hdg, hold, l, strict) else { continue };
             let Some(qc) = g.cell(q) else { continue };
             let h_nm = g.h_at(q);
             if !h_nm.is_finite() { continue; }
@@ -431,7 +436,7 @@ fn search(cx: &Ctx, mode: &mut Mode, st: &mut Stats, seen: &mut Vec<bool>) -> Ou
                 }
             }
             let id = labels.len() as u32;
-            labels.push(Label { at: q, t, parent: idx, key, len: ql as f32, pen: pen as f32, is_end: false });
+            labels.push(Label { at: q, t, parent: idx, key, len: ql as f32, pen: pen as f32, side, is_end: false });
             cells.insert(key, (f, id));
             if bucketed { let b = first.entry(key.0).or_insert(f); *b = b.min(f); }
             heap.push(Reverse((f.to_bits(), id)));
@@ -483,14 +488,19 @@ pub struct Result_ {
     pub unpolished_h: f64,
     pub polished_h: f64,
     pub tacks: u32,
-    pub turns: u32,
+    pub cut: u32,
     pub untacked: u32,
     pub tack_s: f64,
 }
 
+impl Result_ {
+    fn empty() -> Result_ { Result_ { tacks: 0, cut: 0, untacked: 0, tack_s: 0.0, trust: Trust::default(), gate_s: 0.0, waits: vec![], polish_s: 0.0, unpolished_h: f64::NAN, polished_h: f64::NAN, route: None, arrival_h: f64::NAN, rounds: 0, stats: Stats::default(), note: String::new(), sketch: vec![], sketch_h: f64::NAN, corridor_nm: vec![], res: 0.0, prove_failures: 0, log: vec![] } }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn route(world: &World, env: Env, vmax: f64, host: &Host, chart: &mut ChartMap, start: LatLon, end: LatLon, dep_h: f64, par: Params) -> Result_ {
-    let mut out = rounds(world, env, true, vmax, host, chart, start, end, dep_h, par);
+    let mut out = if par.straight { Result_ { route: Some(vec![start, end]), waits: vec![0.0; 2], ..Result_::empty() } }
+        else { rounds(world, env, true, vmax, host, chart, start, end, dep_h, par) };
     let mut hard = true;
     if out.route.is_none() && env.limited() && host.t0.get().elapsed().as_secs_f64() < GIVE_UP_S {
         let first = out.note.clone();
@@ -537,9 +547,9 @@ pub fn route(world: &World, env: Env, vmax: f64, host: &Host, chart: &mut ChartM
         let t = std::time::Instant::now();
         let done = crate::tack::pass(&env, host, chart, &out.trust, &route, &out.waits, dep_h);
         out.tacks = done.tacks;
-        out.turns = done.turns;
+        out.cut = done.cut;
         out.untacked = done.untacked;
-        out.arrival_h = referee(&done.route, &done.waits, dep_h, &env).arrival_h + f64::from(done.turns) * crate::tack::TURN_H;
+        out.arrival_h = referee(&done.route, &done.waits, dep_h, &env).arrival_h;
         out.route = Some(done.route);
         out.waits = done.waits;
         out.tack_s = t.elapsed().as_secs_f64();
@@ -551,7 +561,7 @@ pub fn route(world: &World, env: Env, vmax: f64, host: &Host, chart: &mut ChartM
 fn rounds(world: &World, env: Env, hard: bool, vmax: f64, host: &Host, chart: &mut ChartMap, start: LatLon, end: LatLon, dep_h: f64, par: Params) -> Result_ {
     let wind = env.wind;
     let passage = gc_distance_nm(start, end);
-    let mut out = Result_ { tacks: 0, turns: 0, untacked: 0, tack_s: 0.0, trust: Trust::default(), gate_s: 0.0, waits: vec![], polish_s: 0.0, unpolished_h: f64::NAN, polished_h: f64::NAN, route: None, arrival_h: f64::NAN, rounds: 0, stats: Stats::default(), note: String::new(), sketch: vec![], sketch_h: f64::NAN, corridor_nm: vec![], res: 0.0, prove_failures: 0, log: vec![] };
+    let mut out = Result_::empty();
     let mut grow = 1.0;
     let mut grid = Grid::new(world, start, end, grow);
     let mut lmax_s = passage / par.sketch_div;

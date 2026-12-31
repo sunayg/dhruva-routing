@@ -4,7 +4,7 @@ use crate::sail::{Wind, grid_weather};
 use crate::world::World;
 use isochrone::geo::{LatLon, gc_distance_nm, gc_inverse};
 
-pub const NAMES: &str = "storm storm-changed hormuz seabreeze islands tide light long beat run";
+pub const NAMES: &str = "storm storm-changed hormuz seabreeze islands tide light long beat run beat-harbour run-harbour beat-strait run-strait beat-narrows run-narrows";
 
 pub struct Scenario { pub name: String, pub from: LatLon, pub to: LatLon, pub wind: Wind, pub changed: Option<Wind> }
 
@@ -156,6 +156,15 @@ pub fn get(world: &World, name: &str, stream: f64) -> Option<Scenario> {
             let from = if name == "beat" { 0.0 } else { 180.0 };
             let f = move |_: f64, _: f64, _: f64| blow(15.0, from);
             mk(ll(10.0, 65.0), ll(10.0 + 25.0 / 60.0, 65.0), grid_weather([7.0, 62.0, 14.0, 68.0], 0.5, 3.0, 8.0, &f, None), None)
+        }
+        // 15 kn from dead ahead or astern, close to shores with real dangers
+        "beat-harbour" | "run-harbour" | "beat-strait" | "run-strait" | "beat-narrows" | "run-narrows" => {
+            let (a, b) = if name.ends_with("harbour") { (ll(18.85, 72.80), ll(18.65, 72.82)) } else if name.ends_with("narrows") { (ll(40.03, 26.20), ll(40.11, 26.36)) } else { (ll(38.11, 24.15), ll(38.34, 23.98)) };
+            let ahead = gc_inverse(a, b).0;
+            let from = if name.starts_with("beat") { ahead } else { (ahead + 180.0) % 360.0 };
+            let f = move |_: f64, _: f64, _: f64| blow(15.0, from);
+            let (s, w) = (a.lat_deg.min(b.lat_deg).floor() - 2.0, a.lon_deg.min(b.lon_deg).floor() - 2.0);
+            mk(a, b, grid_weather([s, w, s + 6.0, w + 6.0], 0.5, 3.0, 8.0, &f, None), None)
         }
         "long" => {
             let (a, b) = (ll(-33.85, 18.35), ll(-8.05, -34.80));

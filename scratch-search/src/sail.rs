@@ -7,6 +7,11 @@ use polar::Polar;
 
 pub const T0: i64 = 1_798_761_600_000;
 pub const HOUR_MS: f64 = 3_600_000.0;
+/// Time lost when the wind changes side (a tack or a gybe).
+pub const TURN_H: f64 = 1.0 / 60.0;
+
+/// Which side the wind is on for this heading: 1 or -1 (0 is "none yet").
+pub fn side_of(hdg: f64, from: f64) -> i8 { if (hdg - from).rem_euclid(360.0) < 180.0 { 1 } else { -1 } }
 pub static DAYS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(16);
 fn days() -> i64 { DAYS.load(std::sync::atomic::Ordering::Relaxed) }
 
@@ -189,7 +194,9 @@ pub struct Cond { pub tws: f64, pub from: f64, pub cur: (f64, f64) }
 #[derive(Clone, Copy, Default)]
 pub struct LegOut { pub t1: f64, pub over_h: f64, pub motor_h: f64, pub clamped: u32, pub max_wind: f64, pub max_wave: f64, pub excess: f64, pub over_at: Option<(f64, f64, f64)>,
     /// (nm along, time) of the first slice counted in `clamped`
-    pub stuck: Option<(f64, f64)> }
+    pub stuck: Option<(f64, f64)>,
+    /// side at the end, and changes of side (each costs TURN_H, in `t1`)
+    pub side: i8, pub turns: u32 }
 
 impl Env<'_> {
     pub fn limited(&self) -> bool { self.max_wind.is_finite() || self.max_wave.is_finite() }
@@ -282,13 +289,19 @@ impl Env<'_> {
         }
         best
     }
-    /// Sail one great-circle leg from time t0 in slices. `strict`: fail where
+    /// The side of a course or heading here; none with a motor.
+    pub fn side(&self, c: &Cond, aim: f64, course: bool) -> i8 {
+        if self.motor > 0.0 { return 0; }
+        let h = if course && c.cur != (0.0, 0.0) { self.crab(c, aim, true).map_or(aim, |x| x.2) } else { aim };
+        side_of(h, c.from)
+    }
+    /// Sail one great-circle leg from time t0 in slices, coming in on `side`. `strict`: fail where
     /// the wind angle leaves 40..160 (or the course cannot be held), and, with
     /// `hard`, where a limit is broken. Gives up after time `stop`.
     #[allow(clippy::too_many_arguments)]
-    pub fn leg(&self, a: LatLon, b: LatLon, t0: f64, slice_h: f64, strict: bool, hard: bool, waves: bool, stop: f64) -> Option<LegOut> {
+    pub fn leg(&self, a: LatLon, b: LatLon, t0: f64, slice_h: f64, strict: bool, hard: bool, waves: bool, stop: f64, side: i8) -> Option<LegOut> {
         let (brg, d) = gc_inverse(a, b);
-        let mut o = LegOut { t1: t0, ..LegOut::default() };
+        let mut o = LegOut { t1: t0, side, ..LegOut::default() };
         let mut t = t0;
         let mut done = 0.0;
         while done < d - 1e-6 {
@@ -313,6 +326,14 @@ impl Env<'_> {
                 }
             };
             let v = v.max(0.1);
+            // a slice the boat cannot hold has no side of its own
+            if self.held(&c, brg, true) {
+                let now = self.side(&c, brg, true);
+                if now != 0 {
+                    if o.side != 0 && now != o.side { o.turns += 1; t += TURN_H; }
+                    o.side = now;
+                }
+            }
             let mut dt = slice_h;
             let last = done + v * dt >= d;
             if last { dt = (d - done) / v; }
@@ -339,7 +360,7 @@ impl Env<'_> {
 fn motor_on(e: &Env) -> bool { e.motor > 0.0 }
 
 #[derive(Default)]
-pub struct Refereed { pub arrival_h: f64, pub dist_nm: f64, pub clamped: u32, pub past: bool, pub past_h: f64, pub past_nm: f64,
+pub struct Refereed { pub turns: u32, pub arrival_h: f64, pub dist_nm: f64, pub clamped: u32, pub past: bool, pub past_h: f64, pub past_nm: f64,
     pub over_h: f64, pub motor_h: f64, pub wait_h: f64, pub max_wind: f64, pub max_wave: f64, pub excess: f64, pub over_at: Option<(f64, f64, f64)> }
 
 /// Sail the legs again in 5 minute slices; `dep_h` in hours after T0.
@@ -348,6 +369,7 @@ pub fn referee(route: &[LatLon], waits: &[f64], dep_h: f64, env: &Env) -> Refere
     let mut t = dep_h;
     let mut r = Refereed::default();
     let end = env.wind.fc_end_h;
+    let mut side = 0;
     for (i, l) in route.windows(2).enumerate() {
         let w = waits.get(i).copied().unwrap_or(0.0);
         if w > 0.0 {
@@ -365,7 +387,9 @@ pub fn referee(route: &[LatLon], waits: &[f64], dep_h: f64, env: &Env) -> Refere
             t += w;
         }
         let d = gc_distance_nm(l[0], l[1]);
-        let Some(o) = env.leg(l[0], l[1], t, 1.0 / 12.0, false, false, true, f64::INFINITY) else { continue };
+        let Some(o) = env.leg(l[0], l[1], t, 1.0 / 12.0, false, false, true, f64::INFINITY, side) else { continue };
+        side = o.side;
+        r.turns += o.turns;
         r.dist_nm += d;
         if o.t1 > end {
             r.past = true;
