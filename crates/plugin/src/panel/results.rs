@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Several routes of one trip, in one list.
 
-use super::details::{arrives_dark, newer_wind, short_of, top_wind};
+use super::details::{arrives_dark, leaves_dark, newer_wind, short_of, top_wind};
 use super::*;
 use crate::routes::{Found, Tag};
 use crate::way::Way;
@@ -31,14 +31,44 @@ fn wind_of_route(f: &Found) -> String {
     }
 }
 
-/// The second line's boat and wind are only for what tells routes apart.
-fn list_row(
-    f: &Found,
-    tag: Option<Tag>,
-    boats_differ: bool,
-    winds_differ: bool,
-    other_limits: bool,
-) -> UiRow {
+/// What the routes of a list have in common: said once, over it.
+struct Shared {
+    boat: bool,
+    wind: bool,
+    /// How far, as written.
+    far: Option<String>,
+}
+
+impl Shared {
+    fn of(all: &[Found]) -> Shared {
+        let far = |f: &Found| text::how_far(f.summary.distance_nm);
+        let first = &all[0];
+        Shared {
+            boat: all.iter().all(|f| f.boat == first.boat),
+            wind: all.iter().all(|f| wind_of_route(f) == wind_of_route(first)),
+            far: all.iter().all(|f| far(f) == far(first)).then(|| far(first)),
+        }
+    }
+
+    /// The line over the list. That the way is clear is said only when it is
+    /// so for all; a route whose way is not says so itself.
+    fn line(&self, all: &[Found]) -> String {
+        let clear = all
+            .iter()
+            .all(|f| f.summary.way == Way::Clear && short_of(&f.summary).is_none());
+        let what: Vec<String> = self
+            .far
+            .clone()
+            .into_iter()
+            .chain(clear.then(|| text::WAY_CLEAR_SHORT.to_string()))
+            .collect();
+        text::all_share(&what)
+    }
+}
+
+/// The figures, then only what tells this route apart. What is wrong with it
+/// comes last, in one cell: the app marks that one.
+fn list_row(f: &Found, tag: Option<Tag>, shared: &Shared, other_limits: bool) -> UiRow {
     let s = &f.summary;
     // a route that stops short arrives nowhere
     let (arrive, time) = match s.arrival_ms {
@@ -49,36 +79,47 @@ fn list_row(
         None => (words(text::NONE_HERE), words(text::NONE_HERE)),
     };
     let mut detail = vec![Cell::Time(s.departure_ms), arrive, time];
-    detail.push(Cell::Number((s.distance_nm, Quantity::DistanceNm)));
     let short = short_of(s);
-    // mid-line, after the distance
-    let mut rest: Vec<String> = tag.map(|t| tag_word(t).to_string()).into_iter().collect();
-    rest.push(match short {
-        Some(nm) => text::stops_short_of(nm),
-        None => way_short(&s.way),
-    });
-    if short.is_none() && arrives_dark(s) {
-        rest.push(text::DARK_SHORT.to_string());
+    let mut say = |t: &str| detail.push(words(t));
+    if let Some(t) = tag {
+        say(tag_word(t));
     }
-    if boats_differ {
-        rest.push(f.boat.clone());
+    if shared.far.is_none() {
+        say(&text::how_far(s.distance_nm));
     }
-    if winds_differ {
-        rest.push(if s.wind_looked_at {
+    if !shared.boat {
+        say(&f.boat);
+    }
+    if !shared.wind {
+        say(&if s.wind_looked_at {
             text::wind_named(&wind_of_route(f))
         } else {
             text::NO_WIND_USED.to_string()
         });
     }
     if other_limits {
-        rest.push(text::OTHER_LIMITS.to_string());
+        say(text::OTHER_LIMITS);
     }
-    detail.push(words(&rest.join(", ")));
+    let mut wrong = Vec::new();
+    match short {
+        Some(nm) => wrong.push(text::stops_short_of(nm)),
+        None if s.way != Way::Clear => wrong.push(way_short(&s.way)),
+        None => {}
+    }
+    match (leaves_dark(s), short.is_none() && arrives_dark(s)) {
+        (true, true) => wrong.push(text::DARK_BOTH.to_string()),
+        (true, false) => wrong.push(text::LEAVES_DARK.to_string()),
+        (false, true) => wrong.push(text::ARRIVES_DARK.to_string()),
+        (false, false) => {}
+    }
+    let warn = !wrong.is_empty();
+    if warn {
+        say(&wrong.join(", "));
+    }
     let top = match top_wind(s) {
         Some((kn, _)) => Cell::Number((kn, Quantity::SpeedKn)),
         None => words(text::NONE_HERE),
     };
-    let warn = short.is_some() || s.way != Way::Clear;
     UiRow {
         value: Some(top),
         ..pick_row(&f.letter.to_string(), &f.letter.to_string(), detail, warn)
@@ -89,23 +130,21 @@ impl Model {
     pub(super) fn list_tree(&self, env: &Env) -> Node {
         let all = env.routes.all();
         let picked = env.routes.picked();
-        let mut c = Vec::new();
+        let mut c = vec![back(&text::routes_count(all.len()))];
         if all.iter().any(|f| newer_wind(f, env).is_some()) {
             c.push(status("newer", Level::Warning, text::NEWER_WIND));
             c.push(caption("older", text::ALL_USED_OLDER));
             c.push(quiet("again", text::FIND_ALL_AGAIN));
         }
-        let boats_differ = all.iter().any(|f| f.boat != all[0].boat);
-        let winds_differ = all
-            .iter()
-            .any(|f| wind_of_route(f) != wind_of_route(&all[0]));
+        let shared = Shared::of(all);
+        c.push(caption("primary", &shared.line(all)));
         let tags = env.routes.tags();
         let list = all
             .iter()
             .map(|f| {
                 let tag = tags.iter().find(|(l, _)| *l == f.letter).map(|(_, t)| *t);
                 let other = env.limits.differ(&f.spec);
-                list_row(f, tag, boats_differ, winds_differ, other)
+                list_row(f, tag, &shared, other)
             })
             .collect();
         let selected = picked.map(|f| f.letter.to_string());
@@ -113,24 +152,21 @@ impl Model {
             rows("routes", "", list, selected)
                 .hint("columns", "3")
                 .hint("heads", text::HEADS)
+                .hint("words", text::WORDS)
+                .hint("look", "board")
                 // a tap on a route on the chart picks its row
                 .hint("chart", crate::layers::ROUTE),
         );
-        c.push(caption("primary", text::NOT_PRIMARY));
+        c.push(more(quiet("compare", text::COMPARE_TIMES)));
         if picked.is_some_and(|f| env.lined.contains(&f.letter)) {
-            c.push(self.switch());
+            c.push(more(self.switch()));
         }
-        c.push(quiet("compare", text::COMPARE_TIMES));
-        c.push(quiet("edit", text::CHANGE));
         if let Some(f) = picked {
             let id = format!("remove{}", f.letter);
-            c.push(btn(
-                &id,
-                &text::remove_letter(f.letter),
-                ButtonStyle::Danger,
-            ));
+            let label = text::remove_letter(f.letter);
+            c.push(more(btn(&id, &label, ButtonStyle::Danger)));
         }
-        c.push(quiet("clear", text::CLEAR_ALL));
+        c.push(more(btn("clear", text::CLEAR_ALL, ButtonStyle::Danger)));
         if let Some((level, t)) = &self.note {
             c.push(status("note", *level, t));
         }
@@ -144,7 +180,8 @@ impl Model {
                 }
             });
             let details = btn("details", text::DETAILS, ButtonStyle::Normal);
-            c.push(row("pin", vec![save, details]).hint("pin", "bottom"));
+            let edit = btn("edit", text::CHANGE, ButtonStyle::Normal);
+            c.push(row("pin", vec![save, details, edit]).hint("pin", "bottom"));
         }
         column("root", c)
     }

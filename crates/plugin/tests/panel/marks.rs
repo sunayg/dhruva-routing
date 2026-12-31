@@ -274,7 +274,7 @@ fn a_place_the_run_would_refuse_is_said_at_once() {
         env.bad = vec![(FIRST, why)];
         let t = m.tree(&env);
         assert!(!has(&t, "fromLand") && !has(&t, "toLand"));
-        assert_eq!(detail(&t, "stops", "stop0"), stop_line);
+        assert_eq!(detail(&t, "stops", "stop0"), format!("Cowes, {stop_line}"));
         assert_eq!(row_of(&t, "stops", "stop0").level, Level::Warning);
         assert_eq!(off_of(&t, "find").as_deref(), Some(""));
         assert_eq!(one(&m, &env, "stop0").label, format!("Cowes: {mark}"));

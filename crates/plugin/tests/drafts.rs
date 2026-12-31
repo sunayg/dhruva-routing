@@ -205,7 +205,7 @@ fn how_far_short_is_rounded_the_same_everywhere() {
     assert!(d.note.starts_with("4 nm short · "), "{}", d.note);
     assert_eq!(
         routing_plugin::text::stops_short_of(3.4),
-        "stops 4 nm short, wind forecast ends"
+        "Stops 4 nm short, wind forecast ends"
     );
 }
 

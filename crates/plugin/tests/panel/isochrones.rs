@@ -83,11 +83,12 @@ fn one_route_has_it_right_under_the_warnings() {
 }
 
 #[test]
-fn the_list_has_it_after_not_for_primary_navigation() {
+fn the_list_has_it_behind_the_dots() {
     let env = env_of(2, &['A']);
     let mut m = results();
     let t = m.tree(&env);
-    assert_eq!(at(&t, "isochrones"), at(&t, "primary") + 1);
+    let n = &t.children[at(&t, "isochrones")];
+    assert!(n.hints.contains(&("nav".into(), "more".into())));
     // the same switch on the route's own page
     m.act(&env, "isochrones", UiAction::SetBool(false));
     assert_eq!(switch(&m.tree(&env)), Some(false));

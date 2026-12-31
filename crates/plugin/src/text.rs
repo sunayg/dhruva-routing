@@ -14,7 +14,7 @@ pub const FROM: &str = "From";
 pub const THE_BOAT: &str = "The boat";
 pub const THEN: &str = "Then";
 pub const TO: &str = "To";
-pub const ADD_STOP: &str = "Stop";
+pub const ADD_STOP: &str = "Add stop";
 pub const REMOVE: &str = "Remove";
 pub const LEAVE: &str = "Leave";
 pub const BOAT: &str = "Boat";
@@ -174,7 +174,7 @@ pub const SAVE_PART: &str = "Save this part";
 pub const IN_DRAFTS: &str = "Waiting for your yes";
 pub const SAVED: &str = "Saved";
 pub fn save_letter(l: char) -> String {
-    format!("Save {l} as route")
+    format!("Save {l}")
 }
 pub const DETAILS: &str = "Details";
 pub const CHANGE: &str = "Change";
@@ -197,7 +197,9 @@ pub const FORECAST_ENDS: &str = "Forecast ends";
 pub const TIME: &str = "Time";
 pub const DISTANCE: &str = "Distance";
 /// The list's headings.
-pub const HEADS: &str = "Leave|Arrive about|Time|Top wind";
+pub const HEADS: &str = "Leave|Arrive|Time|Top wind";
+/// The same, before each figure where the columns do not fit.
+pub const WORDS: &str = "Leave|Arrive about||top wind";
 /// In a column that has nothing to say.
 pub const NONE_HERE: &str = "–";
 /// "7 h 5 min"; past two days the minutes say nothing.
@@ -217,21 +219,38 @@ pub fn routes_part_way(n: usize, picked: char) -> String {
     format!("{n} routes, {picked} stops short")
 }
 pub const NOT_PRIMARY: &str = "Not for primary navigation";
+/// Over the list: what every route of it has, then the notice.
+pub fn all_share(what: &[String]) -> String {
+    if what.is_empty() {
+        NOT_PRIMARY.to_string()
+    } else {
+        format!("All: {}. {NOT_PRIMARY}", what.join(", "))
+    }
+}
+/// "4.6 nm", as the app writes it.
+pub fn how_far(nm: f64) -> String {
+    format!("{nm:.1} nm")
+}
+pub fn routes_count(n: usize) -> String {
+    format!("{n} routes")
+}
 pub const OTHER_LIMITS: &str = "Other limits";
-pub const QUICKEST: &str = "quickest";
-pub const ARRIVES_FIRST: &str = "arrives first";
-pub const LEAST_WIND: &str = "least wind";
+pub const QUICKEST: &str = "Quickest";
+pub const ARRIVES_FIRST: &str = "Arrives first";
+pub const LEAST_WIND: &str = "Least wind";
 pub const WAY_CLEAR_SHORT: &str = "way clear";
-pub const WAY_NOT_CHECKED_SHORT: &str = "not checked";
+pub const WAY_NOT_CHECKED_SHORT: &str = "Way not checked";
 pub fn depth_unknown_short(nm: f64) -> String {
-    format!("depth not known for {} nm", whole_nm(nm))
+    format!("Depth not known for {} nm", whole_nm(nm))
 }
 /// A route of the list that stops short, and why: the only cause there is
 /// today is that the wind forecast ends (status `forecast-ended`).
 pub fn stops_short_of(nm: f64) -> String {
-    format!("stops {} nm short, wind forecast ends", whole_nm(nm))
+    format!("Stops {} nm short, wind forecast ends", whole_nm(nm))
 }
-pub const DARK_SHORT: &str = "arrives in the dark";
+pub const DARK_BOTH: &str = "Leaves and arrives in the dark";
+/// Mid-line, of one stop.
+pub const DARK_AT_STOP: &str = "arrives in the dark";
 pub fn wind_named(name: &str) -> String {
     format!("Wind {name}")
 }
@@ -708,6 +727,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("TIME", TIME),
         c("DISTANCE", DISTANCE),
         c("HEADS", HEADS),
+        c("WORDS", WORDS),
         c("NONE_HERE", NONE_HERE),
         ("routes_arrive", routes_arrive(4, 'A')),
         c("ROUTE_PART_WAY", ROUTE_PART_WAY),
@@ -718,7 +738,8 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("LEAST_WIND", LEAST_WIND),
         c("WAY_CLEAR_SHORT", WAY_CLEAR_SHORT),
         c("WAY_NOT_CHECKED_SHORT", WAY_NOT_CHECKED_SHORT),
-        c("DARK_SHORT", DARK_SHORT),
+        c("DARK_BOTH", DARK_BOTH),
+        c("DARK_AT_STOP", DARK_AT_STOP),
         c("THAT_PLACE", THAT_PLACE),
         c("WIND_ENDS_FIRST", WIND_ENDS_FIRST),
         c("USES_HAND_WIND", USES_HAND_WIND),
@@ -872,6 +893,12 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("hours_min", hours_min(7, 28)),
         ("forecast_name", forecast_name("GFS 0.25°", 6)),
         ("finding_route", finding_route(2, 4)),
+        ("routes_count", routes_count(5)),
+        ("how_far", how_far(4.6)),
+        (
+            "all_share",
+            all_share(&[how_far(4.6), WAY_CLEAR_SHORT.to_string()]),
+        ),
         ("routes_found", routes_found(4)),
         ("area_to", area_to("GFS 06Z", Edge::North, 42.0)),
         (

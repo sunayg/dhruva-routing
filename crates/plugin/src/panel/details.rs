@@ -53,6 +53,10 @@ pub(super) fn arrives_dark(s: &Summary) -> bool {
         .is_some_and(|at| dark_at(s, "night-arrival", at))
 }
 
+pub(super) fn leaves_dark(s: &Summary) -> bool {
+    dark_at(s, "night-departure", s.departure_ms)
+}
+
 /// Warnings as lines. Those that hold a time are said without it, and those
 /// the check line already says are left out.
 fn warning_lines(s: &Summary) -> Vec<String> {
@@ -126,7 +130,7 @@ fn stops_at(s: &Summary) -> Option<Node> {
                 Cell::Time((p.time_ms + stay_s * 1000).max(round_5_min(p.time_ms))),
             ];
             if dark_at(s, "night-arrival", p.time_ms) {
-                detail.push(words(text::DARK_SHORT));
+                detail.push(words(text::DARK_AT_STOP));
             }
             let name = p.name.clone().unwrap_or_else(|| text::default_stop(i + 1));
             UiRow {

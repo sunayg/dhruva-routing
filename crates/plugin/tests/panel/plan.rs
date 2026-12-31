@@ -14,10 +14,13 @@ fn the_plan_is_one_list_from_top_to_bottom() {
     let env = ready_env();
     let mut m = Model::new();
     let t = m.tree(&env);
-    assert_eq!(ids(&t), ["from", "to", "settings", "find"]);
+    assert_eq!(ids(&t), ["from", "to", "line", "settings", "find"]);
     set_to(&mut m, &env);
     let t = m.tree(&env);
-    assert_eq!(ids(&t), ["from", "to", "addStop", "settings", "find"]);
+    assert_eq!(
+        ids(&t),
+        ["from", "to", "addStop", "line", "settings", "find"]
+    );
     let rows: Vec<_> = list(&t, "settings")
         .rows
         .iter()
@@ -192,7 +195,7 @@ fn a_place_on_land_is_said_on_its_line() {
     for id in ["fromLand", "toLand"] {
         assert_eq!(status_text(&t, id), "On land. Pick a place on the water");
     }
-    assert_eq!(detail(&t, "stops", "stop0"), "On land. Move it");
+    assert_eq!(detail(&t, "stops", "stop0"), "Point 1, On land. Move it");
     assert_eq!(row_of(&t, "stops", "stop0").level, Level::Warning);
 }
 

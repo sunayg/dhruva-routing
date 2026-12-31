@@ -30,7 +30,7 @@ const RUN_MS: i64 = T0 - 6 * 3_600_000;
 /// The kit's warnings, but for hints newer than the kit pinned here. Drop
 /// the filter once the pinned kit knows them.
 fn warnings(kit: &Kit) -> Vec<String> {
-    let newer = ["\"nav\"", "\"look\""];
+    let newer = ["\"nav\"", "\"look\"", "\"words\""];
     let mut all = kit.warnings();
     all.retain(|w| !(w.ends_with("is not known") && newer.iter().any(|h| w.contains(h))));
     all
@@ -290,7 +290,7 @@ fn at_the_start_the_plan_is_set_and_the_layers_are_offered() {
     let kit = builder(&d.0).start().unwrap();
     assert_eq!(
         ids(&kit),
-        ["nowind", "byhand", "from", "to", "settings", "find"]
+        ["nowind", "byhand", "from", "to", "line", "settings", "find"]
     );
     let layers: Vec<_> = kit.offers().layers.iter().map(|l| l.id.as_str()).collect();
     assert_eq!(layers, ["route", "limits"]);

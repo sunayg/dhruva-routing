@@ -912,6 +912,16 @@ fn rows(id: &str, label: &str, list: Vec<UiRow>, selected: Option<String>) -> No
     )
 }
 
+/// Behind the header's ⋯: for what is seldom pressed.
+fn more(n: Node) -> Node {
+    n.hint("nav", "more")
+}
+
+/// A line between two parts of a page.
+fn line(id: &str) -> Node {
+    node(id, UiKind::Divider)
+}
+
 /// Lines that only tell: there is nothing to press.
 fn facts(id: &str, label: &str, list: Vec<UiRow>) -> Node {
     rows(id, label, list, None).hint("look", "facts")
