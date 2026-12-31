@@ -140,7 +140,8 @@ fn panel_text(kit: &Kit) -> String {
 
 fn has_node(kit: &Kit, id: &str) -> bool {
     fn walk(n: &UiNode, id: &str) -> bool {
-        n.id == id || n.children.iter().any(|c| walk(c, id))
+        // Past the # is what makes an id new for each route found.
+        n.id.split('#').next() == Some(id) || n.children.iter().any(|c| walk(c, id))
     }
     walk(&kit.panel("routing").unwrap(), id)
 }
