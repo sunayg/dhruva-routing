@@ -707,9 +707,10 @@ fn quiet(id: &str, label: &str) -> Node {
     btn(id, label, ButtonStyle::Normal).hint("look", "quiet")
 }
 
-/// The page's title, which goes back to the plan.
+/// The page's title, which goes back to the plan. The hint lets the app draw
+/// it as its own way back, in the header.
 fn back(title: &str) -> Node {
-    quiet("back", &text::back(title))
+    quiet("back", &text::back(title)).hint("nav", "back")
 }
 
 /// A button that saves the picked route. The hint lets the app save at once
