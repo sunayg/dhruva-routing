@@ -3,6 +3,7 @@
 
 use super::*;
 use routing_plugin::job::BoatSpec;
+use routing_plugin::panel::Miss;
 
 /// Every page, with as much on it as it can have.
 fn every_page() -> Vec<(&'static str, Node)> {
@@ -109,5 +110,60 @@ fn every_page_reads_without_hints() {
     }
     for (page, t) in every_page() {
         check(page, &t);
+    }
+}
+
+/// Every page asks the app to draw on the chart only while the panel is
+/// open: one hint, on the root of the tree and nowhere below it.
+#[test]
+fn every_page_asks_to_be_on_the_chart_only_while_open() {
+    fn below(page: &str, n: &Node) {
+        for c in &n.children {
+            assert!(
+                c.hints.iter().all(|(k, _)| k != "on-chart"),
+                "{page}: {}",
+                c.id
+            );
+            below(page, c);
+        }
+    }
+    let mut pages = every_page();
+
+    let mut m = Model::new();
+    m.start_run(1);
+    pages.push(("running", m.tree(&ready_env())));
+
+    let env = result::env_of(2);
+    let mut m = result::shown();
+    pages.push(("one route", m.tree(&result::env_of(1))));
+    pages.push(("list", m.tree(&env)));
+    pages.push(("routes gone", m.tree(&ready_env())));
+    m.act(&env, "details", UiAction::Press);
+    pages.push(("details", m.tree(&env)));
+    pages.push(("details gone", m.tree(&ready_env())));
+    let env = result::env_of(1);
+    let mut m = result::shown();
+    m.act(&env, "more", UiAction::PickRow("compare".into()));
+    pages.push(("compare", m.tree(&env)));
+    assert!(has(&pages.last().unwrap().1, "every"), "the compare page");
+
+    let mut m = Model::new();
+    let miss = Miss {
+        status: "blocked".into(),
+        message: "No way through".into(),
+        detail: None,
+    };
+    m.finish(false, &[miss], false);
+    pages.push(("problem", m.tree(&ready_env())));
+
+    for (page, t) in &pages {
+        let said: Vec<&str> = t
+            .hints
+            .iter()
+            .filter(|(k, _)| k == "on-chart")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(said, ["while-open"], "{page}");
+        below(page, t);
     }
 }

@@ -28,7 +28,7 @@ fn found(mut s: Summary, departure_ms: i64, hours: i64) -> Found {
 }
 
 /// `n` routes, leaving 3 h apart, each a little slower.
-fn env_of(n: i64) -> Env {
+pub(super) fn env_of(n: i64) -> Env {
     let mut env = ready_env();
     let s = result_summary();
     for i in 0..n {
@@ -48,7 +48,7 @@ fn env_one(f: impl FnOnce(&mut Found)) -> Env {
     env
 }
 
-fn shown() -> Model {
+pub(super) fn shown() -> Model {
     let mut m = Model::new();
     m.finish(true, &[], false);
     m

@@ -1267,7 +1267,14 @@ impl Model {
 
     // -------------------------------------------------------------- trees
 
+    /// What the plugin draws on the chart belongs to this panel: the hint on
+    /// the root, of every page, asks the app to show it only while the panel
+    /// is open.
     pub fn tree(&self, env: &Env) -> Node {
+        self.page(env).hint("on-chart", "while-open")
+    }
+
+    fn page(&self, env: &Env) -> Node {
         self.warned.set(false);
         match &self.view {
             View::Plan => self.plan_tree(env),
