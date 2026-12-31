@@ -218,16 +218,18 @@ pub fn routes_part_way(n: usize, picked: char) -> String {
 }
 pub const NOT_PRIMARY: &str = "Not for primary navigation";
 pub const OTHER_LIMITS: &str = "Other limits";
-pub const QUICKEST: &str = "Quickest";
-pub const ARRIVES_FIRST: &str = "Arrives first";
-pub const LEAST_WIND: &str = "Least wind";
+pub const QUICKEST: &str = "quickest";
+pub const ARRIVES_FIRST: &str = "arrives first";
+pub const LEAST_WIND: &str = "least wind";
 pub const WAY_CLEAR_SHORT: &str = "way clear";
 pub const WAY_NOT_CHECKED_SHORT: &str = "not checked";
 pub fn depth_unknown_short(nm: f64) -> String {
     format!("depth not known for {} nm", whole_nm(nm))
 }
+/// A route of the list that stops short, and why: the only cause there is
+/// today is that the wind forecast ends (status `forecast-ended`).
 pub fn stops_short_of(nm: f64) -> String {
-    format!("stops {} nm short", whole_nm(nm))
+    format!("stops {} nm short, wind forecast ends", whole_nm(nm))
 }
 pub const DARK_SHORT: &str = "arrives in the dark";
 pub fn wind_named(name: &str) -> String {

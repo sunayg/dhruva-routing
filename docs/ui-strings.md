@@ -119,9 +119,9 @@
 | 3 | ROUTE_PART_WAY | Route stops short |
 | 5 | routes_part_way | 4 routes, B stops short |
 | 4 | NOT_PRIMARY | Not for primary navigation |
-| 1 | QUICKEST | Quickest |
-| 2 | ARRIVES_FIRST | Arrives first |
-| 2 | LEAST_WIND | Least wind |
+| 1 | QUICKEST | quickest |
+| 2 | ARRIVES_FIRST | arrives first |
+| 2 | LEAST_WIND | least wind |
 | 2 | WAY_CLEAR_SHORT | way clear |
 | 2 | WAY_NOT_CHECKED_SHORT | not checked |
 | 4 | DARK_SHORT | arrives in the dark |
@@ -159,7 +159,7 @@
 | 2 | route_letter | Route B |
 | 4 | duration | 7 h 5 min |
 | 6 | depth_unknown_short | depth not known for 5 nm |
-| 4 | stops_short_of | stops 7 nm short |
+| 7 | stops_short_of | stops 7 nm short, wind forecast ends |
 | 3 | wind_named | Wind ICON 06Z |
 | 6 | stops_short | Stops 7 nm short of Roscoff |
 | 3 | route_between | Cowes to Yarmouth |

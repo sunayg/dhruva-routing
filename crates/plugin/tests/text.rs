@@ -131,6 +131,9 @@ fn the_shorter_wording() {
         (t::HOUR_WIND, "wind"),
         (t::WIND, "Wind"),
         (t::ROUTE_PART_WAY, "Route stops short"),
+        (t::QUICKEST, "quickest"),
+        (t::ARRIVES_FIRST, "arrives first"),
+        (t::LEAST_WIND, "least wind"),
         (
             t::LIMITS_UNREADABLE,
             "Limits could not be read. Using the defaults.",
@@ -148,6 +151,10 @@ fn the_shorter_wording() {
         "The boat is too close to the rough coastline"
     );
     assert_eq!(t::at_least_deep(8.0), "at least 8 m deep");
+    assert_eq!(
+        t::stops_short_of(47.0),
+        "stops 47 nm short, wind forecast ends"
+    );
 }
 
 #[test]

@@ -517,7 +517,16 @@ fn the_lists_cells_are_leave_arrive_time_top_wind() {
         Some(Cell::Number((_, Quantity::SpeedKn)))
     ));
     assert!(r.detail.len() <= 6);
-    assert!(detail(&t, "routes", "A").contains("Quickest"));
+    // the tag is mid-line: after the distance, first of the words
+    assert!(matches!(
+        r.detail[3],
+        Cell::Number((_, Quantity::DistanceNm))
+    ));
+    assert!(
+        matches!(&r.detail[4], Cell::Text(t) if t.starts_with("quickest, ")),
+        "{}",
+        detail(&t, "routes", "A")
+    );
     assert_eq!(list(&t, "routes").selected.as_deref(), Some("A"));
     assert_eq!(button(&t, "save").label, "Save A as route");
     assert_eq!(button(&t, "details").label, "Details");
@@ -533,7 +542,7 @@ fn a_route_that_is_short_has_no_arrival_in_the_list() {
     env.routes.add(r).unwrap();
     let t = page(&env);
     let d = detail(&t, "routes", "B");
-    assert!(d.contains("stops 3 nm short"), "{d}");
+    assert!(d.contains("stops 3 nm short, wind forecast ends"), "{d}");
     assert!(matches!(&row_of(&t, "routes", "B").detail[1], Cell::Text(t) if t == "–"));
 }
 
