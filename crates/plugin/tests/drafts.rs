@@ -50,7 +50,7 @@ fn stops_are_named_with_their_stay_and_every_point_has_a_time() {
 fn the_draft_has_a_name_and_a_short_note() {
     let s = stop_summary();
     let d = draft(&s).unwrap();
-    assert_eq!(d.name, "Weather route to 49°59′N 3°27′W");
+    assert_eq!(d.name, "To 49°59′N 3°27′W, Fri 00:00 UTC");
     assert!(d.note.starts_with(char::is_numeric), "{}", d.note);
     assert!(d.note.contains(" min · "), "{}", d.note);
     assert!(d.note.chars().count() <= MAX_NOTE_CHARS);
@@ -128,25 +128,29 @@ fn name_of(from: Option<&str>, to: Option<&str>, end: (f64, f64)) -> String {
     route_draft(&stop_summary(), &spec).unwrap().name
 }
 
+/// Named by where it goes and when it leaves, so that two routes to one
+/// place differ.
 #[test]
-fn the_drafts_name_says_the_ends_names() {
+fn the_drafts_name_says_where_to_and_when() {
     let end = (50.75, -1.3);
     let (from, to) = (Some("Cowes"), Some("Yarmouth"));
-    assert_eq!(name_of(from, to, end), "Cowes to Yarmouth");
-    assert_eq!(name_of(None, to, end), "Weather route to Yarmouth");
-    assert_eq!(name_of(from, None, end), "Weather route from Cowes");
-    assert_eq!(name_of(None, None, end), "Weather route to 50°45′N 1°18′W");
+    assert_eq!(name_of(from, to, end), "To Yarmouth, Fri 00:00 UTC");
+    assert_eq!(name_of(None, None, end), "To 50°45′N 1°18′W, Fri 00:00 UTC");
     // blank is no name
     assert_eq!(
-        name_of(Some("  "), Some(""), end),
-        "Weather route to 50°45′N 1°18′W"
+        name_of(from, Some(""), end),
+        "To 50°45′N 1°18′W, Fri 00:00 UTC"
     );
+    let mut later = spec(r#","end_name":"Yarmouth""#);
+    later.departure_ms += (24 + 6) * 3_600_000 + 5 * 60_000;
+    let d = route_draft(&stop_summary(), &later).unwrap();
+    assert_eq!(d.name, "To Yarmouth, Sat 06:05 UTC");
 }
 
 #[test]
 fn a_nameless_end_is_said_in_whole_minutes() {
     let at = |lat, lon| name_of(None, None, (lat, lon));
-    let to = |s: &str| format!("Weather route to {s}");
+    let to = |s: &str| format!("To {s}, Fri 00:00 UTC");
     // 60 minutes are the next degree
     assert_eq!(at(50.9999, -1.9999), to("51°00′N 2°00′W"));
     assert_eq!(at(-33.875, 151.2), to("33°53′S 151°12′E"));
@@ -161,7 +165,7 @@ fn a_route_that_stops_short_still_ends_at_the_forecasts_end() {
     let mut spec = spec(r#","end_name":"Cowes""#);
     spec.from_name = None;
     let d = route_draft(&short_summary(), &spec).unwrap();
-    assert_eq!(d.name, "Weather route to Cowes");
+    assert_eq!(d.name, "To Cowes, Fri 00:00 UTC");
     assert_eq!(
         d.points.last().unwrap().name.as_deref(),
         Some("Forecast end")

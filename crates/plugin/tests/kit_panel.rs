@@ -426,7 +426,7 @@ fn save_as_route_proposes_a_named_draft_with_etas_and_activates_nothing() {
     assert_eq!(drafts.len(), 1);
     match &drafts[0].proposal.data {
         ProposedData::NewNamedRoute(r) => {
-            assert!(r.name.starts_with("Weather route to "), "{}", r.name);
+            assert!(r.name.starts_with("To ") && r.name.ends_with(" UTC"), "{}", r.name);
             let names: Vec<_> = r.points.iter().filter_map(|p| p.name.as_deref()).collect();
             assert!(names.contains(&"Cowes, stop 12 h"), "{names:?}");
             assert_eq!(r.points[0].eta_ms, Some(T0));
@@ -701,7 +701,7 @@ fn a_picked_marks_name_is_shown_and_goes_into_the_request_and_the_draft() {
     press(&mut kit, "save");
     match &kit.drafts()[0].proposal.data {
         ProposedData::NewNamedRoute(r) => {
-            assert_eq!(r.name, "Weather route to Cowes");
+            assert!(r.name.starts_with("To Cowes, "), "{}", r.name);
         }
         other => panic!("{other:?}"),
     }
