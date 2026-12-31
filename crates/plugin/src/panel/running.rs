@@ -45,8 +45,13 @@ impl Model {
             if !id.is_empty() {
                 c.push(position(id, text::PICK_ANOTHER, None, None));
             }
-            c.push(btn("limits", text::LIMITS, ButtonStyle::Normal));
-            c.push(quiet("edit", text::CHANGE));
+            c.push(row(
+                "btns",
+                vec![
+                    btn("limits", text::LIMITS, ButtonStyle::Normal),
+                    btn("edit", text::CHANGE, ButtonStyle::Normal),
+                ],
+            ));
             column("root", c)
         };
         let children = match kind {
