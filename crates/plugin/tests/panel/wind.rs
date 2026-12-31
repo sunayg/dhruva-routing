@@ -51,6 +51,9 @@ fn the_forecasts_have_their_age_and_end_and_hand_comes_last() {
     let t = m.tree(&env);
     assert_eq!(ids(&t), ["back", "winds", "note_saved"]);
     let l = list(&t, "winds");
+    // the back line names the page, so the list does not
+    assert_eq!(button(&t, "back").label, "‹ Wind");
+    assert_eq!(l.label, "");
     let names: Vec<_> = l.rows.iter().map(|r| r.title.as_str()).collect();
     assert_eq!(names, ["GFS 21Z", "ICON 18Z", "Set by hand"]);
     assert_eq!(l.selected.as_deref(), Some("field:gfs"));
