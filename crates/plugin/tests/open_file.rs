@@ -6,6 +6,7 @@
 mod grib_build;
 
 use grib_build::{HOUR_MS, Msg, REF_MS, file};
+use routing_plugin::keep::Files;
 use routing_plugin::keep::MemFiles;
 use routing_plugin::open_file::{self, Done, Outcome, Picked, Say, Watch};
 use routing_plugin::opened::{MAX_FILE_BYTES, OpenedFiles, Refused};
@@ -313,6 +314,49 @@ fn row_no_room() {
     d.not_shared = Some(NotShared::NoRoom);
     let words = "gfs.grb2 holds too much. Try a smaller area or fewer days. Not opened.";
     assert_eq!(Outcome::Opened(d).says(true), [Say::Line(words.into())]);
+}
+
+/// A plugin folder that can be filled up.
+struct Folder<'a>(&'a MemFiles, &'a Cell<bool>);
+
+impl Files for Folder<'_> {
+    fn read(&self, name: &str) -> Result<Vec<u8>, String> {
+        self.0.read(name)
+    }
+    fn write(&self, name: &str, data: &[u8]) -> Result<(), String> {
+        if self.1.get() {
+            return Err("storage: no room".into());
+        }
+        self.0.write(name, data)
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        self.0.remove(name)
+    }
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        self.0.list()
+    }
+}
+
+#[test]
+fn a_full_folder_asks_for_a_file_to_go_only_when_there_is_one() {
+    for other in [true, false] {
+        let (mem, full) = (MemFiles::new(), Cell::new(false));
+        let folder = Folder(&mem, &full);
+        let mut f = OpenedFiles::load(&folder);
+        if other {
+            let first = file(&[Msg::u(1, values(3.0)), Msg::v(1, values(4.0))]);
+            f.open("first.grb2", first, NOW).unwrap();
+        }
+        full.set(true);
+        let picked = Mine::new(wind_file());
+        let out = open_file::open(&mut f, &picked, NOW, &mut Job::never());
+        let said = if other {
+            "No room for gfs.grb2. Remove a file first."
+        } else {
+            "No room on this device for gfs.grb2. Not opened."
+        };
+        assert_eq!(out.says(true), [Say::Line(said.into())]);
+    }
 }
 
 #[test]

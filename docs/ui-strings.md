@@ -333,6 +333,7 @@
 | 14 | file_waves_currents_wind | sea.grb2 has waves and currents, but no wind. Used with the wind you picked. |
 | 12 | file_nothing_useful | rain.grb2 has no wind at 10 m, waves or currents. Not opened. |
 | 8 | file_no_room | No room for gfs.grb2. Remove a file first. |
+| 9 | file_device_full | No room on this device for gfs.grb2. Not opened. |
 | 9 | file_parts_unread | 3 of 40 parts of gfs.grb2 can't be read. |
 | 9 | file_only_waves | waves.grb2 has only waves. Open one with wind too. |
 | 10 | file_only_waves_wind | waves.grb2 has only waves. Used with the wind you picked. |
@@ -345,6 +346,7 @@
 | 4 | file_holds | Wind, waves and currents |
 | 5 | NOT_AT_YOUR_START | Does not cover your start |
 | 8 | NOT_IN_USE_NO_ROOM | Not in use: no room. Remove another file. |
+| 3 | NOT_IN_USE | Not in use |
 | 10 | REMOVE_KEEPS_YOURS | Remove takes it out of Routing. Your own file stays. |
 | 3 | ENDS_BEFORE_YOU_ARRIVE | Before you arrive |
 | 5 | ONLY_PART | Only part of this trip |

@@ -58,6 +58,7 @@ fn from_the_design(name: &str) -> bool {
             "file_waves_currents",
             "file_waves_currents_wind",
             "file_no_room",
+            "file_device_full",
             "file_parts_unread",
             "file_only_waves",
             "file_only_waves_wind",
@@ -239,6 +240,10 @@ fn the_wording_of_opened_files() {
         (
             t::file_no_room("gfs.grb2"),
             "No room for gfs.grb2. Remove a file first.",
+        ),
+        (
+            t::file_device_full("gfs.grb2"),
+            "No room on this device for gfs.grb2. Not opened.",
         ),
         (
             t::file_parts_unread(3, 40, "gfs.grb2"),

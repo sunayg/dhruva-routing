@@ -378,6 +378,8 @@ fn a_second_file_is_kept_beside_the_first() {
     pick(&mut kit, "settings", "wind");
     press(&mut kit, "openfile");
     assert_eq!(store(&kit).len(), 2);
+    // a good file with wind goes to the plan
+    pick(&mut kit, "settings", "wind");
     assert_eq!(
         row(&kit, "files", "files").as_deref(),
         Some("Your files | 2 files opened here")
@@ -400,6 +402,8 @@ fn a_file_opened_before_there_is_a_start_is_the_plans_wind() {
         .unwrap();
     pick(&mut kit, "settings", "wind");
     press(&mut kit, "openfile");
+    // on the plan now; the winds list has it
+    pick(&mut kit, "settings", "wind");
     let id = format!("field:{}", kit.published_fields()[0].id);
     let listed = row(&kit, "winds", &id).expect("listed");
     assert!(listed.contains("west.grb2"), "{listed}");

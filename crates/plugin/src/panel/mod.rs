@@ -1159,6 +1159,14 @@ impl Model {
     }
 
     pub fn open_ended(&mut self, outcome: Outcome) {
+        // A good file with wind opened among the winds: on to the plan,
+        // unless the person has gone elsewhere meanwhile.
+        let wind = matches!(&outcome, Outcome::Opened(d) if d.wind && d.not_shared.is_none());
+        let among = |v: &View| matches!(v, View::Wind | View::Files);
+        if wind && among(&self.open_at) && (among(&self.view) || self.view == View::Plan) {
+            self.view = View::Plan;
+            self.open_at = View::Plan;
+        }
         self.opening = None;
         self.opened = Some(outcome);
     }

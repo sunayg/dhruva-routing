@@ -35,6 +35,8 @@ pub trait Publish {
 pub enum NotShared {
     /// Over the store's limits.
     NoRoom,
+    /// The disk is full.
+    DiskFull,
     /// The person has not allowed Routing to publish fields.
     NotAllowed,
     /// The store would not take it.
@@ -374,7 +376,7 @@ impl Sharing {
                     // The store keeps a field that is on the chart, and counts
                     // fields without dropping any: for a file that goes first
                     // we make the room ourselves.
-                    let full = matches!(went, Went::Not(NotShared::NoRoom));
+                    let full = matches!(went, Went::Not(NotShared::NoRoom | NotShared::DiskFull));
                     if !full || !first.contains(id) {
                         break went;
                     }
@@ -513,9 +515,8 @@ impl Sharing {
                     self.ids.insert(id, o.id.clone());
                     r.changed = true;
                 }
-                Err(HostError::TooLarge | HostError::NoRoom) => {
-                    return Went::Not(NotShared::NoRoom);
-                }
+                Err(HostError::TooLarge) => return Went::Not(NotShared::NoRoom),
+                Err(HostError::NoRoom) => return Went::Not(NotShared::DiskFull),
                 Err(HostError::Busy | HostError::RateLimited | HostError::TimedOut) => {
                     r.pending = true;
                     return Went::Stop;

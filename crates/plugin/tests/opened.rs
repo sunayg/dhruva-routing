@@ -255,6 +255,61 @@ fn too_much(bytes: Vec<u8>, said: fn(&str) -> bool) {
     assert_eq!(refused(bytes, NOW), Refused::TooMuch);
 }
 
+/// Every size reason the reader or the conversion gives, in its own words.
+#[test]
+fn the_readers_reasons_are_told_apart() {
+    let limits = |all: Vec<String>| {
+        assert!(!all.is_empty(), "nothing was said");
+        for r in all {
+            assert!(opened::over_a_limit(&r), "{r}");
+        }
+    };
+    // unpacked
+    let small = file(&wind(0));
+    let said = grib::read_file_with_limit(&small, 10).skipped;
+    limits(said.into_iter().map(|e| e.reason).collect());
+    // a Gaussian grid whose regular form is too big: two rows, one very
+    // long and one of a single point
+    let long_row = 25_000_001;
+    let grid = grib::GridDef::Gaussian {
+        ni: 0,
+        nj: 2,
+        lat1: 35.264_389_682_754_654,
+        lon1: 0.0,
+        lat2: -35.264_389_682_754_654,
+        lon2: 359.0,
+        di: 0.0,
+        n: 1,
+        scan: 0,
+        pl: Some(vec![long_row, 1]),
+    };
+    let values = vec![0.0; long_row as usize + 1];
+    limits(vec![grib::gaussian_to_latlon(&grid, &values).unwrap_err()]);
+    // damage is not one of them
+    let mut broken = height(0);
+    broken.packing = 41;
+    let said = grib::read_file(&file(&[broken])).skipped;
+    assert!(!said.is_empty());
+    assert!(
+        said.iter().all(|e| !opened::over_a_limit(&e.reason)),
+        "{said:?}"
+    );
+}
+
+/// The values of the whole file run out between a U and its V: the file holds
+/// too much, it is not damaged.
+#[test]
+fn a_limit_that_takes_a_partner_is_not_damage() {
+    let m: Vec<Msg> = (0..12).flat_map(wind).collect();
+    let bytes = big(m, 1440, 721);
+    let all = reasons(&bytes);
+    assert!(
+        all.iter().any(|r| r.starts_with("has no matching ")),
+        "{all:?}"
+    );
+    too_much(bytes, opened::over_value_limit);
+}
+
 #[test]
 fn more_time_steps_than_a_field_may_have() {
     let m: Vec<Msg> = (0..242).flat_map(wind).collect();

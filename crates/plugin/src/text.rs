@@ -286,6 +286,9 @@ pub fn file_nothing_useful(name: &str) -> String {
 pub fn file_no_room(name: &str) -> String {
     format!("No room for {name}. Remove a file first.")
 }
+pub fn file_device_full(name: &str) -> String {
+    format!("No room on this device for {name}. {NOT_OPENED}")
+}
 pub fn file_parts_unread(bad: usize, total: usize, name: &str) -> String {
     format!("{bad} of {total} parts of {name} can't be read.")
 }
@@ -332,6 +335,7 @@ pub fn file_holds(wind: bool, waves: bool, currents: bool) -> &'static str {
 }
 pub const NOT_AT_YOUR_START: &str = "Does not cover your start";
 pub const NOT_IN_USE_NO_ROOM: &str = "Not in use: no room. Remove another file.";
+pub const NOT_IN_USE: &str = "Not in use";
 pub const REMOVE_KEEPS_YOURS: &str = "Remove takes it out of Routing. Your own file stays.";
 pub const ENDS_BEFORE_YOU_ARRIVE: &str = "Before you arrive";
 pub const ONLY_PART: &str = "Only part of this trip";
@@ -1151,6 +1155,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ),
         ("file_nothing_useful", file_nothing_useful("rain.grb2")),
         ("file_no_room", file_no_room("gfs.grb2")),
+        ("file_device_full", file_device_full("gfs.grb2")),
         ("file_parts_unread", file_parts_unread(3, 40, "gfs.grb2")),
         ("file_only_waves", file_only_waves("waves.grb2", false)),
         ("file_only_waves_wind", file_only_waves("waves.grb2", true)),
@@ -1166,6 +1171,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("file_holds", file_holds(true, true, true).to_string()),
         c("NOT_AT_YOUR_START", NOT_AT_YOUR_START),
         c("NOT_IN_USE_NO_ROOM", NOT_IN_USE_NO_ROOM),
+        c("NOT_IN_USE", NOT_IN_USE),
         c("REMOVE_KEEPS_YOURS", REMOVE_KEEPS_YOURS),
         c("ENDS_BEFORE_YOU_ARRIVE", ENDS_BEFORE_YOU_ARRIVE),
         c("ONLY_PART", ONLY_PART),

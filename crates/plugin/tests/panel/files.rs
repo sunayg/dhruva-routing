@@ -8,7 +8,7 @@ use routing_plugin::forecast::Offer;
 use routing_plugin::open_file::{Done, Kept, Outcome};
 use routing_plugin::opened::Refused;
 use routing_plugin::panel::{WindPick, fit};
-use routing_plugin::share_files::ME;
+use routing_plugin::share_files::{ME, NotShared};
 
 const LONG: &str = "gfs-rhode-island.grb2";
 const AROUND: [f64; 4] = [45.0, -10.0, 55.0, 5.0];
@@ -24,7 +24,7 @@ fn kept(id: &str, name: &str, model: Option<&str>) -> Kept {
         currents: false,
         ends_ms: T0 + 40 * H,
         areas: vec![AROUND],
-        no_room: false,
+        out: None,
     }
 }
 
@@ -351,7 +351,7 @@ fn a_chosen_file_that_ends_early_or_is_elsewhere_is_named_in_the_warning() {
 fn the_files_page_lists_each_file_with_remove() {
     let a = kept("file-a", "a.grb2", Some("GFS"));
     let mut b = kept("file-b", "waves.grb2", None);
-    (b.wind, b.no_room) = (false, true);
+    (b.wind, b.out) = (false, Some(NotShared::NoRoom));
     let mut c = kept("file-c", "biscay.grb2", None);
     (c.waves, c.areas) = (false, vec![ELSEWHERE]);
     let mut env = with_files(vec![a.clone(), b, c]);
@@ -434,7 +434,7 @@ fn every_new_state_keeps_within_the_hosts_limits() {
         .map(|i| kept(&format!("file-{i}"), &awkward()[i % 2], None))
         .collect();
     for (i, k) in files.iter_mut().enumerate() {
-        k.no_room = true;
+        k.out = Some(NotShared::NoRoom);
         k.areas = vec![ELSEWHERE];
         k.currents = true;
         k.ends_ms = T0 + (i as i64 % 2 + 1) * H;
@@ -460,6 +460,7 @@ fn every_new_state_keeps_within_the_hosts_limits() {
             Refused::NothingUseful,
             Refused::Ended(T0 - H),
             Refused::NoRoom,
+            Refused::DeviceFull,
             Refused::NotSaved,
         ];
         let mut outcomes: Vec<Outcome> = refusals
@@ -514,4 +515,97 @@ fn a_route_of_a_removed_file_is_not_run_with_another() {
     let mut m = result::shown();
     pick(&mut m, &env, "more", "compare");
     assert_eq!(status_text(&m.drawn(&env), "gone"), "Forecast gone");
+}
+
+#[test]
+fn a_file_the_store_has_not_got_is_not_in_use() {
+    let end = T0 + 40 * H;
+    let no_room = "Not in use: no room. Remove another file.";
+    for (out, others, said) in [
+        (NotShared::Refused, true, "Not in use"),
+        (NotShared::NotAllowed, true, "Not in use"),
+        (NotShared::DiskFull, true, no_room),
+        // there is no other file to remove
+        (NotShared::DiskFull, false, "Not in use"),
+        (NotShared::NoRoom, false, "Not in use"),
+    ] {
+        let mut a = kept("file-a", "a.grb2", Some("GFS"));
+        a.out = Some(out);
+        let mut files = vec![a];
+        if others {
+            files.push(kept("file-b", "b.grb2", None));
+        }
+        let env = with_files(files);
+        let m = on_files_page(&env);
+        let t = m.drawn(&env);
+        assert_eq!(
+            detail(&t, "file:file-a", "file-a"),
+            format!("Wind and waves, ends, <{end}>, {said}"),
+            "{out:?} {others}"
+        );
+        assert_eq!(row_of(&t, "file:file-a", "file-a").level, Level::Warning);
+    }
+}
+
+/// Presses Open file on a page and lets the job end so.
+fn after_opening(from: fn(&Env) -> Model, env: &Env, outcome: Outcome) -> Node {
+    let mut m = from(env);
+    press(&mut m, env, "openfile");
+    m.open_started(7);
+    m.open_ended(outcome);
+    m.drawn(env)
+}
+
+/// The words of the lines the last Open file left on the page.
+fn lines(t: &Node) -> Vec<String> {
+    match find(t, "opened0").map(|n| &n.kind) {
+        Some(UiKind::Status(s)) => vec![s.text.clone()],
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_file_with_wind_goes_to_the_plan_with_what_there_is_to_say() {
+    let env = with_files(vec![kept("file-a", "a.grb2", Some("GFS"))]);
+    let mut unread = opened("file-a", "a.grb2");
+    unread.unread = Some((3, 40));
+    let mut away = opened("file-a", "a.grb2");
+    away.away = true;
+    for from in [on_wind_page, on_files_page] {
+        for (done, said) in [
+            (opened("file-a", "a.grb2"), None),
+            (
+                unread.clone(),
+                Some("3 of 40 parts of a.grb2 can't be read."),
+            ),
+            (away.clone(), Some("a.grb2 does not cover your start")),
+        ] {
+            for env in [&env, &no_wind()] {
+                let t = after_opening(from, env, Outcome::Opened(done.clone()));
+                assert!(find(&t, "settings").is_some(), "on the plan");
+                assert_eq!(lines(&t), Vec::from_iter(said.map(str::to_string)));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_refused_file_or_one_without_wind_stays_on_the_page() {
+    let env = with_files(vec![kept("file-a", "a.grb2", Some("GFS"))]);
+    let refused = Outcome::Refused {
+        name: "x.grb2".into(),
+        why: Refused::Damaged,
+    };
+    let mut waves = opened("file-w", "w.grb2");
+    waves.wind = false;
+    for from in [on_wind_page, on_files_page] {
+        for outcome in [
+            refused.clone(),
+            Outcome::Cancelled,
+            Outcome::Opened(waves.clone()),
+        ] {
+            let t = after_opening(from, &env, outcome);
+            assert!(find(&t, "settings").is_none(), "not on the plan");
+        }
+    }
 }

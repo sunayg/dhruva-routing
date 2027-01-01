@@ -49,6 +49,8 @@ pub enum Refused {
     /// All of it is past; the last valid time, UTC ms.
     Ended(i64),
     NoRoom,
+    /// No room on the device, and no other file that could make any.
+    DeviceFull,
     NotSaved,
 }
 
@@ -189,8 +191,21 @@ pub fn over_field_size(reason: &str) -> bool {
     reason.contains("too big to keep")
 }
 
-fn over_a_limit(reason: &str) -> bool {
+/// A Gaussian grid whose regular form is too big.
+pub fn over_gaussian_grid(reason: &str) -> bool {
+    reason.contains("output grid would have")
+}
+
+/// The file is too big once unpacked.
+pub fn over_unpack_limit(reason: &str) -> bool {
+    reason.contains("once unpacked")
+}
+
+/// Any size limit of the reader or of the conversion.
+pub fn over_a_limit(reason: &str) -> bool {
     [
+        over_gaussian_grid,
+        over_unpack_limit,
         over_value_limit,
         over_reader_grid,
         over_point_limit,

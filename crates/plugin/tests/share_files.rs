@@ -648,7 +648,53 @@ fn a_kept_file_without_room_is_said_to_be_so() {
     let mut s = Sharing::new();
     sync(&mut s, &mut f, &store, &[]);
     let kept = open_file::kept(&f, &s);
-    let said: Vec<_> = kept.iter().map(|k| (k.id.clone(), k.no_room)).collect();
-    assert_eq!(said, [(new, false), (old, true)]);
+    let said: Vec<_> = kept.iter().map(|k| (k.id.clone(), k.out)).collect();
+    assert_eq!(said, [(new, None), (old, Some(NotShared::NoRoom))]);
     assert!(kept[1].wind && !kept[1].waves && !kept[1].currents);
+}
+
+/// Opens file 2 into a store whose disk is full, with or without file 1 kept.
+fn onto_a_full_disk(other: bool) -> (Outcome, usize) {
+    let mem = MemFiles::new();
+    let mut f = OpenedFiles::load(&mem);
+    let store = Store::new();
+    let mut s = Sharing::new();
+    if other {
+        open(&mut f, 1.0, 1, NOW);
+        sync(&mut s, &mut f, &store, &[]);
+    }
+    *store.fail.borrow_mut() = Some(HostError::NoRoom);
+    let new = open(&mut f, 2.0, 1, NOW + 1);
+    let done = opened_done(&f, &new);
+    let (outcome, _) = open_file::publish(&mut f, &mut s, &store, done, None, NOW);
+    assert!(f.get(&new).is_none(), "not kept");
+    (outcome, f.list().len())
+}
+
+/// A full disk is not the file's size: it never holds "too much".
+#[test]
+fn a_full_disk_asks_for_a_file_to_go_only_when_there_is_one() {
+    for (other, why) in [(true, Refused::NoRoom), (false, Refused::DeviceFull)] {
+        let name = "2.grb2".into();
+        let want = Outcome::Refused { name, why };
+        assert_eq!(onto_a_full_disk(other), (want, usize::from(other)));
+    }
+}
+
+#[test]
+fn why_a_kept_file_is_not_in_the_store_is_told() {
+    for (error, why) in [
+        (HostError::NoRoom, NotShared::DiskFull),
+        (HostError::TooLarge, NotShared::NoRoom),
+        (HostError::Failed(String::new()), NotShared::Refused),
+    ] {
+        let mem = MemFiles::new();
+        let mut f = OpenedFiles::load(&mem);
+        open(&mut f, 1.0, 1, NOW);
+        let store = Store::new();
+        *store.fail.borrow_mut() = Some(error);
+        let mut s = Sharing::new();
+        sync(&mut s, &mut f, &store, &[]);
+        assert_eq!(open_file::kept(&f, &s)[0].out, Some(why));
+    }
 }

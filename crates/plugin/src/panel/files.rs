@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::open_file::Say;
+use crate::share_files::NotShared;
 
 impl Model {
     /// Open file. None while a file is opened: its progress stands for it.
@@ -62,10 +63,17 @@ impl Model {
             if away {
                 detail.push(words(text::NOT_AT_YOUR_START));
             }
-            if k.no_room {
-                detail.push(words(text::NOT_IN_USE_NO_ROOM));
+            if let Some(why) = k.out {
+                let room = matches!(why, NotShared::NoRoom | NotShared::DiskFull);
+                // "Remove another file" only where there is one
+                let said = if room && env.opened.len() > 1 {
+                    text::NOT_IN_USE_NO_ROOM
+                } else {
+                    text::NOT_IN_USE
+                };
+                detail.push(words(said));
             }
-            let row = pick_row(&k.id, &k.name, detail, away || k.no_room);
+            let row = pick_row(&k.id, &k.name, detail, away || k.out.is_some());
             c.push(facts(&format!("file:{}", k.id), "", vec![row]));
             let id = format!("del:{}", k.id);
             c.push(btn(&id, text::REMOVE, ButtonStyle::Normal));

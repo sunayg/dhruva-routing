@@ -146,6 +146,7 @@ pub fn says_refused(name: &str, why: Refused) -> Say {
         Refused::NothingUseful => says_nothing_useful(name),
         Refused::Ended(ms) => says_ended(name, ms),
         Refused::NoRoom => says_no_room(name),
+        Refused::DeviceFull => Say::Line(text::file_device_full(name)),
         Refused::NotSaved => Say::Line(text::file_not_saved(name)),
     }
 }
@@ -162,6 +163,9 @@ impl Outcome {
                 match d.not_shared {
                     // not kept by [`publish`]
                     Some(NotShared::NoRoom) => out.push(says_refused(&d.name, Refused::TooMuch)),
+                    Some(NotShared::DiskFull) => {
+                        out.push(says_refused(&d.name, Refused::DeviceFull))
+                    }
                     Some(NotShared::NotAllowed) => {
                         out.push(Say::Line(text::file_not_allowed(&d.name)))
                     }
@@ -182,6 +186,15 @@ impl Outcome {
 }
 
 // ---- the work
+
+/// "Remove a file first" only where there is a file to remove.
+fn full(files: &OpenedFiles) -> Refused {
+    if files.list().is_empty() {
+        Refused::DeviceFull
+    } else {
+        Refused::NoRoom
+    }
+}
 
 /// The file's bytes, in pieces. The size is looked at first.
 fn read_all(picked: &dyn Picked, watch: &mut dyn Watch, name: &str) -> Result<Vec<u8>, Outcome> {
@@ -244,6 +257,10 @@ pub fn open(
     let before: Vec<String> = files.list().iter().map(|o| o.id.clone()).collect();
     let (id, unread) = match files.open(&name, bytes, now_ms) {
         Ok(v) => v,
+        Err(Refused::NoRoom) => {
+            let why = full(files);
+            return Outcome::Refused { name, why };
+        }
         Err(why) => return Outcome::Refused { name, why },
     };
     // cancelled while it was read: a new file does not stay
@@ -278,15 +295,16 @@ pub fn publish(
     let first = [done.id.clone()];
     let mut reports = vec![sharing.sync(files, store, &first, now_ms, &mut || true)];
     done.not_shared = sharing.not_shared(&done.id);
-    let why = if done.not_shared == Some(NotShared::NoRoom) {
-        Refused::TooMuch
-    } else if files.get(&done.id).is_none() {
+    let why = match done.not_shared {
+        Some(NotShared::NoRoom) => Some(Refused::TooMuch),
+        // what is said of it depends on the files left once it is gone
+        Some(NotShared::DiskFull) => None,
         // found damaged as it was read back
-        Refused::NotSaved
-    } else {
-        return (Outcome::Opened(done), reports);
+        _ if files.get(&done.id).is_none() => Some(Refused::NotSaved),
+        _ => return (Outcome::Opened(done), reports),
     };
     reports.push(sharing.remove(files, store, &done.id, now_ms));
+    let why = why.unwrap_or_else(|| full(files));
     // what made way for it goes back
     let wanted: Vec<String> = wanted.into_iter().collect();
     reports.push(sharing.sync(files, store, &wanted, now_ms, &mut || true));
@@ -309,8 +327,8 @@ pub struct Kept {
     /// Where its wind is, or where it has none, what it has: south, west,
     /// north, east.
     pub areas: Vec<[f64; 4]>,
-    /// Not in the field store for lack of room: it is not used.
-    pub no_room: bool,
+    /// Why it is not in the field store, if it is not: it is not used.
+    pub out: Option<NotShared>,
 }
 
 impl Kept {
@@ -343,7 +361,7 @@ pub fn kept(files: &OpenedFiles, sharing: &Sharing) -> Vec<Kept> {
             currents: o.has_currents(),
             ends_ms: o.ends_ms(),
             areas: areas.map(|p| p.area).collect(),
-            no_room: sharing.not_shared(&o.id) == Some(NotShared::NoRoom),
+            out: sharing.not_shared(&o.id),
         }
     };
     files.list().iter().map(one).collect()
