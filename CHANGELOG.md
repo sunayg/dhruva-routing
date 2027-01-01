@@ -6,6 +6,8 @@
 
 - A sailing boat can use its motor in light wind: **Use motor** on Your boat.
   The route's page says how long it is **Under motor**, and marks those legs.
+- With **Use currents** on, a trip longer than the currents forecast goes on
+  without them, and says from when, where it used to stop short.
 - Fixed: comparing routes could leave the panel stuck, and blank after a
   restart, when one route had many things to say.
 - Fixed: after a restart the plan could say **Forecast gone** for a forecast
