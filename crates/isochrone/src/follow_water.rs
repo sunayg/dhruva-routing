@@ -268,7 +268,8 @@ impl Hazards for Masked<'_> {
         let ask: Vec<usize> = (0..segments.len())
             .filter(|&i| {
                 let s = segments[i];
-                !usable.is_some_and(|m| m.segment_is_open(s.from, s.to))
+                // (an open mask says nothing of a shape)
+                !usable.is_some_and(|m| m.segment_is_open(s.from, s.to)) || self.inner.keeps_out(&s)
             })
             .collect();
         self.cleared
@@ -285,6 +286,10 @@ impl Hazards for Masked<'_> {
             }
         }
         out
+    }
+
+    fn keeps_out(&self, segment: &Segment) -> bool {
+        self.inner.keeps_out(segment)
     }
 
     fn mask(&self, request: &crate::hazards::MaskRequest) -> Option<Mask> {

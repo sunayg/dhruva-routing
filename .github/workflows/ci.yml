@@ -23,18 +23,30 @@ jobs:
           wasm-tools component wit "${CARGO_TARGET_DIR:-target}/plugins/routing.wasm"
       - run: cargo clippy --target wasm32-wasip2 -p routing-plugin -- -D warnings
       # Release: the golden runs (25 scenarios, each run twice by
-      # `work_counts`) take minutes unoptimised. The slow tests are
-      # `work_counts` (~1 min) and the golden scenarios (~1 min); the whole
-      # step is a few minutes in release.
+      # `work_counts`) and the searches take minutes unoptimised. The slow
+      # tests are `work_counts` (~1 min), the golden scenarios (~1 min) and
+      # passage's random trips (~1.5 min).
       - run: cargo test --workspace --release
+      # The new search's long runs, left out above: 200 random trips (four
+      # parts side by side, under 2 min) and the rest of the yardstick
+      # against the classic search (about 1.5 min).
+      - name: Random trips and the yardstick
+        run: cargo test --release -p passage --test many --test yardstick -- --ignored
       # Same numbers on the host and in wasm (design §7.3, §7.4): no clock,
       # no threads, no fused multiply-add, no std trig/exp/log/pow. Also runs
       # inside the step above; kept as its own step so a failure is named.
       - name: Nothing host-only in the engine sources
         run: cargo test --release -p golden --test no_host_only
       # Work counts of the golden scenarios (golden/work.json): fail on a
-      # rise over 10% or a fall over 30%. Update with WORK_UPDATE=1.
+      # rise over 10% or a fall over 30%. Update with WORK_UPDATE=1. They
+      # count the classic search, which is not shipped: it is the yardstick
+      # the new search's arrivals are held against, so it must not drift.
+      # Nothing here counts the new search's work.
       - name: Work counts
         run: cargo test --release -p golden --test work_counts
+      # trip-timer is its own workspace (own lock file), so nothing above
+      # builds it: build it and run one tiny trip. It exits 1 unless reached.
+      - name: Trip timer
+        run: cargo run --release --locked --manifest-path tools/trip-timer/Cargo.toml -- synth newport --leaving 1
       - name: wasm32-wasip2 build
-        run: cargo build --release --target wasm32-wasip2 -p polar -p isochrone -p trip
+        run: cargo build --release --target wasm32-wasip2 -p polar -p isochrone -p trip -p passage

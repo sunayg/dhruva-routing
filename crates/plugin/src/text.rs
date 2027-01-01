@@ -89,6 +89,41 @@ pub fn new_trip(n: usize) -> String {
     }
 }
 pub const LIMITS_UNREADABLE: &str = "Limits could not be read. Using the defaults.";
+pub const MOST_WIND: &str = "Most wind";
+pub const HIGHEST_WAVES: &str = "Highest waves";
+pub const TACK_TIME: &str = "Time for a tack";
+pub const GYBE_TIME: &str = "Time for a gybe";
+/// A sailing boat's motor for light wind, on the boat page.
+pub const USE_MOTOR: &str = "Use motor";
+pub const MOTOR_BELOW: &str = "Motor when slower than";
+pub const MOTOR_SPEED: &str = "Speed under motor";
+
+// over the boat's limits (routing method design §6)
+/// On the chart button.
+pub const OVER_SHORT: &str = "Over your limits";
+/// Before where and when a limit is first passed.
+pub const OVER_FROM: &str = "Over from";
+pub const WAVES_NOT_CHECKED: &str = "Wave limit not checked";
+/// The line an over-limit route opens with. The most wind and the highest
+/// waves are given where they are over; rounded up, never down.
+pub fn over_line(min: i64, wind_kn: Option<f64>, waves_m: Option<f64>) -> String {
+    let time = duration(min);
+    let up = |v: f64, per_one: f64| (v * per_one - 1e-6).ceil() / per_one;
+    let kn = wind_kn.map(|v| format!("{} kn", up(v, 1.0)));
+    let m = waves_m.map(|v| format!("{} m", up(v, 10.0)));
+    let most = match (kn, m) {
+        (Some(kn), Some(m)) => format!("up to {kn} and {m}"),
+        (Some(kn), None) => format!("up to {kn}"),
+        (None, Some(m)) => format!("waves up to {m}"),
+        (None, None) => return format!("{OVER_SHORT} for {time}"),
+    };
+    format!("{OVER_SHORT} for {time}, {most}")
+}
+/// The job's line for several routes, some over the limits.
+pub fn routes_found_over(found: usize, over: usize) -> String {
+    let found = routes_found(found);
+    format!("{found}, {over} over your limits")
+}
 
 // stops and via points
 pub const KIND_VIA: &str = "Pass here";
@@ -169,7 +204,6 @@ pub const POLAR_NOT_KEPT: &str = "Boat not saved";
 // ---- run
 pub const LOADING_WEATHER: &str = "Loading weather…";
 pub const CHECKING_CHARTS: &str = "Checking charts…";
-pub const SEARCHING_CLOSER: &str = "Searching closer to land, takes minutes";
 
 // ---- result
 pub const SAVE_AS_ROUTE: &str = "Save as route";
@@ -308,6 +342,9 @@ pub const CLOSE_TO_WIND: &str = "Close to the wind";
 pub const ACROSS_WIND: &str = "Across the wind";
 pub const WIND_BEHIND: &str = "Wind behind";
 pub const UNDER_WAY: &str = "Under way";
+/// A route's time under motor, and the mark of a motored leg.
+pub const UNDER_MOTOR: &str = "Under motor";
+pub const MOTORED: &str = "Motor";
 pub const DEPTH_NOT_KNOWN: &str = "Depth not known";
 pub const FINDING_ROUTE: &str = "Finding route";
 pub fn percent(f: f32) -> String {
@@ -374,6 +411,8 @@ pub fn not_found_again(n: usize) -> String {
 pub const WORLD_MAP_COAST: &str = "Rough coastline only. Keep well off.";
 pub const AREA_CUT: &str = "Forecast cut at pole or 180°";
 pub const NO_CURRENT: &str = "No currents";
+/// Said with the time the currents end.
+pub const NO_CURRENTS_AFTER: &str = "No currents after";
 pub const NO_WAVES: &str = "No wave data";
 pub const NO_WAVES_DIR: &str = "No wave data: direction missing";
 pub const NO_WAVES_TIME: &str = "No wave data at departure";
@@ -422,9 +461,6 @@ pub fn found_in(min: i64, nm: f64) -> String {
 pub const FORECAST_ENDS_SHORT: &str = "Forecast ends";
 pub fn forecast_ends_short(short_nm: f64) -> String {
     format!("{FORECAST_ENDS_SHORT}, {} nm short", whole_nm(short_nm))
-}
-pub fn step_limit(n: u32) -> String {
-    format!("Step limit: {n} steps")
 }
 pub fn hazard_near(kind: &str, pos: &str) -> String {
     format!("{kind} near {pos}")
@@ -647,6 +683,20 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("TYPICAL_SPEEDS", TYPICAL_SPEEDS),
         ("motor_boat", motor_boat(6.5)),
         c("LIMITS_UNREADABLE", LIMITS_UNREADABLE),
+        c("MOST_WIND", MOST_WIND),
+        c("HIGHEST_WAVES", HIGHEST_WAVES),
+        c("TACK_TIME", TACK_TIME),
+        c("GYBE_TIME", GYBE_TIME),
+        c("USE_MOTOR", USE_MOTOR),
+        c("MOTOR_BELOW", MOTOR_BELOW),
+        c("MOTOR_SPEED", MOTOR_SPEED),
+        c("OVER_SHORT", OVER_SHORT),
+        c("OVER_FROM", OVER_FROM),
+        c("WAVES_NOT_CHECKED", WAVES_NOT_CHECKED),
+        ("over_line", over_line(240, Some(38.0), Some(5.0))),
+        ("over_line_wind", over_line(45, Some(38.0), None)),
+        ("over_line_waves", over_line(240, None, Some(5.0))),
+        ("routes_found_over", routes_found_over(3, 1)),
         c("OPEN_POLAR", OPEN_POLAR),
         c("YOUR_BOAT", YOUR_BOAT),
         c("WIND", WIND),
@@ -722,7 +772,6 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("POLAR_NOT_KEPT", POLAR_NOT_KEPT),
         c("LOADING_WEATHER", LOADING_WEATHER),
         c("CHECKING_CHARTS", CHECKING_CHARTS),
-        c("SEARCHING_CLOSER", SEARCHING_CLOSER),
         c("SAVE_AS_ROUTE", SAVE_AS_ROUTE),
         c("SAVE", SAVE),
         c("SAVE_PART", SAVE_PART),
@@ -781,6 +830,8 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("ACROSS_WIND", ACROSS_WIND),
         c("WIND_BEHIND", WIND_BEHIND),
         c("UNDER_WAY", UNDER_WAY),
+        c("UNDER_MOTOR", UNDER_MOTOR),
+        c("MOTORED", MOTORED),
         c("DEPTH_NOT_KNOWN", DEPTH_NOT_KNOWN),
         c("FINDING_ROUTE", FINDING_ROUTE),
         c("PICK_ANOTHER", PICK_ANOTHER),
@@ -820,6 +871,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("WORLD_MAP_COAST", WORLD_MAP_COAST),
         c("AREA_CUT", AREA_CUT),
         c("NO_CURRENT", NO_CURRENT),
+        c("NO_CURRENTS_AFTER", NO_CURRENTS_AFTER),
         c("NO_WAVES", NO_WAVES),
         c("NO_WAVES_DIR", NO_WAVES_DIR),
         c("NO_WAVES_TIME", NO_WAVES_TIME),
@@ -855,7 +907,6 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("found_in", found_in(485, 42.0)),
         c("FORECAST_ENDS_SHORT", FORECAST_ENDS_SHORT),
         ("forecast_ends_short", forecast_ends_short(7.0)),
-        ("step_limit", step_limit(2000)),
         ("hazard_near", hazard_near("Land", "50.12°N 4.30°W")),
         (
             "land_or_shallows_near",

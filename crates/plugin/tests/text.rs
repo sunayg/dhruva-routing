@@ -24,6 +24,10 @@ fn from_the_design(name: &str) -> bool {
             "TOO_SHALLOW_MOVE",
             "WIND_ENDS_FIRST",
             // the approved wording table of the review before 1.0
+            // the design's over-limit line (routing method §6)
+            "over_line",
+            "over_line_wind",
+            "over_line_waves",
             "TOO_BIG",
             "NO_ROUTE_TRY_AGAIN",
             "not_found_again",

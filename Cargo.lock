@@ -942,6 +942,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
+name = "make-landmap"
+version = "0.1.0"
+
+[[package]]
 name = "make-wgrid"
 version = "0.1.0"
 dependencies = [
@@ -1023,6 +1027,16 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "passage"
+version = "0.1.0"
+dependencies = [
+ "isochrone",
+ "libm",
+ "polar",
+ "trip",
+]
 
 [[package]]
 name = "percent-encoding"
@@ -1236,6 +1250,7 @@ dependencies = [
  "golden",
  "isochrone",
  "libm",
+ "passage",
  "polar",
  "routing-plugin",
  "serde",
@@ -1645,6 +1660,7 @@ version = "0.1.0"
 dependencies = [
  "isochrone",
  "libm",
+ "passage",
  "polar",
 ]
 

@@ -8,6 +8,11 @@
 //! Not part of the shipped plugin.
 
 use crate::digest::{self, Digest};
+use dhruva_plugin_sdk::prelude::{
+    Axis, Cell, ChartKind, LatLon as Place, Level, Node, Quantity, Series, UiChoice, UiDataChart,
+    UiDataTable, UiDateTime, UiKind, UiNumber, UiPosition, UiProgress, UiRow, UiRows, UiTable,
+    UiTextField,
+};
 use isochrone::config::{BoatModel, Config, Integrator, Step};
 use isochrone::geo::LatLon;
 use isochrone::hazards::NoHazards;
@@ -32,6 +37,9 @@ pub struct Params {
     /// `newton` or `runge_kutta`.
     pub integrator: String,
     pub max_steps: u32,
+    /// Run the shipped search (`passage`) and not the classic one.
+    #[serde(default)]
+    pub passage: bool,
 }
 
 /// What the run came to: a few numbers in clear (so a mismatch can be read)
@@ -105,5 +113,141 @@ pub fn golden_run(p: &Params, polar_bytes: &[u8], wgrid_bytes: &[u8]) -> Result<
     let mut req = Request::new(ll(p.start), ll(p.end), p.departure_ms, cfg);
     req.max_points = 1_000_000;
     req.max_steps = p.max_steps;
-    route(&req, &w, &NoHazards, &mut NoControl).map_err(|e| format!("{e:?}"))
+    let search = if p.passage { passage::route } else { route };
+    search(&req, &w, &NoHazards, &mut NoControl).map_err(|e| format!("{e:?}"))
+}
+
+/// A panel over every limit the host has for one, for the test of
+/// [`crate::panel::fit`] against the host's own check.
+pub fn broken_tree() -> Node {
+    let long = |n: usize| "é".repeat(n);
+    let node = |id: &str, kind| Node::new(id, kind, Vec::new());
+    let cells = |n: usize| {
+        let mut c: Vec<Cell> = (0..n).map(|i| Cell::Text(format!("{i}"))).collect();
+        c.insert(0, Cell::Number((f64::NAN, Quantity::SpeedKn)));
+        c.insert(0, Cell::Time(-1));
+        c.insert(0, Cell::FieldHere(vec!["f".into(); 12]));
+        c
+    };
+    let rows = (0..250)
+        .map(|i| UiRow {
+            // two of each id
+            id: format!("r{}", i / 2),
+            title: "t".into(),
+            detail: cells(9),
+            value: Some(Cell::Number((f64::INFINITY, Quantity::SpeedKn))),
+            level: Level::Info,
+        })
+        .collect();
+    let mut deep = node("leaf", UiKind::Column);
+    for i in 0..30 {
+        deep = Node::new(format!("d{i}"), UiKind::Column, vec![deep]);
+    }
+    let mut hinted = node(&long(100), UiKind::Divider).off(long(100));
+    for i in 0..10 {
+        hinted = hinted.hint(format!("{i}{}", long(20)), long(40));
+    }
+    let points = |n: usize| Series {
+        name: String::new(),
+        points: (0..n)
+            .map(|i| (i as f64, if i == 0 { f64::NAN } else { 1.0 }))
+            .collect(),
+    };
+    let mut children = vec![
+        node(
+            "rows",
+            UiKind::Rows(UiRows {
+                label: String::new(),
+                rows,
+                selected: Some("gone".into()),
+            }),
+        ),
+        // the same id again, and one with a control character
+        node("rows", UiKind::Divider),
+        node("a\nb", UiKind::Divider),
+        hinted,
+        deep,
+        node("facts", UiKind::Facts(vec![("a".into(), "b".into()); 600])),
+        node(
+            "table",
+            UiKind::Table(UiTable {
+                columns: vec!["c".into(); 70],
+                rows: vec![vec!["x".into(); 70]; 3],
+            }),
+        ),
+        node(
+            "data",
+            UiKind::DataTable(UiDataTable {
+                columns: vec!["c".into()],
+                rows: vec![cells(1); 600],
+            }),
+        ),
+        node(
+            "chart",
+            UiKind::DataChart(UiDataChart {
+                kind: ChartKind::Line,
+                x: Axis::Time,
+                y: Quantity::SpeedKn,
+                series: [2500, 1, 1, 1, 1, 1].map(points).into(),
+            }),
+        ),
+        node(
+            "choice",
+            UiKind::Choice(UiChoice {
+                label: String::new(),
+                options: vec!["o".into(); 300],
+                selected: 299,
+            }),
+        ),
+        node(
+            "number",
+            UiKind::Number(UiNumber {
+                label: String::new(),
+                value: f64::NAN,
+                min: 0.0,
+                max: 1.0,
+                step: 1.0,
+                quantity: Quantity::SpeedKn,
+                slider: false,
+            }),
+        ),
+        node(
+            "field",
+            UiKind::TextField(UiTextField {
+                label: String::new(),
+                value: long(2000),
+                max_len: 5000,
+            }),
+        ),
+        node(
+            "when",
+            UiKind::DateTime(UiDateTime {
+                label: String::new(),
+                utc_ms: -1,
+            }),
+        ),
+        node(
+            "place",
+            UiKind::Position(UiPosition {
+                label: String::new(),
+                at: Some(Place {
+                    lat_deg: 100.0,
+                    lon_deg: 0.0,
+                }),
+                name: Some(long(300)),
+            }),
+        ),
+        node(
+            "progress",
+            UiKind::Progress(UiProgress {
+                job: None,
+                fraction: Some(2.0),
+                text: String::new(),
+            }),
+        ),
+    ];
+    // too many nodes, and then too many bytes
+    children.extend((0..2000).map(|i| node(&format!("n{i}"), UiKind::Divider)));
+    children.push(node("big", UiKind::Section(long(200_000))));
+    Node::new("root", UiKind::Column, children)
 }

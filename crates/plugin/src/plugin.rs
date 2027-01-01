@@ -5,6 +5,7 @@
 //! builds. Outside a run one thing asks the charts: whether a run would
 //! refuse a place of the plan ([`bad_places`]), a short check or two.
 
+use crate::boat_limits;
 use crate::chart::ChartCalls;
 use crate::drafts::route_draft;
 use crate::fields::{FieldSource, all_winds, wind_choices, winds_at};
@@ -15,7 +16,7 @@ use crate::keep::{self, Boats, Files};
 use crate::layers::{self as lay, limit_features, picture, place_features, routes_buttons};
 use crate::limits::{Limits, run_min_depth_m};
 use crate::offers;
-use crate::panel::{Effect, Env, Miss, Model, SavedPlan};
+use crate::panel::{Effect, Env, Miss, Model, SavedPlan, fit};
 use crate::routes::{Found, Routes};
 use crate::state::ResultState;
 use crate::text;
@@ -185,7 +186,19 @@ fn env() -> Env {
     let mut route_winds = Vec::new();
     let mut areas = BTreeMap::new();
     let began = ROUTES.with(|r| r.borrow().picked().map(|f| f.spec.start));
-    if let (Some(at), Ok(list)) = (start, list_winds()) {
+    let listed = list_winds();
+    // the picked forecast may be listed only now, or under another id: those
+    // over the start first
+    if let Ok(list) = &listed {
+        let over_start = start.map_or_else(Vec::new, |at| winds_at(list, at));
+        let winds: Vec<ForecastInfo> = over_start
+            .iter()
+            .chain(&all_winds(list))
+            .map(ForecastInfo::from)
+            .collect();
+        MODEL.with(|m| m.borrow_mut().find_wind(&winds));
+    }
+    if let (Some(at), Ok(list)) = (start, listed) {
         areas = list.iter().map(|f| (f.id.clone(), f.area)).collect();
         forecasts = wind_choices(&list, at, leave)
             .iter()
@@ -223,6 +236,7 @@ fn env() -> Env {
         areas,
         gps_old: boat.old,
         limits,
+        boat_limits: boat_limits::Kept::load(&StorageFiles),
         routes: ROUTES.with(|r| r.borrow().clone()),
         bad: bad_places(&limits),
     }
@@ -249,7 +263,8 @@ fn bad_places(limits: &Limits) -> Vec<(Pos, Verdict)> {
 }
 
 fn set_panel(env: &Env) {
-    let tree = MODEL.with(|m| m.borrow().tree(env)).flatten();
+    // the host refuses a panel over a limit: cut to fit, never refused
+    let tree = fit(MODEL.with(|m| m.borrow().tree(env))).flatten();
     match patiently(|| ui::set_panel(offers::PANEL, &tree)) {
         Ok(()) => DRAWN_WITH_BOAT.set(env.boat_fix.is_some()),
         Err(e) => warn(format!("Cannot set the panel: {e:?}")),
@@ -703,6 +718,9 @@ fn route_ended(
                 if let Some(l) = picked.filter(|_| several) {
                     r.pick(l);
                 }
+                if several {
+                    r.prefer_within(letter);
+                }
                 Some(letter)
             }
         }
@@ -794,6 +812,11 @@ fn press(panel: &str, node: &str, action: UiAction, late: bool) {
             }
             Effect::SaveLimits(l) => {
                 if let Err(e) = l.save(&StorageFiles) {
+                    warn(format!("Cannot keep the limits: {e}"));
+                }
+            }
+            Effect::SaveBoatLimits(boat, l) => {
+                if let Err(e) = boat_limits::save(&StorageFiles, &boat, l) {
                     warn(format!("Cannot keep the limits: {e}"));
                 }
             }
@@ -899,6 +922,8 @@ impl Guest for Routing {
             #[cfg(feature = "test-probe")]
             offers::COMMAND_TEST_ISOCHRONES => Ok(test_isochrones()),
             #[cfg(feature = "test-probe")]
+            offers::COMMAND_TEST_BOUNDS => Ok(test_bounds()),
+            #[cfg(feature = "test-probe")]
             offers::COMMAND_TEST_SUMMARY => {
                 Ok(Value::Text(LAST_SUMMARY.with(|s| s.borrow().clone())))
             }
@@ -936,7 +961,9 @@ impl Guest for Routing {
                 let mut statuses = Vec::new();
                 // the letters of the routes this job has made
                 let mut made = Vec::new();
+                let mut over = 0;
                 let result = run_batch(&host, spec, &mut |i, done| {
+                    over += usize::from(done.summary.is_offered() && done.summary.over.is_some());
                     said = Some(done.summary.answer());
                     statuses.push((i, done.summary.status.clone()));
                     let again = again.get(i).copied();
@@ -964,9 +991,11 @@ impl Guest for Routing {
                             })
                             .collect();
                         match said {
-                            _ if runs.len() > 1 && !batch.done.is_empty() => {
-                                Ok(text::routes_found(batch.done.len()))
-                            }
+                            _ if runs.len() > 1 && !batch.done.is_empty() => Ok(if over > 0 {
+                                text::routes_found_over(batch.done.len(), over)
+                            } else {
+                                text::routes_found(batch.done.len())
+                            }),
                             Some(a) if a.is_ok() || batch.done.is_empty() => {
                                 a.map_err(Failure::from)
                             }
@@ -1109,4 +1138,14 @@ fn test_isochrones() -> Value {
     let host = WasmHost::new(0);
     host.show_isochrones(fronts.features());
     Value::Text(String::new())
+}
+
+/// What the host says of a panel over every limit: as it is, then cut.
+#[cfg(feature = "test-probe")]
+fn test_bounds() -> Value {
+    use crate::probe::broken_tree;
+    let set = |t: Node| ui::set_panel(offers::PANEL, &t.flatten());
+    let raw = set(broken_tree());
+    let cut = set(fit(broken_tree()));
+    Value::Text(format!("{raw:?}|{cut:?}"))
 }

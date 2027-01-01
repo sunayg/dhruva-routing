@@ -47,7 +47,7 @@ fn at(n: &Node, id: &str) -> usize {
 fn it_is_under_the_progress_bar_while_a_route_is_found() {
     let mut m = Model::new();
     m.start_run(1);
-    let t = m.tree(&Env::bare(T0));
+    let t = m.drawn(&Env::bare(T0));
     assert_eq!(switch(&t), Some(true), "on at first");
     assert_eq!(at(&t, "isochrones"), at(&t, "progress") + 1);
 }
@@ -59,14 +59,14 @@ fn a_press_while_a_route_is_found_is_taken() {
     let env = Env::bare(T0);
     let e = m.act(&env, "isochrones", UiAction::SetBool(false));
     assert_eq!(e, [Effect::Isochrones(false)]);
-    assert_eq!(switch(&m.tree(&env)), Some(false));
+    assert_eq!(switch(&m.drawn(&env)), Some(false));
     assert!(m.is_running());
 }
 
 #[test]
 fn one_route_has_it_after_what_the_route_is() {
     let env = env_of(1, &['A']);
-    let t = results().tree(&env);
+    let t = results().drawn(&env);
     assert_eq!(switch(&t), Some(true));
     let i = at(&t, "isochrones");
     assert!(i > at(&t, "more") && i > at(&t, "hours"));
@@ -76,28 +76,28 @@ fn one_route_has_it_after_what_the_route_is() {
 fn the_list_has_it_behind_the_dots() {
     let env = env_of(2, &['A']);
     let mut m = results();
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     let n = &t.children[at(&t, "isochrones")];
     assert!(n.hints.contains(&("nav".into(), "more".into())));
     // the same switch on the route's own page
     m.act(&env, "isochrones", UiAction::SetBool(false));
-    assert_eq!(switch(&m.tree(&env)), Some(false));
+    assert_eq!(switch(&m.drawn(&env)), Some(false));
     m.act(&env, "details", UiAction::Press);
-    assert_eq!(switch(&m.tree(&env)), Some(false));
+    assert_eq!(switch(&m.drawn(&env)), Some(false));
 }
 
 #[test]
 fn a_route_with_no_lines_has_no_switch() {
-    assert_eq!(switch(&results().tree(&env_of(1, &[]))), None);
+    assert_eq!(switch(&results().drawn(&env_of(1, &[]))), None);
     // the picked route is A
-    assert_eq!(switch(&results().tree(&env_of(2, &['B']))), None);
+    assert_eq!(switch(&results().drawn(&env_of(2, &['B']))), None);
 }
 
 #[test]
 fn the_plan_and_the_problem_pages_have_no_switch() {
     let env = env_of(1, &['A']);
-    assert_eq!(switch(&Model::new().tree(&env)), None);
+    assert_eq!(switch(&Model::new().drawn(&env)), None);
     let mut m = Model::new();
     m.finish(false, &[], false);
-    assert_eq!(switch(&m.tree(&env)), None);
+    assert_eq!(switch(&m.drawn(&env)), None);
 }

@@ -108,10 +108,19 @@ pub fn offers() -> Offers {
             is_job: false,
             takes_position: false,
         },
+        CommandInfo {
+            name: COMMAND_TEST_BOUNDS.to_string(),
+            title: "Test: set a panel over its limits".to_string(),
+            effect: EffectClass::Computes,
+            is_job: false,
+            takes_position: false,
+        },
     ]);
     o
 }
 
+/// Test only: set a panel over every limit, as it is and cut to fit.
+pub const COMMAND_TEST_BOUNDS: &str = "test-bounds";
 /// Test only: run a golden scenario and fingerprint it (the bit-identity
 /// check). Offered by the `test-probe` component.
 pub const JOB_TEST_GOLDEN: &str = "test-golden";

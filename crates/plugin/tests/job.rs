@@ -7,13 +7,12 @@ mod common;
 use common::*;
 use dhruva_plugin_testkit::ChartSet;
 use dhruva_plugin_testkit::chart_query as kq;
-use isochrone::config::Step;
 use isochrone::geo::LatLon;
 use isochrone::hazards::SegmentClass;
 use isochrone::result::Warning;
 use routing_plugin::job::{
     BUDGET_BYTES, BatchDone, Failure, Summary, describe_trip_warning, describe_warning,
-    engine_budget_bytes, longest_passage_ms, read_ahead_ms, run_batch, run_compute,
+    engine_budget_bytes, read_ahead_ms, run_batch, run_compute,
 };
 use serde_json::json;
 
@@ -102,15 +101,6 @@ fn no_wind_at_all_says_needs_wind_not_land() {
         (s.status.as_str(), s.message.as_str()),
         ("needs-wind", "Needs wind")
     );
-}
-
-#[test]
-fn no_wind_with_the_step_that_follows_the_water_says_needs_wind_too() {
-    let h = FakeHost::uniform_w();
-    let spec = uniform_w_spec(r#","wind":{"hand":{"tws_kn":0.0,"from_deg":225.0}}"#)
-        .replace(r#""delta_time_s":3600"#, r#""delta_time_s":null"#);
-    let s = run(&h, &spec).unwrap();
-    assert_eq!(s.status, "needs-wind", "{}", s.message);
 }
 
 #[test]
@@ -321,6 +311,15 @@ fn a_forecast_that_ends_early_says_how_far_short() {
     let s = run(&h, &uniform_w_spec("")).unwrap();
     assert_eq!(s.status, "forecast-ended", "{}", s.message);
     assert!(s.message.contains("nm short"), "{}", s.message);
+    // with a mark still ahead it is short of the destination all the same
+    let via = r#","via":[{"lat_deg":50.05,"lon_deg":-4.3}]"#;
+    let by_mark = run(&h, &uniform_w_spec(via)).unwrap();
+    assert_eq!(by_mark.status, "forecast-ended", "{}", by_mark.message);
+    let (short, short_by_mark) = (s.short_nm.unwrap(), by_mark.short_nm.unwrap());
+    assert!(
+        (short_by_mark - short).abs() < 0.15 * short,
+        "{short} {short_by_mark}"
+    );
 }
 
 #[test]
@@ -375,24 +374,18 @@ fn a_final_check_that_finds_land_gives_no_route_even_when_the_mask_lied() {
     );
     h.lying_mask = true;
     let s = run(&h, &uniform_w_spec("")).unwrap();
-    assert_eq!(s.status, "route-unsafe", "{}", s.message);
+    // the search proves every leg on the charts, so it gives up before the
+    // job's own last look (`land_found_by_the_second_look_is_no_route`)
+    assert!(
+        matches!(s.status.as_str(), "blocked" | "no-way" | "route-unsafe"),
+        "{}: {}",
+        s.status,
+        s.message
+    );
     assert!(s.route.is_empty(), "a route through land is never offered");
-    assert!(s.arrival_ms.is_none());
-    assert!(
-        s.message.starts_with("Land or shallows near ")
-            && s.message.split_whitespace().count() <= 6,
-        "{}",
-        s.message
-    );
-    // the place is named, as degrees
-    assert!(
-        s.message.contains("°N") && s.message.contains("°W"),
-        "{}",
-        s.message
-    );
-    assert!(codes(&s).contains(&"route-hits-hazard"), "{:?}", s.warnings);
+    assert!(s.draft.points.is_empty() && s.arrival_ms.is_none());
     // a run that is not a result leaves the panel as it was
-    assert!(!s.is_result());
+    assert!(!s.is_result() && !s.is_offered());
 }
 
 #[test]
@@ -497,24 +490,13 @@ fn the_weather_copy_is_counted_against_the_budget() {
 }
 
 #[test]
-fn the_longest_passage_is_the_step_limit_times_the_longest_step() {
+fn each_leg_of_a_trip_reads_the_wind_further_ahead() {
     let h = 3_600_000;
-    assert_eq!(longest_passage_ms(&Step::Fixed(3600.0), 1000, 1), 1000 * h);
-    assert_eq!(
-        longest_passage_ms(
-            &Step::FollowWater {
-                min_s: 600.0,
-                max_s: 7200.0
-            },
-            10,
-            1
-        ),
-        20 * h
-    );
-    // each leg of a trip may take that long
-    assert_eq!(longest_passage_ms(&Step::Fixed(3600.0), 10, 3), 30 * h);
+    assert_eq!(read_ahead_ms(0), 3000 * h);
+    assert_eq!(read_ahead_ms(1), 3000 * h);
+    assert_eq!(read_ahead_ms(3), 9000 * h);
     // never wraps round
-    assert!(longest_passage_ms(&Step::Fixed(1e300), u32::MAX, 5) > 0);
+    assert_eq!(read_ahead_ms(usize::MAX / 2), i64::MAX);
 }
 
 /// A forecast of the 40° × 70° box at 0.25° (281 × 161 points) with 241
@@ -594,6 +576,50 @@ fn asking_for_currents_with_none_covering_the_departure_warns_no_currents() {
     // not asked for: no warning
     let s = run(&h, &uniform_w_spec("")).unwrap();
     assert!(codes(&s).iter().all(|c| *c != "no-currents"));
+}
+
+/// The currents run out on the way, the wind does not: the route still
+/// arrives, and says from when on it has no currents.
+#[test]
+fn currents_that_end_first_do_not_end_the_route() {
+    use dhruva_plugin_sdk::dhruva::plugin::fields::{FieldLevel, FieldQuantity};
+    use isochrone::wgrid::{Grid, Quantity};
+    const H: i64 = 3_600_000;
+    let mut h = FakeHost::uniform_w();
+    // half a knot to the east: u of the four corners, then v, each time
+    let values = [[0.25f32; 4], [0.0; 4]].concat().repeat(3);
+    let cur = Grid::new(
+        Quantity::Current,
+        [45.0, -10.0, 55.0, 0.0],
+        2,
+        2,
+        vec![T0 - H, T0, T0 + 3 * H],
+        values,
+    )
+    .unwrap();
+    let (mut info, set) = wind_field("c1", &cur, T0 - 6 * H);
+    info.meta.quantity = FieldQuantity::CurrentMps;
+    info.meta.level = FieldLevel::Surface;
+    h.fields.push(info);
+    h.sets.push(("c1".into(), set));
+
+    let plain = run(&h, &uniform_w_spec("")).unwrap();
+    let s = run(&h, &uniform_w_spec(r#","currents":true"#)).unwrap();
+    assert_eq!(s.status, "reached", "{}", s.message);
+    assert!(s.arrival_ms > Some(T0 + 3 * H), "past the currents' end");
+    assert!(
+        s.arrival_ms < plain.arrival_ms,
+        "they helped while they lasted"
+    );
+    let w = s.warnings.iter().find(|w| w.code == "currents-end");
+    assert_eq!(
+        w.and_then(|w| w.time_ms),
+        Some(T0 + 3 * H),
+        "{:?}",
+        s.warnings
+    );
+    // not asked for, or long enough: nothing to say
+    assert!(codes(&plain).iter().all(|c| *c != "currents-end"));
 }
 
 // ------------------------------------------------------------ B4: data for the panel
@@ -838,15 +864,35 @@ fn no_runs_or_seven_are_refused() {
 }
 
 #[test]
-fn every_route_of_a_comparison_asks_the_same_mask_blocks() {
+fn the_routes_of_a_comparison_do_not_ask_for_a_mask_block_twice() {
     let mut h = FakeHost::uniform_w();
     h.charts = Some(island_charts());
     let (d, _) = run_many(&h, &batch(&hourly(3)));
     assert_eq!(places(&d), [0, 1, 2]);
     let asked = h.mask_asked.borrow();
-    assert!(!asked.is_empty() && asked.len() % 3 == 0, "{}", asked.len());
-    let each: Vec<_> = asked.chunks(asked.len() / 3).collect();
-    assert!(each[0] == each[1] && each[0] == each[2]);
+    let once: std::collections::HashSet<_> = asked.iter().collect();
+    assert!(!asked.is_empty());
+    assert_eq!(once.len(), asked.len());
+}
+
+/// A cancel at any moment, early, late or on a later leg, never gives a
+/// route.
+#[test]
+fn a_cancel_at_any_chart_call_gives_no_route() {
+    let via = r#","via":[{"lat_deg":50.2,"lon_deg":-4.3}]"#;
+    let spec = uniform_w_spec(via);
+    let mut quiet = FakeHost::uniform_w();
+    quiet.charts = Some(island_charts());
+    assert_eq!(run(&quiet, &spec).unwrap().status, "reached");
+    for n in 1..=quiet.chart_calls.get() {
+        let mut h = FakeHost::uniform_w();
+        h.charts = Some(island_charts());
+        h.cancel_after_calls.set(Some(n));
+        let s = run(&h, &spec).unwrap();
+        assert_eq!(s.status, "cancelled", "call {n}: {}", s.message);
+        assert!(s.route.is_empty() && s.draft.points.is_empty(), "call {n}");
+        assert!(!s.is_offered(), "call {n}");
+    }
 }
 
 // ------------------------------------------------------- wind by hand, and none
@@ -1006,19 +1052,6 @@ fn no_answer_or_note_holds_a_clock_time_or_utc() {
     ] {
         timeless(&describe_trip_warning(&w).text);
     }
-}
-
-/// The wind is read far enough for the longer of the two runs' steps.
-#[test]
-fn the_wind_is_read_far_enough_for_the_second_run() {
-    let h = 3_600_000;
-    let water = Step::FollowWater {
-        min_s: 300.0,
-        max_s: 10800.0,
-    };
-    let fixed = Step::Fixed(3600.0);
-    assert_eq!(read_ahead_ms(&fixed, Some(&water), 1000, 1), 3000 * h);
-    assert_eq!(read_ahead_ms(&fixed, None, 1000, 2), 2000 * h);
 }
 
 /// A host whose charts are busy for a few calls, `k` of the way through the

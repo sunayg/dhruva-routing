@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Boxes the land map holds as water whatever the coast file says:
+# south west north east  # name
+# None are needed: at both sizes the straits the tests name are open.

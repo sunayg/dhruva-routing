@@ -2,7 +2,7 @@
 //! One route: when it arrives, whether the way was checked, and the rest.
 
 use super::*;
-use crate::job::WarningOut;
+use crate::job::{Over, WarningOut};
 use crate::routes::Found;
 use crate::way::Way;
 
@@ -31,11 +31,14 @@ pub(super) fn newer_wind<'a>(f: &Found, env: &'a Env) -> Option<&'a ForecastInfo
 
 /// The most wind along the route, and when.
 pub(super) fn top_wind(s: &Summary) -> Option<(f64, i64)> {
-    s.route
-        .iter()
-        .filter_map(|p| Some((p.tws_kn?, p.time_ms)))
-        .max_by(|a, b| a.0.total_cmp(&b.0))
-        .filter(|_| s.wind_looked_at)
+    // (a route kept from before has only what it met at its points)
+    let at_points = || {
+        s.route
+            .iter()
+            .filter_map(|p| Some((p.tws_kn?, p.time_ms)))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    s.top_wind.or_else(at_points).filter(|_| s.wind_looked_at)
 }
 
 /// How far short of the end a route stops, if it does.
@@ -64,6 +67,8 @@ fn warning_lines(s: &Summary) -> Vec<String> {
     for w in &s.warnings {
         let line = match w.code.as_str() {
             "depth-not-checked" | "night-arrival" | "route-hits-hazard" => continue,
+            // a row of its own, with the time
+            "currents-end" => continue,
             // said with the arrival, in one line
             "night-departure" if leaves_dark(s) => continue,
             "night-departure" => text::LEAVES_DARK.to_string(),
@@ -82,6 +87,13 @@ fn figure(id: &str, title: &str, value: Cell) -> UiRow {
         value: Some(value),
         ..pick_row(id, title, Vec::new(), false)
     }
+}
+
+/// How long the legs with the motor on take. (A stay is no leg: the next
+/// one starts again at its place.)
+fn motor_ms(s: &Summary) -> i64 {
+    let legs = s.route.windows(2).filter(|w| w[1].motor);
+    legs.map(|w| w[1].time_ms - w[0].time_ms).sum()
 }
 
 /// `leave`: say when it leaves too. The id is new for each route found, so
@@ -108,6 +120,31 @@ fn figures(f: &Found, leave: bool) -> Node {
             Cell::Number((s.distance_nm, Quantity::DistanceNm)),
         ),
     ];
+    let motored = motor_ms(s);
+    if motored > 0 {
+        let min = words(&text::duration(trip_min(0, motored)));
+        list.push(figure("motor", text::UNDER_MOTOR, min));
+    }
+    // in the figures too: a low panel shows nothing else, and must not pass
+    // the forecast's end off as an arrival
+    if let Some(nm) = short_of(s) {
+        list.insert(
+            0,
+            UiRow {
+                value: Some(words(&text::forecast_ends_short(nm))),
+                ..pick_row("stops", "", Vec::new(), true)
+            },
+        );
+    }
+    if s.over.is_some() {
+        list.insert(
+            0,
+            UiRow {
+                value: Some(words(text::OVER_SHORT)),
+                ..pick_row("over", "", Vec::new(), true)
+            },
+        );
+    }
     if leave {
         list.insert(0, figure("leave", text::LEAVE, Cell::Time(s.departure_ms)));
     }
@@ -146,6 +183,32 @@ fn stops_at(s: &Summary) -> Option<Node> {
         })
         .collect();
     (!list.is_empty()).then(|| facts("stopsat", "", list))
+}
+
+/// Where and when each stretch over the limits starts.
+fn over_rows(s: &Summary, over: &Over) -> Vec<UiRow> {
+    let mut starts = vec![(over.at, over.at_ms)];
+    let mut was = true;
+    // the first is known to the slice; the others to their leg's start
+    for w in s.route.windows(2).filter(|w| w[1].time_ms > over.at_ms) {
+        if w[1].over && !was {
+            let (lat_deg, lon_deg) = (w[0].lat_deg, w[0].lon_deg);
+            starts.push((Pos { lat_deg, lon_deg }, w[0].time_ms));
+        }
+        was = w[1].over;
+    }
+    let row = |(i, (at, ms)): (usize, (Pos, i64))| {
+        let at = Cell::Position(LatLon {
+            lat_deg: at.lat_deg,
+            lon_deg: at.lon_deg,
+        });
+        UiRow {
+            value: Some(Cell::Time(ms)),
+            ..pick_row(&format!("o{i}"), text::OVER_FROM, vec![at], false)
+        }
+    };
+    let most = MAX_STOP_ROWS;
+    starts.into_iter().take(most).enumerate().map(row).collect()
 }
 
 /// Strongest wind, and the wind the route was found with.
@@ -224,10 +287,14 @@ fn hour_rows(f: &Found) -> Vec<UiRow> {
             }
             _ => text::UNDER_WAY,
         };
+        let motored = s.route[i + 1..=to].iter().any(|q| q.motor);
         let mut detail = vec![Cell::Time(p.time_ms)];
         if let Some(tws) = p.tws_kn.filter(|_| s.wind_looked_at) {
             detail.push(words(text::HOUR_WIND));
             detail.push(Cell::Number((tws, Quantity::SpeedKn)));
+        }
+        if motored {
+            detail.push(words(text::MOTORED));
         }
         if unknown {
             detail.push(words(text::DEPTH_NOT_KNOWN));
@@ -250,11 +317,21 @@ impl Model {
         if of_many {
             c.push(back(&text::route_letter(f.letter)));
         }
+        // over the limits: the first thing said
+        if let Some(over) = &s.over {
+            c.insert(0, status("over", Level::Warning, &over.line(&f.spec)));
+        }
         if newer {
             c.push(status("newer", Level::Warning, text::NEWER_WIND));
             c.push(caption("older", text::USED_OLDER));
         }
+        if env.limits.differ(&f.spec, &env.boat_limits) {
+            c.push(status("limits", Level::Warning, text::OTHER_LIMITS));
+        }
         c.push(figures(f, of_many));
+        if let Some(over) = &s.over {
+            c.push(facts("overat", "", over_rows(s, over)));
+        }
         // a way checked and clear is not a warning: small print, with no
         // sign or bold, which a status has
         let line = text::way_line(&s.way);
@@ -265,6 +342,17 @@ impl Model {
         });
         for (i, line) in s.notes.iter().enumerate() {
             c.push(status(&format!("note{i}"), Level::Warning, line));
+        }
+        if s.waves_unchecked && f.spec.max_waves_m.is_some() {
+            c.push(caption("wavesnot", text::WAVES_NOT_CHECKED));
+        }
+        let ended = s.warnings.iter().find(|w| w.code == "currents-end");
+        if let Some(at_ms) = ended.and_then(|w| w.time_ms) {
+            let row = UiRow {
+                value: Some(Cell::Time(at_ms)),
+                ..pick_row("currents", text::NO_CURRENTS_AFTER, Vec::new(), true)
+            };
+            c.push(facts("currentsend", "", vec![row]));
         }
         if let Some(nm) = short {
             let to = f.spec.end_name.as_deref().unwrap_or(text::THAT_PLACE);

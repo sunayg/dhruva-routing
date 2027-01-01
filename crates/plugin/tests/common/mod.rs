@@ -119,6 +119,8 @@ pub struct FakeHost {
     pub base_map_only: bool,
     /// Cancel once a progress line has said this fraction.
     pub cancel_at_fraction: Cell<Option<f32>>,
+    /// Cancel once this many chart calls have been made.
+    pub cancel_after_calls: Cell<Option<u32>>,
     pub said: RefCell<Vec<(Option<f32>, String)>>,
     pub cancel: Cell<bool>,
     pub elapsed_s: Cell<f64>,
@@ -157,6 +159,7 @@ impl FakeHost {
             lying_mask: false,
             base_map_only: false,
             cancel_at_fraction: Cell::new(None),
+            cancel_after_calls: Cell::new(None),
             said: RefCell::new(Vec::new()),
             cancel: Cell::new(false),
             elapsed_s: Cell::new(0.0),
@@ -216,6 +219,10 @@ impl JobIo for FakeHost {
             return true;
         }
         self.cancel.get()
+            || self
+                .cancel_after_calls
+                .get()
+                .is_some_and(|n| self.chart_calls.get() >= n)
     }
     fn report(&self, fraction: Option<f32>, text: &str) {
         self.said.borrow_mut().push((fraction, text.to_string()));

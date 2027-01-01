@@ -7,6 +7,7 @@
 mod common;
 
 mod boat;
+mod bounds;
 mod isochrones;
 mod leave;
 mod limits;
@@ -20,7 +21,7 @@ mod wind;
 use common::*;
 use dhruva_plugin_sdk::prelude::*;
 use routing_plugin::job::{
-    ForecastInfo, Pos, RunSpec, Summary, WaypointSpec, WindSpec, run_compute,
+    ForecastInfo, Over, Pos, RunSpec, Summary, WaypointSpec, WindSpec, run_compute,
 };
 use routing_plugin::keep::{Boats, MemFiles};
 use routing_plugin::panel::{ComputeRequest, Effect, Env, Model, request_compute};
@@ -133,6 +134,7 @@ fn env_with(b: Boats, fc: Vec<ForecastInfo>, fix: Option<Pos>) -> Env {
         areas: Default::default(),
         gps_old: false,
         limits: Default::default(),
+        boat_limits: Default::default(),
         routes: Routes::default(),
         bad: Vec::new(),
         lined: Vec::new(),
@@ -213,4 +215,18 @@ fn result_summary() -> Summary {
     let s = run_compute(&h, &uniform_w_spec("")).unwrap().summary;
     assert_eq!(s.status, "reached");
     s
+}
+
+/// A page as drawn: every one any test makes is within the host's limits
+/// before anything is cut.
+trait Drawn {
+    fn drawn(&self, env: &Env) -> Node;
+}
+
+impl Drawn for Model {
+    fn drawn(&self, env: &Env) -> Node {
+        let tree = self.tree(env);
+        assert_eq!(bounds::over_limits(&tree), None);
+        tree
+    }
 }

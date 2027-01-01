@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The second run of a leg is bounded: a destination in a pocket of a long
-//! coast ends in "no way" in minutes, not after most of an hour. Places are
-//! nautical miles from 50°N 5°W, x east, y north.
+//! Hard places by a long coast: a destination in a pocket that cannot be
+//! entered ends in "no way" after few chart calls, and a way out of a
+//! harbour is found. Places are nautical miles from 50°N 5°W, x east, y
+//! north.
 
 mod common;
 
@@ -62,7 +63,7 @@ fn pocket() -> Vec<Value> {
     ]
 }
 
-/// Three minutes at the engine's 100 calls a second, and the first run.
+/// A little over three minutes at the engine's 100 calls a second.
 const MOST_CALLS: u32 = 18_000 + 2_000;
 
 #[test]
@@ -78,7 +79,7 @@ fn a_pocket_in_a_long_coast_is_given_up_in_minutes() {
     assert!(h.chart_calls.get() <= MOST_CALLS, "{}", h.chart_calls.get());
 }
 
-/// A harbour that needs the second run, then 40 nm along a coast.
+/// Out of a harbour with a narrow mouth, then 40 nm along a coast.
 #[test]
 fn a_long_coastal_run_out_of_a_harbour_still_succeeds() {
     let mut walls = vec![

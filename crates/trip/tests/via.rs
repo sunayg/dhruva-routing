@@ -72,6 +72,10 @@ fn circle_is_land_even_when_the_caller_has_no_hazards() {
     assert!(!none.active());
 }
 
+fn seg(from: isochrone::geo::LatLon, to: isochrone::geo::LatLon) -> Segment {
+    Segment { from, to }
+}
+
 /// A source that says "open water" everywhere in the mask, and has a safety
 /// depth.
 struct OpenMask;
@@ -99,11 +103,6 @@ impl Hazards for OpenMask {
     }
 }
 
-fn cell_of(m: &Mask, lat: f64, lon: f64) -> Cell {
-    let (c, r) = m.cell_at(ll(lat, lon)).expect("inside the mask");
-    m.get(c, r).expect("a cell")
-}
-
 #[test]
 fn wrapping_keeps_the_charts_safety_depth() {
     let c = WithCircles {
@@ -120,110 +119,101 @@ fn wrapping_keeps_the_charts_safety_depth() {
 }
 
 #[test]
-fn circle_past_180_marks_the_right_cells() {
-    // a mask from 179E to 179W (west edge 179, 2 degrees wide)
-    let req = MaskRequest {
-        south_deg: 10.0,
-        west_deg: 179.0,
-        north_deg: 10.5,
-        east_deg: 181.0,
-        cell_deg: 0.05,
-        options: OPTS,
-        passage: (
-            isochrone::geo::LatLon {
-                lat_deg: 10.0,
-                lon_deg: 179.0,
-            },
-            isochrone::geo::LatLon {
-                lat_deg: 10.5,
-                lon_deg: 181.0,
-            },
-        ),
-    };
+fn a_shape_past_180_keeps_legs_out() {
     let h = WithCircles {
-        inner: &OpenMask,
+        inner: &NoHazards,
         circles: vec![Circle::of_mark(ll(10.25, -179.5), 1.0)],
     };
-    let m = h.mask(&req).expect("a mask");
-    assert_eq!(cell_of(&m, 10.25, -179.5), Cell::Check, "the circle's cell");
-    assert_eq!(cell_of(&m, 10.26, -179.51), Cell::Check);
-    assert_eq!(cell_of(&m, 10.25, 179.2), Cell::Open, "far west of it");
-    assert_eq!(cell_of(&m, 10.25, -179.1), Cell::Open, "far east of it");
-}
-
-#[test]
-fn gate_past_180_marks_the_right_cells() {
-    let req = MaskRequest {
-        south_deg: 10.0,
-        west_deg: 179.0,
-        north_deg: 10.5,
-        east_deg: 181.0,
-        cell_deg: 0.05,
-        options: OPTS,
-        passage: (
-            isochrone::geo::LatLon {
-                lat_deg: 10.0,
-                lon_deg: 179.0,
-            },
-            isochrone::geo::LatLon {
-                lat_deg: 10.5,
-                lon_deg: 181.0,
-            },
-        ),
-    };
-    let a = ll(10.1, -179.5);
-    let b = ll(10.4, -179.5);
-    let g = Gate {
-        a,
-        b,
-        forward_deg: 90.0,
-        target: ll(10.25, -179.5),
-    };
-    let h = WithBarriers {
-        inner: &OpenMask,
+    assert!(h.keeps_out(&seg(ll(10.25, 179.9), ll(10.25, -179.0))));
+    assert!(!h.keeps_out(&seg(ll(10.25, 179.2), ll(10.25, 179.9))));
+    let g = Gate::new(ll(10.1, -179.5), ll(10.4, -179.5), 90.0, ll(10.25, -179.5));
+    let b = WithBarriers {
+        inner: &NoHazards,
         gates: vec![g],
         own: vec![],
     };
-    let m = h.mask(&req).expect("a mask");
-    assert_eq!(cell_of(&m, 10.25, -179.5), Cell::Check, "on the line");
-    assert_eq!(cell_of(&m, 10.25, 179.3), Cell::Open, "far from it");
+    assert!(b.keeps_out(&seg(ll(10.25, -179.4), ll(10.25, -179.6))));
+    assert!(!b.keeps_out(&seg(ll(10.25, -179.6), ll(10.25, -179.4))));
+}
+
+/// Open water with no depths.
+struct Uncharted;
+impl Hazards for Uncharted {
+    fn check_segments(
+        &self,
+        s: &[Segment],
+        _o: &CheckOptions,
+    ) -> Vec<isochrone::hazards::SegmentCheck> {
+        vec![isochrone::hazards::SegmentCheck::CLEAR; s.len()]
+    }
+    fn mask(&self, r: &MaskRequest) -> Option<Mask> {
+        let mut m = OpenMask.mask(r)?;
+        for row in 0..m.rows() {
+            for col in 0..m.columns() {
+                m.set(col, row, Cell::OpenUncharted);
+            }
+        }
+        Some(m)
+    }
+}
+
+/// A fine block of the mask round 50°N 5°W.
+fn fine_block() -> MaskRequest {
+    MaskRequest {
+        south_deg: 49.975,
+        west_deg: -5.025,
+        north_deg: 50.025,
+        east_deg: -4.975,
+        cell_deg: 0.001,
+        options: OPTS,
+        passage: (ll(49.975, -5.025), ll(50.025, -4.975)),
+    }
+}
+
+/// The chart's mask is given on as it is: shapes are told by geometry.
+#[test]
+fn the_wrappers_paint_nothing() {
+    let c = WithCircles {
+        inner: &Uncharted,
+        circles: vec![Circle::of_mark(ll(50.0, -5.0), 0.2)],
+    };
+    let line = Gate::new(ll(49.9, -5.0), ll(50.1, -5.0), 90.0, ll(50.0, -5.0));
+    let b = WithBarriers {
+        inner: &c,
+        gates: vec![line.clone()],
+        own: vec![line],
+    };
+    assert_eq!(b.mask(&fine_block()), Uncharted.mask(&fine_block()));
+    let none = WithCircles {
+        inner: &NoHazards,
+        circles: vec![Circle::of_mark(ll(50.0, -5.0), 0.2)],
+    };
+    assert_eq!(none.mask(&fine_block()), None);
 }
 
 #[test]
-fn cells_a_circle_touches_are_not_waved_through_as_open() {
-    let mark = ll(50.05, -5.05);
-    let h = WithCircles {
-        inner: &OpenMask,
-        circles: vec![Circle::of_mark(mark, 1.0)],
-    };
-    let req = MaskRequest {
-        south_deg: 50.0,
-        west_deg: -5.5,
-        north_deg: 50.5,
-        east_deg: -5.0,
-        cell_deg: 0.05,
-        options: OPTS,
-        passage: (
-            isochrone::geo::LatLon {
-                lat_deg: 50.0,
-                lon_deg: -5.5,
-            },
-            isochrone::geo::LatLon {
-                lat_deg: 50.5,
-                lon_deg: -5.0,
-            },
-        ),
-    };
-    let m = h.mask(&req).expect("a mask");
-    let at = |lat: f64, lon: f64| cell_of(&m, lat, lon);
-    assert_eq!(at(50.05, -5.05), Cell::Check, "the mark's own cell");
-    assert_eq!(at(50.06, -5.06), Cell::Check);
-    // far off (about 15 nm): still open
-    assert_eq!(at(50.4, -5.4), Cell::Open);
-    // no mask from the caller: none from us (every segment is checked)
-    let h2 = WithCircles {
+fn keeps_out_is_what_the_check_says_and_passes_on_to_the_inner() {
+    let mark = ll(50.0, -5.0);
+    let c = WithCircles {
         inner: &NoHazards,
-        circles: vec![Circle::of_mark(mark, 1.0)],
+        circles: vec![Circle::of_mark(mark, 0.5)],
     };
-    assert!(h2.mask(&req).is_none());
+    let line = Gate::new(ll(49.9, -4.9), ll(50.1, -4.9), 90.0, ll(50.0, -4.9));
+    let b = WithBarriers {
+        inner: &c,
+        gates: vec![],
+        own: vec![line],
+    };
+    let west = gc_destination(mark, 270.0, 3.0);
+    let east = gc_destination(mark, 90.0, 5.0);
+    let north = gc_destination(mark, 0.0, 3.0);
+    for s in [
+        seg(west, north),
+        seg(west, mark),
+        seg(east, ll(50.0, -4.95)),
+        seg(ll(50.0, -4.95), east),
+    ] {
+        let land = b.check_segments(&[s], &OPTS)[0].class == SegmentClass::Land;
+        assert_eq!(b.keeps_out(&s), land, "{s:?}");
+    }
 }

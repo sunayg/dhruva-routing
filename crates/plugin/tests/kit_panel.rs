@@ -14,6 +14,8 @@ use dhruva_plugin_testkit::protocol::{
     Cell, ColourRole, Geometry, ProposedData, UiKind, UiNode, Value,
 };
 use dhruva_plugin_testkit::{FixData, Kit, KitBuilder, LatLon, Permission, UiAction};
+use routing_plugin::keep::{Files, MemFiles};
+use routing_plugin::routes::{Found, Routes};
 use std::path::{Path, PathBuf};
 
 const ALL: &[Permission] = &[
@@ -817,6 +819,32 @@ fn a_boat_picked_from_the_list_is_kept() {
     }
     let kit = builder(&d.0).start().unwrap();
     assert_eq!(line(&kit, "boat").as_deref(), Some("Motor boat 6.5 kn"));
+}
+
+#[test]
+fn a_boats_limits_are_kept_and_sent() {
+    let d = dir("kp-boat-limits");
+    {
+        let mut kit = ready(&d);
+        pick(&mut kit, "settings", "boat");
+        kit.ui("routing", "mostWind", UiAction::SetNumber(25.0))
+            .unwrap();
+        kit.ui("routing", "highestWaves", UiAction::SetNumber(2.5))
+            .unwrap();
+        kit.ui("routing", "tackTime", UiAction::SetNumber(2.5))
+            .unwrap();
+        kit.ui("routing", "gybeTime", UiAction::SetNumber(6.0))
+            .unwrap();
+        assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+        assert_eq!(warnings(&kit), Vec::<String>::new());
+    }
+    let mut kit = ready(&d);
+    leave_at(&mut kit, T0);
+    press(&mut kit, "find");
+    let s = started_spec(&kit);
+    assert_eq!(s["max_wind_kn"], 25.0);
+    assert_eq!(s["max_waves_m"], 2.5);
+    assert_eq!((&s["tack_s"], &s["gybe_s"]), (&150.0.into(), &360.0.into()));
 }
 
 #[test]
@@ -1687,4 +1715,99 @@ fn the_switch_changes_nothing_in_the_result() {
     assert!(!on.digest.is_empty());
     assert_eq!(on, off);
     assert_eq!(on, pressed);
+}
+
+#[test]
+fn the_host_takes_a_panel_cut_to_fit_and_refuses_it_as_it_is() {
+    let d = dir("kp-bounds");
+    let mut kit = builder(&d.0).start().unwrap();
+    let said = text(kit.command("test-bounds", &[]).unwrap());
+    let (raw, cut) = said.split_once('|').unwrap();
+    assert!(raw.starts_with("Err"), "{said}");
+    assert!(cut.starts_with("Ok"), "{said}");
+    assert!(find(&panel(&kit), "rows").is_some());
+}
+
+/// Routes whose list row had more cells than the host takes: nothing was
+/// shown after a restart.
+#[test]
+fn kept_routes_with_every_note_draw_a_panel_after_a_restart() {
+    let summary = routing_plugin::job::run_compute(&FakeHost::uniform_w(), &uniform_w_spec(""))
+        .unwrap()
+        .summary;
+    let mut routes = Routes::default();
+    for (i, boat) in ["Cruiser", "Other boat"].iter().enumerate() {
+        let mut s = summary.clone();
+        s.distance_nm += 10.0 * i as f64;
+        s.over = Some(routing_plugin::job::Over {
+            hours: 2.0,
+            max_wind_kn: 40.0,
+            max_waves_m: None,
+            at: routing_plugin::job::Pos {
+                lat_deg: 50.0,
+                lon_deg: -5.0,
+            },
+            at_ms: T0,
+        });
+        for (code, at) in [
+            ("night-departure", Some(s.departure_ms)),
+            ("night-arrival", s.arrival_ms),
+        ] {
+            s.warnings.push(routing_plugin::job::WarningOut {
+                code: code.into(),
+                text: code.into(),
+                leg: None,
+                lat_deg: None,
+                lon_deg: None,
+                time_ms: at,
+            });
+        }
+        let mut spec: routing_plugin::job::RunSpec =
+            serde_json::from_str(&uniform_w_spec("")).unwrap();
+        // other limits than the boat's now
+        spec.tack_s = Some(600.0);
+        let mut found = Found::of(spec, s, &Default::default(), T0);
+        found.boat = boat.to_string();
+        found.wind = format!("wind {i}");
+        routes.add(found).unwrap();
+    }
+    let d = dir("kp-bounds-restart");
+    let files = MemFiles::new();
+    routes.save(&files).unwrap();
+    for name in files.names() {
+        std::fs::write(d.0.join(&name), files.read(&name).unwrap()).unwrap();
+    }
+    let kit = builder(&d.0).start().unwrap();
+    let t = panel(&kit);
+    let UiKind::Rows { rows, .. } = &find(&t, "routes").expect("the list").kind else {
+        panic!("not rows");
+    };
+    assert_eq!(rows[0].detail.len(), 6);
+    assert_eq!(kit.warnings(), Vec::<String>::new());
+}
+
+/// The app starts and the forecast is not listed yet; when it comes, under
+/// another id, the plan has it again.
+#[test]
+fn a_forecast_listed_after_the_start_is_the_plans_again() {
+    let d = dir("kp-late-wind");
+    std::fs::write(
+        d.0.join("plan.json"),
+        format!(
+            r#"{{"plan":{{"from":null,"to":{{"lat_deg":49.99,"lon_deg":-3.45}},
+                "from_name":null,"to_name":null,"rows":[],"leave_ms":null,
+                "wind":{{"Field":"gone"}},"hand_kn":12.0,"hand_from_deg":225.0}},
+                "wind":{{"publisher":"{ME}","model":"GFS test","run_time_ms":{RUN_MS}}},
+                "planning":true}}"#
+        ),
+    )
+    .unwrap();
+    let mut kit = builder(&d.0).start().unwrap();
+    let wind = |kit: &Kit| line(kit, "wind").unwrap();
+    assert_eq!(wind(&kit), "Forecast gone");
+    seed(&mut kit);
+    // any press draws the panel again, as the host's news of the fields does
+    pick(&mut kit, "settings", "boat");
+    press(&mut kit, "back");
+    assert!(wind(&kit).starts_with("GFS test"), "{}", wind(&kit));
 }

@@ -4,6 +4,10 @@
 //! count headings and points, not seconds), so a rise is a real slowdown
 //! and a fall means the file is stale.
 //!
+//! These runs are the classic search (`isochrone::run::route`). The plugin
+//! ships `passage` instead; the classic search stays as the yardstick for
+//! it, so this guards the yardstick and says nothing of the plugin's speed.
+//!
 //! - a count more than 10% over the file fails;
 //! - a count more than 30% under the file fails ("update work.json"), so
 //!   the file stays honest;

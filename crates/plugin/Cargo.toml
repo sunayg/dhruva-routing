@@ -20,6 +20,7 @@ test-probe = []
 # The SDK, test kit and host are pinned by git rev (the app's routing blocks, plugin API 0.2.0; re-pin to main once it merges).
 dhruva-plugin-sdk = { git = "https://github.com/sunayg/dhruva-nav", rev = "888b60431723919229043fd851a514607e2cfdd4" }
 isochrone = { path = "../isochrone" }
+passage = { path = "../passage" }
 polar = { path = "../polar" }
 trip = { path = "../trip" }
 libm = "0.2"

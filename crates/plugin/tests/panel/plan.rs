@@ -4,7 +4,7 @@
 use super::*;
 
 fn why(m: &Model, env: &Env) -> Option<String> {
-    let off = off_of(&m.tree(env), "find");
+    let off = off_of(&m.drawn(env), "find");
     assert_eq!(off, m.why_off(env), "the button says why it is off");
     off
 }
@@ -13,10 +13,10 @@ fn why(m: &Model, env: &Env) -> Option<String> {
 fn the_plan_is_one_list_from_top_to_bottom() {
     let env = ready_env();
     let mut m = Model::new();
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(ids(&t), ["from", "to", "line", "settings", "find"]);
     set_to(&mut m, &env);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(
         ids(&t),
         ["from", "to", "addStop", "line", "settings", "find"]
@@ -53,21 +53,21 @@ fn from_is_the_boat_until_another_place_is_set() {
         UiKind::Position(p) => (p.label.clone(), p.at.map(|a| a.lat_deg), p.name.clone()),
         other => panic!("{other:?}"),
     };
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(
         from(&t),
         ("From".into(), Some(50.0), Some("The boat".into()))
     );
     assert!(!has(&t, "useboat"));
     m.act(&env, "from", named(51.0, -2.0, Some("Falmouth")));
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(
         from(&t),
         ("From".into(), Some(51.0), Some("Falmouth".into()))
     );
     assert_eq!(button(&t, "useboat").label, "The boat");
     m.act(&env, "useboat", UiAction::Press);
-    assert_eq!(from(&m.tree(&env)).1, Some(50.0));
+    assert_eq!(from(&m.drawn(&env)).1, Some(50.0));
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn route_here_fills_to_clears_the_stops_and_shows_the_plan() {
     assert_eq!(m.plan().to.map(|p| p.lat_deg), Some(49.5));
     assert_eq!(m.plan().to_name.as_deref(), Some("Old Quay"));
     assert!(m.plan().rows.is_empty() && m.plan().from.is_none());
-    assert!(has(&m.tree(&env), "find"), "the plan is shown");
+    assert!(has(&m.drawn(&env), "find"), "the plan is shown");
     // during a run it changes nothing
     m.start_run(1);
     m.route_here(
@@ -99,7 +99,7 @@ fn route_here_fills_to_clears_the_stops_and_shows_the_plan() {
         None,
     );
     assert_eq!(m.plan().to.map(|p| p.lat_deg), Some(49.5));
-    assert!(has(&m.tree(&env), "progress"));
+    assert!(has(&m.drawn(&env), "progress"));
 }
 
 // ------------------------------------------------------- why it is off
@@ -110,13 +110,13 @@ fn why_off_is_the_spec_line() {
     let mut m = Model::new();
     assert_eq!(why(&m, &env).as_deref(), Some("Pick where to go"));
     assert!(matches!(
-        button(&m.tree(&env), "find").style,
+        button(&m.drawn(&env), "find").style,
         ButtonStyle::Normal
     ));
     set_to(&mut m, &env);
     assert_eq!(why(&m, &env), None);
     assert!(matches!(
-        button(&m.tree(&env), "find").style,
+        button(&m.drawn(&env), "find").style,
         ButtonStyle::Primary
     ));
 
@@ -191,7 +191,7 @@ fn a_place_on_land_is_said_on_its_line() {
     m.act(&env, "addStop", named(50.0, -4.0, None));
     m.act(&env, "back", UiAction::Press);
     env.bad = refused(m.plan().places(), Verdict::OnLand);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     for id in ["fromLand", "toLand"] {
         assert_eq!(status_text(&t, id), "On land. Pick a place on the water");
     }
@@ -205,9 +205,9 @@ fn a_new_trip_warns_before_it_clears() {
     let mut m = Model::new();
     set_to(&mut m, &env);
     env.routes = routes_of(&m, &env, 2);
-    assert!(!has(&m.tree(&env), "newtrip"), "the same trip");
+    assert!(!has(&m.drawn(&env), "newtrip"), "the same trip");
     m.act(&env, "to", named(49.0, -3.0, None));
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(
         status_text(&t, "newtrip"),
         "New trip. This clears the 2 routes you found."
@@ -227,12 +227,12 @@ fn a_press_on_find_route_asks_the_host_to_start_the_job() {
         }
         other => panic!("{other:?}"),
     }
-    assert!(!has(&m.tree(&env), "note"));
+    assert!(!has(&m.drawn(&env), "note"));
     // a press that is blocked starts nothing and says nothing: the button
     // was already off, with its reason
     let mut m2 = Model::new();
     assert!(m2.act(&env, "find", UiAction::Press).is_empty());
-    assert!(!has(&m2.tree(&env), "note"), "no warning after the press");
+    assert!(!has(&m2.drawn(&env), "note"), "no warning after the press");
 }
 
 #[test]
@@ -261,7 +261,7 @@ fn a_time_that_went_by_while_open_is_refused_at_the_press() {
     assert!(m.act(&env, "find", UiAction::Press).is_empty());
     assert_eq!(why(&m, &env).as_deref(), Some("That time has passed"));
     assert_eq!(
-        detail(&m.tree(&env), "settings", "leave"),
+        detail(&m.drawn(&env), "settings", "leave"),
         format!("<{}>, That time has passed", T0 + H)
     );
 }
@@ -272,14 +272,14 @@ fn an_old_gps_fix_is_said_while_from_is_the_boat_and_not_silently_dropped() {
     let mut env = ready_env();
     env.boat_fix = None;
     env.gps_old = true;
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(status_text(&t, "gps"), "No GPS fix");
     env.gps_old = false;
-    assert!(!has(&m.tree(&env), "gps"));
+    assert!(!has(&m.drawn(&env), "gps"));
     // a From the person set is used, so there is nothing to say
     env.gps_old = true;
     m.act(&env, "from", named(51.0, -2.0, None));
-    assert!(!has(&m.tree(&env), "gps"));
+    assert!(!has(&m.drawn(&env), "gps"));
 }
 
 #[test]
@@ -329,24 +329,24 @@ fn a_busy_or_refused_start_is_a_short_status() {
     set_to(&mut m, &env);
     m.start_refused(true);
     assert_eq!(
-        status_text(&m.tree(&env), "note"),
+        status_text(&m.drawn(&env), "note"),
         "Already finding a route"
     );
     m.start_refused(false);
-    assert_eq!(status_text(&m.tree(&env), "note"), "Cannot start");
+    assert_eq!(status_text(&m.drawn(&env), "note"), "Cannot start");
     // the note goes when the plan changes
     set_to(&mut m, &env);
-    assert!(!has(&m.tree(&env), "note"));
+    assert!(!has(&m.drawn(&env), "note"));
 }
 
 #[test]
 fn limits_that_could_not_be_read_are_said() {
     let m = Model::new();
     let mut env = ready_env();
-    assert!(!has(&m.tree(&env), "limitsBad"));
+    assert!(!has(&m.drawn(&env), "limitsBad"));
     env.limits.unreadable = true;
     assert_eq!(
-        status_text(&m.tree(&env), "limitsBad"),
+        status_text(&m.drawn(&env), "limitsBad"),
         "Limits could not be read. Using the defaults."
     );
 }
@@ -358,7 +358,7 @@ fn the_plan_names_the_winds_age_and_end() {
     set_to(&mut m, &env);
     let f = forecast("w1");
     assert_eq!(
-        detail(&m.tree(&env), "settings", "wind"),
+        detail(&m.drawn(&env), "settings", "wind"),
         format!(
             "GFS 0.25° 21Z, <age {}>, ends, <{}>",
             f.run_time_ms, f.last_valid_ms
@@ -368,7 +368,7 @@ fn the_plan_names_the_winds_age_and_end() {
     open(&mut m, &env, "wind");
     m.act(&env, "winds", UiAction::PickRow("hand".into()));
     m.act(&env, "back", UiAction::Press);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(detail(&t, "settings", "wind"), "<12>, from, <225>");
     // and how long until a picked time
     open(&mut m, &env, "leave");
@@ -376,7 +376,7 @@ fn the_plan_names_the_winds_age_and_end() {
     m.act(&env, "when", UiAction::SetDateTime(at));
     m.act(&env, "back", UiAction::Press);
     assert_eq!(
-        detail(&m.tree(&env), "settings", "leave"),
+        detail(&m.drawn(&env), "settings", "leave"),
         format!("<{at}>, in 40 h 43 min")
     );
 }
@@ -387,10 +387,10 @@ fn add_a_stop_opens_that_stops_page() {
     let mut m = Model::new();
     set_to(&mut m, &env);
     m.act(&env, "addStop", named(50.0, -4.0, Some("Yarmouth")));
-    assert_eq!(button(&m.tree(&env), "back").label, "‹ Yarmouth");
+    assert_eq!(button(&m.drawn(&env), "back").label, "‹ Yarmouth");
     m.act(&env, "back", UiAction::Press);
     m.act(&env, "addStop", named(50.0, -4.2, None));
-    assert_eq!(button(&m.tree(&env), "back").label, "‹ Point 2");
+    assert_eq!(button(&m.drawn(&env), "back").label, "‹ Point 2");
 }
 
 /// Find route is pinned in view: the warning is at the top, not below the
@@ -402,5 +402,5 @@ fn the_new_trip_warning_is_the_first_thing_on_the_plan() {
     set_to(&mut m, &env);
     env.routes = routes_of(&m, &env, 2);
     m.act(&env, "to", named(49.0, -3.0, None));
-    assert_eq!(ids(&m.tree(&env))[0], "newtrip");
+    assert_eq!(ids(&m.drawn(&env))[0], "newtrip");
 }

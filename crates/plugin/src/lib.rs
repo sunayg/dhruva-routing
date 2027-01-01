@@ -5,6 +5,7 @@
 //! Everything but the glue to the host API is plain Rust with native tests;
 //! the glue (the guest exports) builds only for the component target.
 
+pub mod boat_limits;
 pub mod chart;
 pub mod digest;
 pub mod drafts;

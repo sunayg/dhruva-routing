@@ -1,6 +1,36 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Run time and memory
 
+## The new search (`passage`), 2027-01-01
+
+Measured on a throwaway program before it was built, on a desktop with a real
+CM93 set and made-up wind (design `2026-12-31-routing-method-design.md` §3).
+**These are not timings of the code here.**
+
+| Trip | Classic | New | Next leaving time |
+|---|---|---|---|
+| Harbour, 12 nm | 17 s | 1.2 s | 0.7 s |
+| Mumbai coast, 142 nm | 200 s | 3.3 s | 0.5 s |
+| Greek islands, 219 nm | not run | 24.5 s | 7.0 s |
+| Mumbai to Muscat, 843 nm | not run | 14.7 s | 3.2 s |
+| Mumbai to the Gulf, 1,131 nm | not run | 37.2 s | 3.2 s |
+| Mumbai to Chennai, 1,457 nm | not run | 65.9 s | 13.8 s |
+
+Peak memory there was 82.5 MiB. The targets for the code: on the desktop no
+slower than this by more than half; on the Android emulator the Mumbai coast
+within 30 s and Chennai within 10 min. `tools/trip-timer` runs such trips
+through the plugin's own job. No phone has been timed.
+
+Of the code here, on the build machine (release, native, drawn test charts,
+whose chart queries cost next to nothing): the 200 random trips of
+`passage/tests/many.rs`, 10–299 nm, all reached, median 1.5 s, 9 in 10 under
+4.5 s, slowest 8.2 s, with four running side by side.
+
+# The classic search
+
+The rest of this file is about the classic isochrone search, which is no
+longer shipped. It stays as the tests' yardstick.
+
 Task A12, design §7.2, and the perf pass after it. **Only a guide.**
 Measured natively, release build, on the build laptop (best of three, one at
 a time, nothing else heavy running). A budget tablet (Snapdragon 680 class,
@@ -19,7 +49,7 @@ asked leg): `coastal` has an island, a headland, a shoal and a coast;
 `coast300` a long coast with three headlands, two islets and a shoal, the
 route 300 nm up it about 40 nm off.
 
-## Now
+## Classic: now
 
 | Case | Wall (laptop) | At 6× | At 12× | Target | Isochrones | Candidates | Budget peak | Max RSS |
 |---|---|---|---|---|---|---|---|---|

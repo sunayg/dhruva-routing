@@ -67,8 +67,7 @@ fn basin(mouth_nm: f64) -> Vec<Value> {
     ]
 }
 
-/// The mouth leaves 0.05 nm of water between the clearances: an hour's step
-/// cannot find it.
+/// The mouth leaves 0.05 nm of water between the clearances.
 #[test]
 fn a_narrow_gap_is_found_with_the_step_the_panel_asks_for() {
     let h = host(basin(0.25));
@@ -185,24 +184,23 @@ fn an_end_by_the_world_map_coast_is_not_said_to_be_within_the_setting() {
     );
 }
 
-/// A route the first run finds is not searched again, and costs what it did
-/// with a fixed hour: 70 chart calls at c074cea, and since #271 one more
-/// that asks about the two ends, and one more that asks the draft's own legs.
-/// Since #310 the mask here is four blocks, not one call: three more.
-/// On the fixed grid its cells are 0.0125°, not 0.0156°, in half-degree
-/// blocks: twelve calls (eight more) and 90 legs to be checked, not 70.
+/// A short way round a wall is found in one search: a few mask blocks and
+/// the checks of the route, not a call for every step.
 #[test]
-fn a_route_the_first_run_finds_is_not_searched_again() {
+fn a_short_way_round_costs_few_chart_calls() {
     let h = host(vec![land(-0.5, 3.0, 0.5, 3.5)]);
     let s = run(&h, &spec((0.0, 0.0), (0.0, 8.0), ""));
     assert_eq!(s.status, "reached", "{}", s.message);
-    assert_eq!(h.chart_calls.get(), 103);
+    assert!(h.chart_calls.get() <= 30, "{}", h.chart_calls.get());
 }
 
-/// A step that was asked for stays in the second run.
+/// Old plans may carry a step length. The search picks its own steps, so it
+/// changes nothing: a narrow gap is still found.
 #[test]
-fn an_asked_step_stays_fixed() {
+fn a_step_kept_in_an_old_plan_changes_nothing() {
     let h = host(basin(0.25));
-    let s = run(&h, &spec((0.0, 0.0), (0.0, 3.0), r#","delta_time_s":3600"#));
-    assert_ne!(s.status, "reached", "{}", s.message);
+    let plain = run(&h, &spec((0.0, 0.0), (0.0, 3.0), ""));
+    let asked = run(&h, &spec((0.0, 0.0), (0.0, 3.0), r#","delta_time_s":3600"#));
+    assert_eq!(asked.status, "reached", "{}", asked.message);
+    assert_eq!(asked.route, plain.route);
 }

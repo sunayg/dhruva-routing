@@ -183,6 +183,18 @@ impl Routes {
         }
     }
 
+    /// Picks `letter` if the route picked is over the boat's limits and
+    /// that one arrives within them.
+    pub fn prefer_within(&mut self, letter: char) {
+        let over = self.picked().is_some_and(|f| f.summary.over.is_some());
+        let within = |f: &Found| {
+            f.letter == letter && f.summary.status == "reached" && f.summary.over.is_none()
+        };
+        if over && self.routes.iter().any(within) {
+            self.pick(letter);
+        }
+    }
+
     pub fn set_draft(&mut self, letter: char, id: String) {
         if let Some(f) = self.routes.iter_mut().find(|f| f.letter == letter) {
             f.draft = Some(id);
@@ -222,7 +234,7 @@ impl Routes {
     /// At most one tag a route, among those that arrive; none with fewer
     /// than two to compare. A tie goes to the first.
     pub fn tags(&self) -> Vec<(char, Tag)> {
-        let whole: Vec<(&Found, i64)> = self
+        let mut whole: Vec<(&Found, i64)> = self
             .routes
             .iter()
             .filter(|f| f.summary.status == "reached")
@@ -230,6 +242,10 @@ impl Routes {
             .collect();
         if whole.len() < 2 {
             return Vec::new();
+        }
+        // a route over the boat's limits is never best beside one within
+        if whole.iter().any(|(f, _)| f.summary.over.is_none()) {
+            whole.retain(|(f, _)| f.summary.over.is_none());
         }
         // the most wind along a route that was run with wind
         let top = |f: &Found| {

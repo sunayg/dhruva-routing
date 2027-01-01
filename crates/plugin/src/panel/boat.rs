@@ -2,6 +2,7 @@
 //! Your boat: a typical one, a motor boat or a polar file.
 
 use super::*;
+use crate::boat_limits::{MOTOR_BELOW_KN, MOTOR_KN, TURN_MIN, WAVES_M, WIND_KN};
 use crate::typical::TYPICAL;
 
 const MOTOR: &str = "motor";
@@ -56,6 +57,60 @@ impl Model {
         }
         c.push(caption("note_typical", text::TYPICAL_SPEEDS));
         c.push(quiet("open", text::OPEN_POLAR));
+        if let Some(boat) = env.boats.chosen() {
+            let l = env.boat_limits.of(&boat);
+            c.push(number(
+                "mostWind",
+                text::MOST_WIND,
+                l.most_wind_kn,
+                WIND_KN,
+                Quantity::SpeedKn,
+            ));
+            c.push(number(
+                "highestWaves",
+                text::HIGHEST_WAVES,
+                l.highest_waves_m,
+                WAVES_M,
+                Quantity::HeightM,
+            ));
+            // a motor boat never tacks or gybes
+            if !env.motor() {
+                c.push(number(
+                    "tackTime",
+                    text::TACK_TIME,
+                    l.tack_min,
+                    TURN_MIN,
+                    Quantity::DurationMin,
+                ));
+                c.push(number(
+                    "gybeTime",
+                    text::GYBE_TIME,
+                    l.gybe_min,
+                    TURN_MIN,
+                    Quantity::DurationMin,
+                ));
+                c.push(limits_page::toggle("useMotor", text::USE_MOTOR, l.motor));
+                if l.motor {
+                    c.push(number(
+                        "motorBelow",
+                        text::MOTOR_BELOW,
+                        l.motor_below_kn,
+                        MOTOR_BELOW_KN,
+                        Quantity::SpeedKn,
+                    ));
+                    c.push(number(
+                        "motorKn",
+                        text::MOTOR_SPEED,
+                        l.motor_kn,
+                        MOTOR_KN,
+                        Quantity::SpeedKn,
+                    ));
+                }
+            }
+        }
+        if env.boat_limits.unreadable {
+            c.push(status("limitsBad", Level::Warning, text::LIMITS_UNREADABLE));
+        }
         if let Some((level, t)) = &self.note {
             c.push(status("note", *level, t));
         }
@@ -87,6 +142,32 @@ impl Model {
                 vec![Effect::ChooseBoat(BoatSpec::Motor {
                     cruise_kn: self.motor_kn,
                 })]
+            }
+            ("useMotor", UiAction::SetBool(on)) => {
+                let Some(boat) = env.boats.chosen() else {
+                    return Vec::new();
+                };
+                let mut l = env.boat_limits.of(&boat);
+                l.motor = on;
+                vec![Effect::SaveBoatLimits(boat, l)]
+            }
+            (
+                "mostWind" | "highestWaves" | "tackTime" | "gybeTime" | "motorBelow" | "motorKn",
+                UiAction::SetNumber(v),
+            ) if v.is_finite() => {
+                let Some(boat) = env.boats.chosen() else {
+                    return Vec::new();
+                };
+                let mut l = env.boat_limits.of(&boat);
+                match id {
+                    "mostWind" => l.most_wind_kn = v,
+                    "highestWaves" => l.highest_waves_m = v,
+                    "tackTime" => l.tack_min = v,
+                    "motorBelow" => l.motor_below_kn = v,
+                    "motorKn" => l.motor_kn = v,
+                    _ => l.gybe_min = v,
+                }
+                vec![Effect::SaveBoatLimits(boat, l.held())]
             }
             ("open", UiAction::Press) => vec![Effect::PickBoat],
             _ => Vec::new(),

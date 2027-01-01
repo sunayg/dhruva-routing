@@ -197,7 +197,7 @@ impl IsoLayer {
 
     /// What is drawn while a route is searched for: the newest front, at
     /// most [`MAX_OLDER_FRONTS`] older ones, faint, and the best way so far
-    /// on top, dotted as nothing else is: it has not had its last check
+    /// on top, dotted (as only legs over the limits are, in another colour): it has not had its last check
     /// against the charts. No ids (a tap picks nothing) and no time ranges
     /// (the chart shows now, and the fronts are times to come).
     pub fn features(&self) -> Vec<Feature> {
@@ -251,6 +251,11 @@ const OTHER_MM: f32 = 0.5;
 /// The dashed line under a solid one is this much narrower, so that no
 /// edge of it shows round the solid one.
 const UNDER_MM: f32 = 0.1;
+/// The line under a route over the boat's limits, which holds its letter.
+const HAIR_MM: f32 = 0.1;
+/// The dashes of unchecked depth show this much round the dots of a leg
+/// that is over the limits too.
+const BOTH_MM: f32 = 0.5;
 /// The most points of one line (the engine's limit).
 const MAX_LINE_POINTS: usize = 10_000;
 /// The boat is drawn again each time it has gone this far: it is never
@@ -339,6 +344,9 @@ fn route_lines(f: &Found, width_mm: f32) -> Vec<Feature> {
     let unchecked = |i: usize| route[i].depth_unchecked;
     let solid =
         |id: &str, pts: &[RoutePt]| lines(id, ColourRole::Primary, LineStyle::Solid, width_mm, pts);
+    if route.iter().skip(1).any(|p| p.over) {
+        return over_lines(&id, route, width_mm);
+    }
     let count = (1..route.len()).filter(|i| unchecked(*i)).count();
     if count == 0 {
         return solid(&id, route);
@@ -360,6 +368,42 @@ fn route_lines(f: &Found, width_mm: f32) -> Vec<Feature> {
             }
             start = i;
         }
+    }
+    out
+}
+
+/// A route over the boat's limits somewhere: those legs are dotted in the
+/// warning colour, and where their depth is unchecked too the dashes of that
+/// show round the dots. Each stretch is drawn by itself, over a thin line of
+/// the whole route that holds its letter, so that no solid line lies under
+/// the dots and no dots under the dashes.
+fn over_lines(id: &str, route: &[RoutePt], width_mm: f32) -> Vec<Feature> {
+    // what the leg into point i is: unchecked, over
+    let kind = |i: usize| (route[i].depth_unchecked, route[i].over);
+    let mut out = lines(id, ColourRole::Muted, LineStyle::Solid, HAIR_MM, route);
+    let mut start = 0;
+    let mut n = 0;
+    for i in 1..route.len() {
+        if i + 1 < route.len() && kind(i + 1) == kind(i) {
+            continue;
+        }
+        let pts = &route[start..=i];
+        let mut draw = |role, style, mm| {
+            out.extend(lines(&format!("{id}.{n}"), role, style, mm, pts));
+            n += 1;
+        };
+        let (unchecked, over) = kind(i);
+        if unchecked {
+            let mm = if over { width_mm + BOTH_MM } else { width_mm };
+            draw(ColourRole::Caution, LineStyle::Dash, mm);
+        }
+        if over {
+            draw(ColourRole::Danger, LineStyle::Dot, width_mm);
+        }
+        if !unchecked && !over {
+            draw(ColourRole::Primary, LineStyle::Solid, width_mm);
+        }
+        start = i;
     }
     out
 }
@@ -538,7 +582,7 @@ pub fn routes_buttons(routes: &Routes) -> Vec<ChartButton> {
         return Vec::new();
     };
     let n = routes.all().len();
-    let label = match f.summary.arrival_ms {
+    let mut label = match f.summary.arrival_ms {
         Some(at) => vec![
             Cell::Text(if n > 1 {
                 text::routes_arrive(n, f.letter)
@@ -554,10 +598,14 @@ pub fn routes_buttons(routes: &Routes) -> Vec<ChartButton> {
             text::ROUTE_PART_WAY.to_string()
         })],
     };
+    let over = f.summary.over.is_some();
+    if over {
+        label.insert(0, Cell::Text(text::OVER_SHORT.to_string()));
+    }
     vec![ChartButton {
         id: ROUTES_BUTTON.to_string(),
         label,
-        level: if f.summary.arrival_ms.is_some() {
+        level: if f.summary.arrival_ms.is_some() && !over {
             Level::Info
         } else {
             Level::Warning

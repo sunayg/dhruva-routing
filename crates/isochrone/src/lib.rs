@@ -15,6 +15,7 @@ pub mod geo;
 pub mod hazards;
 pub mod mask;
 pub mod merge;
+pub mod motion;
 pub mod position;
 pub mod propagate;
 pub mod reduce;

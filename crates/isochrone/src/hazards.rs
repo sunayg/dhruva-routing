@@ -126,6 +126,14 @@ pub trait Hazards {
     /// segments are rejected.
     fn check_segments(&self, segments: &[Segment], options: &CheckOptions) -> Vec<SegmentCheck>;
 
+    /// `true` if a shape known by geometry forbids this leg (a mark's
+    /// circle, a one-way gate). Cheap, exact and with no chart call, so a
+    /// search can ask it of every leg it makes. `check_segments` must
+    /// refuse the same legs; a wrapper passes on to what it wraps.
+    fn keeps_out(&self, _segment: &Segment) -> bool {
+        false
+    }
+
     /// The safety mask over an area, or `None` if there is none (every
     /// segment is then checked).
     fn mask(&self, _request: &MaskRequest) -> Option<Mask> {

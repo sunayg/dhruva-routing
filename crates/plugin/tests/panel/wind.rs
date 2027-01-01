@@ -49,7 +49,7 @@ fn pick(m: &mut Model, env: &Env, row: &str) {
 fn the_forecasts_have_their_age_and_end_and_hand_comes_last() {
     let env = env_fc(vec![fc("gfs", "GFS", 3), fc("icon", "ICON", 6)]);
     let m = on_the_page(&env);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(ids(&t), ["back", "winds", "note_saved"]);
     let l = list(&t, "winds");
     // the back line names the page, so the list does not
@@ -78,7 +78,7 @@ fn a_chosen_forecast_stays_chosen_when_a_newer_run_changes_the_list_order() {
     ]);
     assert_eq!(wind_of(&m, &after), WindSpec::Field("icon".into()));
     assert_eq!(
-        list(&m.tree(&after), "winds").selected.as_deref(),
+        list(&m.drawn(&after), "winds").selected.as_deref(),
         Some("field:icon")
     );
 }
@@ -93,11 +93,11 @@ fn a_picked_wind_that_is_gone_is_said_and_never_switched() {
         request_compute(m.plan(), &after),
         ComputeRequest::Blocked("Forecast gone".into())
     );
-    let t = m.tree(&after);
+    let t = m.drawn(&after);
     assert_eq!(status_text(&t, "gone"), "Forecast gone");
     assert_eq!(list(&t, "winds").selected, None);
     m.act(&after, "back", UiAction::Press);
-    let t = m.tree(&after);
+    let t = m.drawn(&after);
     assert_eq!(detail(&t, "settings", "wind"), "Forecast gone");
     assert_eq!(row_of(&t, "settings", "wind").level, Level::Warning);
     open(&mut m, &after, "wind");
@@ -110,7 +110,7 @@ fn a_forecast_that_does_not_cover_the_leaving_time_says_so() {
     let mut env = env_fc(Vec::new());
     env.other_times = vec![fc("gfs", "GFS", 3)];
     let m = on_the_page(&env);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     let d = detail(&t, "winds", "field:gfs");
     assert!(d.ends_with(", No wind at that time"), "{d}");
     assert_eq!(row_of(&t, "winds", "field:gfs").level, Level::Warning);
@@ -119,13 +119,13 @@ fn a_forecast_that_does_not_cover_the_leaving_time_says_so() {
 
 fn off_of_plan(mut m: Model, env: &Env) -> Option<String> {
     m.act(env, "back", UiAction::Press);
-    off_of(&m.tree(env), "find")
+    off_of(&m.drawn(env), "find")
 }
 
 #[test]
 fn runs_of_one_model_are_told_apart() {
     let env = env_fc(vec![fc("a", "GFS", 3), fc("b", "GFS", 27)]);
-    let t = on_the_page(&env).tree(&env);
+    let t = on_the_page(&env).drawn(&env);
     let l = list(&t, "winds");
     assert_ne!(l.rows[0].title, l.rows[1].title);
 }
@@ -134,9 +134,9 @@ fn runs_of_one_model_are_told_apart() {
 fn wind_by_hand_has_a_speed_and_a_direction() {
     let env = env_fc(vec![fc("gfs", "GFS", 3)]);
     let mut m = on_the_page(&env);
-    assert!(!has(&m.tree(&env), "hand_kn"));
+    assert!(!has(&m.drawn(&env), "hand_kn"));
     pick(&mut m, &env, "hand");
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(
         ids(&t),
         ["back", "winds", "hand_kn", "hand_from", "note_saved"]
@@ -152,7 +152,10 @@ fn wind_by_hand_has_a_speed_and_a_direction() {
         }
     );
     m.act(&env, "back", UiAction::Press);
-    assert_eq!(detail(&m.tree(&env), "settings", "wind"), "<15>, from, <0>");
+    assert_eq!(
+        detail(&m.drawn(&env), "settings", "wind"),
+        "<15>, from, <0>"
+    );
 }
 
 #[test]
@@ -160,7 +163,7 @@ fn no_wind_shows_the_block_and_the_way_out() {
     let env = env_fc(Vec::new());
     let mut m = Model::new();
     set_to(&mut m, &env);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(
         status_text(&t, "nowind"),
         "No wind forecast here. Get one from a weather plugin."
@@ -172,13 +175,13 @@ fn no_wind_shows_the_block_and_the_way_out() {
     );
     assert_eq!(off_of(&t, "find").as_deref(), Some("Needs wind"));
     m.act(&env, "byhand", UiAction::Press);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert!(!has(&t, "nowind"));
     assert_eq!(off_of(&t, "find"), None);
     // with no start there is nothing to miss yet
     let mut nowhere = env.clone();
     nowhere.boat_fix = None;
-    assert!(!has(&Model::new().tree(&nowhere), "nowind"));
+    assert!(!has(&Model::new().drawn(&nowhere), "nowind"));
 }
 
 #[test]
@@ -186,12 +189,12 @@ fn a_motor_boat_needs_no_wind() {
     let env = motor(env_fc(Vec::new()));
     let mut m = Model::new();
     set_to(&mut m, &env);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert!(!has(&t, "nowind"));
     assert_eq!(detail(&t, "settings", "wind"), "No wind");
     assert_eq!(wind_of(&m, &env), WindSpec::None);
     open(&mut m, &env, "wind");
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(detail(&t, "winds", "none"), "Not needed for a motor boat");
     assert_eq!(list(&t, "winds").selected.as_deref(), Some("none"));
 }
@@ -199,7 +202,7 @@ fn a_motor_boat_needs_no_wind() {
 #[test]
 fn going_without_is_for_motor_boats_only() {
     let with = env_fc(vec![fc("gfs", "GFS", 3)]);
-    let sail = on_the_page(&with).tree(&with);
+    let sail = on_the_page(&with).drawn(&with);
     assert!(list(&sail, "winds").rows.iter().all(|r| r.id != "none"));
     let motored = motor(with.clone());
     let mut m = on_the_page(&motored);
@@ -242,13 +245,13 @@ fn winds_of(t: &Node) -> Vec<String> {
 fn one_run_over_two_areas_is_one_row_that_covers_the_trip() {
     let env = two_areas(0.0);
     let mut m = on_the_page(&env);
-    assert_eq!(winds_of(&m.tree(&env)), ["GFS 21Z", "Set by hand"]);
+    assert_eq!(winds_of(&m.drawn(&env)), ["GFS 21Z", "Set by hand"]);
     assert_eq!(wind_of(&m, &env), WindSpec::Field("wide".into()));
     // picked before To was: the one that covers the trip is used
     m.act(&env, "winds", UiAction::PickRow("field:small".into()));
     assert_eq!(wind_of(&m, &env), WindSpec::Field("wide".into()));
     assert_eq!(
-        list(&m.tree(&env), "winds").selected.as_deref(),
+        list(&m.drawn(&env), "winds").selected.as_deref(),
         Some("field:wide")
     );
 }
@@ -259,7 +262,7 @@ fn areas_that_do_not_cover_the_trip_are_told_apart() {
     let env = two_areas(-4.0);
     let mut m = on_the_page(&env);
     assert_eq!(
-        winds_of(&m.tree(&env)),
+        winds_of(&m.drawn(&env)),
         [
             "GFS 21Z, east to 5°W",
             "GFS 21Z, east to 4°W",

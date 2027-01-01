@@ -17,11 +17,11 @@ fn every_page() -> Vec<(&'static str, Node)> {
     m.act(&env, "addStop", named(50.0, -4.0, None));
     m.act(&env, "back", UiAction::Press);
     env.bad = refused(m.plan().places(), Verdict::OnLand);
-    let mut out = vec![("plan", m.tree(&env))];
+    let mut out = vec![("plan", m.drawn(&env))];
     let mut none = env.clone();
     none.forecasts.clear();
     none.boats = ready_env().boats;
-    out.push(("plan without wind", m.tree(&none)));
+    out.push(("plan without wind", m.drawn(&none)));
     for page in ["leave", "boat", "wind", "limits"] {
         open(&mut m, &env, page);
         if page == "leave" {
@@ -30,13 +30,13 @@ fn every_page() -> Vec<(&'static str, Node)> {
         if page == "wind" {
             m.act(&env, "winds", UiAction::PickRow("hand".into()));
         }
-        out.push((page, m.tree(&env)));
+        out.push((page, m.drawn(&env)));
         m.act(&env, "back", UiAction::Press);
     }
     m.act(&env, "stops", UiAction::PickRow("stop0".into()));
     for k in ["stop", "port", "gate"] {
         m.act(&env, "kind", UiAction::PickRow(k.into()));
-        out.push(("stop", m.tree(&env)));
+        out.push(("stop", m.drawn(&env)));
     }
     out
 }
@@ -133,20 +133,20 @@ fn every_page_asks_to_be_on_the_chart_only_while_open() {
 
     let mut m = Model::new();
     m.start_run(1);
-    pages.push(("running", m.tree(&ready_env())));
+    pages.push(("running", m.drawn(&ready_env())));
 
     let env = result::env_of(2);
     let mut m = result::shown();
-    pages.push(("one route", m.tree(&result::env_of(1))));
-    pages.push(("list", m.tree(&env)));
-    pages.push(("routes gone", m.tree(&ready_env())));
+    pages.push(("one route", m.drawn(&result::env_of(1))));
+    pages.push(("list", m.drawn(&env)));
+    pages.push(("routes gone", m.drawn(&ready_env())));
     m.act(&env, "details", UiAction::Press);
-    pages.push(("details", m.tree(&env)));
-    pages.push(("details gone", m.tree(&ready_env())));
+    pages.push(("details", m.drawn(&env)));
+    pages.push(("details gone", m.drawn(&ready_env())));
     let env = result::env_of(1);
     let mut m = result::shown();
     m.act(&env, "more", UiAction::PickRow("compare".into()));
-    pages.push(("compare", m.tree(&env)));
+    pages.push(("compare", m.drawn(&env)));
     assert!(has(&pages.last().unwrap().1, "every"), "the compare page");
 
     let mut m = Model::new();
@@ -156,7 +156,7 @@ fn every_page_asks_to_be_on_the_chart_only_while_open() {
         detail: None,
     };
     m.finish(false, &[miss], false);
-    pages.push(("problem", m.tree(&ready_env())));
+    pages.push(("problem", m.drawn(&ready_env())));
 
     for (page, t) in &pages {
         let said: Vec<&str> = t
@@ -175,19 +175,19 @@ fn pages_and_routes() -> Vec<(&'static str, Node)> {
     let mut out = every_page();
     let env = result::env_of(2);
     let mut m = result::shown();
-    out.push(("list", m.tree(&env)));
+    out.push(("list", m.drawn(&env)));
     m.act(&env, "details", UiAction::Press);
-    out.push(("details", m.tree(&env)));
+    out.push(("details", m.drawn(&env)));
     let one = result::env_of(1);
     let mut m = result::shown();
-    out.push(("one route", m.tree(&one)));
+    out.push(("one route", m.drawn(&one)));
     m.act(&one, "more", UiAction::PickRow("compare".into()));
-    out.push(("compare", m.tree(&one)));
+    out.push(("compare", m.drawn(&one)));
     let mut saved = ready_env();
     let mut f = one.routes.all()[0].clone();
     f.saved = true;
     saved.routes.add(f).unwrap();
-    out.push(("saved", result::shown().tree(&saved)));
+    out.push(("saved", result::shown().drawn(&saved)));
     out
 }
 

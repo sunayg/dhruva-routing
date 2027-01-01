@@ -1,0 +1,14 @@
+[package]
+name = "passage"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+isochrone = { path = "../isochrone" }
+libm = "0.2"
+
+[dev-dependencies]
+polar = { path = "../polar" }
+trip = { path = "../trip" }

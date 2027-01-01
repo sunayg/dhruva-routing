@@ -305,6 +305,13 @@ fn forecast_end_of_the_first_leg_is_the_real_end() {
 
 // ---- 1: U-turn marks
 
+/// Open sea on the land map too, which guides the search even with no
+/// charts: 30 nm north of 50°N 5°W is inland Cornwall.
+const SEA: LatLon = LatLon {
+    lat_deg: 48.5,
+    lon_deg: -7.0,
+};
+
 /// Marks 30 nm north of the start; the next place is 30 nm from the mark
 /// on `out_deg`. Returns the outcome and the mark.
 fn u_turn(side: Side, out_deg: f64, clearance_nm: f64) -> (TripOutcome, LatLon, Trip) {
@@ -312,7 +319,7 @@ fn u_turn(side: Side, out_deg: f64, clearance_nm: f64) -> (TripOutcome, LatLon, 
     // the mirrored wind
     let from = if side == Side::Port { 90.0 } else { 270.0 };
     let w = uniform_wind(6.0, from, 80);
-    let start = ll(50.0, -5.0);
+    let start = SEA;
     let mark = gc_destination(start, 0.0, 30.0);
     let end = if out_deg == 180.0 {
         start
@@ -445,7 +452,7 @@ fn forecast_end_when_the_first_leg_departs_after_the_forecast() {
 fn u_turn_wrong_wind(side: Side, out_deg: f64) -> (TripOutcome, LatLon) {
     let from = if side == Side::Port { 270.0 } else { 90.0 };
     let w = uniform_wind(6.0, from, 80);
-    let start = ll(50.0, -5.0);
+    let start = SEA;
     let mark = gc_destination(start, 0.0, 30.0);
     let end = if out_deg == 180.0 {
         start
@@ -516,4 +523,53 @@ fn a_crossing_the_wrong_way_and_back_is_never_the_arrival() {
         });
     let out = route(&req, &w, &barred, &mut NoControl).expect("run");
     assert_eq!(out.arrival_ms, None, "arrived: {:?}", out.finish);
+}
+
+// ---- marks are rounded, whatever the turn
+
+#[test]
+fn mark_is_rounded() {
+    let w = uniform_wind(6.0, 270.0, 80);
+    let start = SEA;
+    let mark = gc_destination(start, 0.0, 30.0);
+    let mut bad = Vec::new();
+    for side in [Side::Port, Side::Starboard] {
+        for k in 0..8 {
+            let out_deg = 45.0 * f64::from(k);
+            let end = if out_deg == 180.0 {
+                start
+            } else {
+                gc_destination(mark, out_deg, 30.0)
+            };
+            let t = Trip::new(
+                start,
+                T0,
+                vec![Waypoint::Round {
+                    mark,
+                    side,
+                    clearance_nm: 0.5,
+                }],
+                end,
+            );
+            let out = run(&t, &w);
+            let label = format!("{side:?} out {out_deg}");
+            if out.status != TripStatus::Complete {
+                bad.push(format!("{label}: {:?}", out.status));
+                continue;
+            }
+            let pts = all_points(&out);
+            let least = min_dist_nm(&pts, mark);
+            // Port goes counter-clockwise: the swept angle is positive
+            let (sign, want) = match side {
+                Side::Port => (1.0, (180.0 - out_deg).rem_euclid(360.0)),
+                Side::Starboard => (-1.0, (out_deg - 180.0).rem_euclid(360.0)),
+            };
+            let want = if want < 1.0 { 360.0 } else { want };
+            let swept = sign * sweep_deg(&pts, mark);
+            if least < 0.5 || swept < 0.8 * want || swept > want + 90.0 {
+                bad.push(format!("{label}: {least} nm off, swept {swept} of {want}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }

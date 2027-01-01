@@ -32,7 +32,7 @@ fn kind(m: &mut Model, env: &Env, k: &str) {
 fn a_stop_is_passed_until_said_otherwise() {
     let env = ready_env();
     let mut m = on_the_page(&env);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(ids(&t), ["back", "kind", "move", "rm"]);
     assert_eq!(button(&t, "back").label, "‹ Point 1");
     let l = list(&t, "kind");
@@ -50,15 +50,18 @@ fn a_stop_is_passed_until_said_otherwise() {
     assert_eq!(l.selected.as_deref(), Some("via"));
     // the other kinds ask for what they need
     kind(&mut m, &env, "stop");
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(ids(&t), ["back", "kind", "stay", "move", "rm"]);
     assert_eq!(button(&t, "back").label, "‹ Stop 1");
     for side in ["port", "starboard"] {
         kind(&mut m, &env, side);
-        assert_eq!(ids(&m.tree(&env)), ["back", "kind", "clear", "move", "rm"]);
+        assert_eq!(ids(&m.drawn(&env)), ["back", "kind", "clear", "move", "rm"]);
     }
     kind(&mut m, &env, "gate");
-    assert_eq!(ids(&m.tree(&env)), ["back", "kind", "second", "move", "rm"]);
+    assert_eq!(
+        ids(&m.drawn(&env)),
+        ["back", "kind", "second", "move", "rm"]
+    );
 }
 
 #[test]
@@ -66,14 +69,14 @@ fn it_can_be_moved_and_removed() {
     let env = ready_env();
     let mut m = on_the_page(&env);
     m.act(&env, "move", named(50.0, -4.0, Some("Pier A")));
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(button(&t, "back").label, "‹ Pier A");
     assert!(matches!(
         &find(&t, "move").unwrap().kind,
         UiKind::Position(p) if p.label == "Move it" && p.name.as_deref() == Some("Pier A")
     ));
     m.act(&env, "rm", UiAction::Press);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert!(has(&t, "find") && !has(&t, "stops"));
 }
 
@@ -84,7 +87,7 @@ fn the_plan_says_what_each_stop_is() {
     kind(&mut m, &env, "stop");
     m.act(&env, "stay", UiAction::SetNumber(12.0));
     m.act(&env, "back", UiAction::Press);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(row_of(&t, "stops", "stop0").title, "Stop here, 12 h");
     assert_eq!(detail(&t, "stops", "stop0"), "Stop 1");
 }
