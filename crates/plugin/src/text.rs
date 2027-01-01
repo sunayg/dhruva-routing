@@ -315,6 +315,7 @@ pub const PAST_FORECAST: &str = "Forecast ends before some legs";
 pub const NEWER_WIND: &str = "Newer wind forecast available";
 pub const USED_OLDER: &str = "This route used the older one";
 pub const ALL_USED_OLDER: &str = "These routes used the older one";
+pub const WIND_GONE_ON_CHART: &str = "Forecast gone: no wind on the chart";
 pub const COMPARE_TIMES: &str = "Compare leaving times";
 pub const LEAVING_TIMES: &str = "Leaving times";
 pub const APART: [&str; 5] = ["1 h apart", "3 h", "6 h", "12 h", "1 day"];
@@ -814,6 +815,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("NEWER_WIND", NEWER_WIND),
         c("USED_OLDER", USED_OLDER),
         c("ALL_USED_OLDER", ALL_USED_OLDER),
+        c("WIND_GONE_ON_CHART", WIND_GONE_ON_CHART),
         c("COMPARE_TIMES", COMPARE_TIMES),
         c("LEAVING_TIMES", LEAVING_TIMES),
         c("FIND_MORE_NONE", FIND_MORE_NONE),

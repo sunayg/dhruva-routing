@@ -152,6 +152,7 @@
 | 4 | NEWER_WIND | Newer wind forecast available |
 | 6 | USED_OLDER | This route used the older one |
 | 6 | ALL_USED_OLDER | These routes used the older one |
+| 7 | WIND_GONE_ON_CHART | Forecast gone: no wind on the chart |
 | 3 | COMPARE_TIMES | Compare leaving times |
 | 2 | LEAVING_TIMES | Leaving times |
 | 2 | FIND_MORE_NONE | Find more |

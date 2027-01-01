@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- While Routing is open, the chart shows the wind a route was found with,
+  whatever Weather shows, and says so if that forecast is gone (needs a newer
+  Dhruva).
 - A sailing boat can use its motor in light wind: **Use motor** on Your boat.
   The route's page says how long it is **Under motor**, and marks those legs.
 - With **Use currents** on, a trip longer than the currents forecast goes on

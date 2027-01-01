@@ -325,6 +325,9 @@ impl Model {
             c.push(status("newer", Level::Warning, text::NEWER_WIND));
             c.push(caption("older", text::USED_OLDER));
         }
+        if of_route(f, env.store_fields.as_deref()) == Some(OwnWind::Gone) {
+            c.push(status("windgone", Level::Warning, text::WIND_GONE_ON_CHART));
+        }
         if env.limits.differ(&f.spec, &env.boat_limits) {
             c.push(status("limits", Level::Warning, text::OTHER_LIMITS));
         }

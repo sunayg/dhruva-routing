@@ -16,7 +16,7 @@ use crate::keep::{self, Boats, Files};
 use crate::layers::{self as lay, limit_features, picture, place_features, routes_buttons};
 use crate::limits::{Limits, run_min_depth_m};
 use crate::offers;
-use crate::panel::{Effect, Env, Miss, Model, SavedPlan, fit};
+use crate::panel::{Effect, Env, Miss, Model, OwnWind, SavedPlan, fit};
 use crate::routes::{Found, Routes};
 use crate::state::ResultState;
 use crate::text;
@@ -60,6 +60,8 @@ thread_local! {
     static KEPT_PLAN: RefCell<Option<SavedPlan>> = const { RefCell::new(None) };
     /// What the charts said of the places picked.
     static CHECKER: RefCell<Checker> = RefCell::new(Checker::default());
+    /// The weather fields the host was last asked to draw.
+    static SHOWN: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
     /// The panel as last drawn knew where the boat is.
     static DRAWN_WITH_BOAT: Cell<bool> = const { Cell::new(false) };
 }
@@ -238,6 +240,8 @@ fn env() -> Env {
         limits,
         boat_limits: boat_limits::Kept::load(&StorageFiles),
         routes: ROUTES.with(|r| r.borrow().clone()),
+        // one call with `list_winds` once that lists only the store
+        store_fields: patiently(fields::list_fields).ok(),
         bad: bad_places(&limits),
     }
 }
@@ -262,12 +266,48 @@ fn bad_places(limits: &Limits) -> Vec<(Pos, Verdict)> {
     })
 }
 
+/// Draws the route's wind and no other, when that is not what was last
+/// asked.
+fn show_wind(wind: &OwnWind) {
+    let field = wind.field().map(str::to_string);
+    if SHOWN.with(|s| s.borrow().as_ref() == Some(&field)) {
+        return;
+    }
+    let list: Vec<fields::FieldShow> = field
+        .iter()
+        .map(|id| fields::FieldShow {
+            field: id.clone(),
+            look: fields::FieldLook::Shading,
+        })
+        .collect();
+    match patiently(|| fields::show(&list)) {
+        Ok(()) => SHOWN.with(|s| *s.borrow_mut() = Some(field)),
+        Err(e) => warn(format!("Cannot show the wind: {e:?}")),
+    }
+}
+
+/// The wind of the run that starts, for the chart while it goes.
+fn run_wind(spec: Option<&RunSpec>) {
+    let listed = patiently(fields::list_fields).ok();
+    MODEL.with(|m| m.borrow_mut().set_run_wind(spec, listed.as_deref()));
+}
+
 fn set_panel(env: &Env) {
     // the host refuses a panel over a limit: cut to fit, never refused
     let tree = fit(MODEL.with(|m| m.borrow().tree(env))).flatten();
+    // The fields before a panel that draws only them, and after one that
+    // does not: the chart never shows an empty or wrong picture between.
+    let wind = MODEL.with(|m| m.borrow().chart_wind(env));
+    let first = wind != OwnWind::AsItIs;
+    if first {
+        show_wind(&wind);
+    }
     match patiently(|| ui::set_panel(offers::PANEL, &tree)) {
         Ok(()) => DRAWN_WITH_BOAT.set(env.boat_fix.is_some()),
         Err(e) => warn(format!("Cannot set the panel: {e:?}")),
+    }
+    if !first {
+        show_wind(&wind);
     }
 }
 
@@ -920,6 +960,12 @@ impl Guest for Routing {
             #[cfg(feature = "test-probe")]
             offers::COMMAND_TEST_SEED => test_seed(&args),
             #[cfg(feature = "test-probe")]
+            offers::COMMAND_TEST_REMOVE => {
+                let id = text_arg(&args, "field")?;
+                fields::remove(id).map_err(|e| format!("{e:?}"))?;
+                Ok(Value::Text(String::new()))
+            }
+            #[cfg(feature = "test-probe")]
             offers::COMMAND_TEST_ISOCHRONES => Ok(test_isochrones()),
             #[cfg(feature = "test-probe")]
             offers::COMMAND_TEST_BOUNDS => Ok(test_bounds()),
@@ -941,11 +987,12 @@ impl Guest for Routing {
                 let host = WasmHost::new(job);
                 keep::mark_running(&StorageFiles);
                 MODEL.with(|m| m.borrow_mut().start_run(job));
+                let runs =
+                    serde_json::from_str::<BatchSpec>(spec).map_or_else(|_| Vec::new(), |b| b.runs);
+                run_wind(runs.first());
                 // the routes and lines go; the new search's lines come
                 hide_routes();
                 set_panel(&Env::bare(now_ms()));
-                let runs =
-                    serde_json::from_str::<BatchSpec>(spec).map_or_else(|_| Vec::new(), |b| b.runs);
                 if let Some(first) = runs.first() {
                     let env = env();
                     MODEL.with(|m| m.borrow_mut().plan_to_keep(&env, first));
@@ -969,6 +1016,9 @@ impl Guest for Routing {
                     let again = again.get(i).copied();
                     let letter = route_ended(runs.get(i), done, again, runs.len() > 1);
                     made.extend(letter);
+                    if i + 1 < runs.len() {
+                        run_wind(runs.get(i + 1));
+                    }
                     if letter.is_some() && i + 1 < runs.len() {
                         host.show_so_far(&made);
                     }
@@ -1053,8 +1103,15 @@ impl TimeGuest for Routing {
     // refused here anyway).
     fn on_time_event(e: TimeEvent) {
         let changed = match e {
-            TimeEvent::FieldReplaced(id) => STATE.with(|s| s.borrow_mut().field_replaced(&id)),
-            TimeEvent::FieldDropped(id) => STATE.with(|s| s.borrow_mut().field_dropped(&id)),
+            // drawn again either way: the chart's wind may have gone
+            TimeEvent::FieldReplaced(id) => {
+                STATE.with(|s| s.borrow_mut().field_replaced(&id));
+                true
+            }
+            TimeEvent::FieldDropped(id) => {
+                STATE.with(|s| s.borrow_mut().field_dropped(&id));
+                true
+            }
             TimeEvent::FieldsChanged => {
                 keep_wind();
                 true
@@ -1087,7 +1144,8 @@ fn test_golden(args: &[Arg]) -> Result<Value, String> {
 
 /// Publishes the wind of a `.wgrid` file (in the plugin's storage) as the
 /// plugin's own field, because the test kit cannot put another plugin's
-/// fields in the store. Answers with the field's id.
+/// fields in the store. With `replace` (a field's id) it goes in that
+/// field's place. Answers with the field's id.
 #[cfg(feature = "test-probe")]
 fn test_seed(args: &[Arg]) -> Result<Value, String> {
     use crate::fields::grid_set_from_wgrid;
@@ -1109,9 +1167,11 @@ fn test_seed(args: &[Arg]) -> Result<Value, String> {
         valid_times_ms: set.valid_times_ms.clone(),
         source: text_arg(args, "source").unwrap_or("GFS test").to_string(),
     };
-    fields::publish(&meta, &set.grids)
-        .map(Value::Text)
-        .map_err(|e| format!("{e:?}"))
+    let published = match text_arg(args, "replace") {
+        Ok(id) => fields::replace(id, &meta, &set.grids).map(|()| id.to_string()),
+        Err(_) => fields::publish(&meta, &set.grids),
+    };
+    published.map(Value::Text).map_err(|e| format!("{e:?}"))
 }
 
 /// Sends one front to the chart, the way a run does.

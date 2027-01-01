@@ -19,6 +19,7 @@ mod details;
 mod fit;
 mod leave;
 mod limits_page;
+mod own_wind;
 mod plan;
 mod results;
 mod running;
@@ -26,6 +27,7 @@ mod stop;
 mod wind;
 
 pub use fit::fit;
+pub use own_wind::{OwnWind, of_route, of_run};
 
 use crate::boat_limits::{self, BoatLimits};
 use crate::fields::covers;
@@ -38,7 +40,7 @@ use crate::limits::Limits;
 use crate::routes::{Found, MAX_ROUTES, Routes};
 use crate::text;
 use crate::verdict::Verdict;
-use dhruva_plugin_sdk::dhruva::plugin::fields::Bbox;
+use dhruva_plugin_sdk::dhruva::plugin::fields::{Bbox, FieldInfo};
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::LatLon as GeoLatLon;
 use serde::{Deserialize, Serialize};
@@ -74,6 +76,9 @@ pub struct Env {
     /// Those that cover where the routes found start, whenever they are
     /// for: the boat or the plan's From may be elsewhere by now.
     pub route_winds: Vec<ForecastInfo>,
+    /// Every field the store lists, to find the wind the chart draws (kept
+    /// copies are not in it). None: not known.
+    pub store_fields: Option<Vec<FieldInfo>>,
     /// Where each of these forecasts has wind, by its field id.
     pub areas: BTreeMap<String, Bbox>,
     /// A fix came, but it is too old to be the boat's position.
@@ -99,6 +104,7 @@ impl Env {
             forecasts: Vec::new(),
             other_times: Vec::new(),
             route_winds: Vec::new(),
+            store_fields: None,
             areas: BTreeMap::new(),
             gps_old: false,
             limits: Limits::default(),
@@ -773,6 +779,10 @@ pub struct Model {
     sought: Option<WindId>,
     /// The page as last drawn said that a new trip clears the routes.
     warned: std::cell::Cell<bool>,
+    /// The wind of the run being made.
+    run_wind: Option<OwnWind>,
+    /// What the chart was last to draw.
+    wind_shown: std::cell::RefCell<OwnWind>,
 }
 
 impl Default for Model {
@@ -984,6 +994,8 @@ impl Model {
             isochrones: true,
             sought: None,
             warned: Default::default(),
+            run_wind: None,
+            wind_shown: Default::default(),
         }
     }
 
@@ -1479,9 +1491,15 @@ impl Model {
 
     /// What the plugin draws on the chart belongs to this panel: the hint on
     /// the root, of every page, asks the app to show it only while the panel
-    /// is open.
+    /// is open. `fields` = `mine` asks it to draw no weather but the fields
+    /// this plugin shows ([`Model::chart_wind`]).
     pub fn tree(&self, env: &Env) -> Node {
-        self.page(env).hint("on-chart", "while-open")
+        let page = self.page(env).hint("on-chart", "while-open");
+        if self.chart_wind(env) == OwnWind::AsItIs {
+            page
+        } else {
+            page.hint("fields", "mine")
+        }
     }
 
     fn page(&self, env: &Env) -> Node {
