@@ -613,6 +613,7 @@ fn of_the_boat(why: Refusal) -> bool {
 
 impl Sailor<'_, '_> {
     fn refuse(&mut self, why: Refusal) {
+        crate::trace::count(|| format!("boat {why:?}"));
         self.refused |= of_the_boat(why);
         self.over_limit |= why == Refusal::OverLimit;
     }

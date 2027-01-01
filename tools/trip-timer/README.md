@@ -30,6 +30,11 @@ deeper than M metres), `--time-limit S` (for each trip, all its leaving times,
 default 900), `--out FILE` (one JSON line a trip), `--tile-ms MS` (how long
 a `synth` chart tile takes to load, default 6.5), `--where`.
 
+`breakwater` (run by name, with `--depth 10` and `--wind-from DEG`) is the
+narrow way of dhruva-nav #293. Lines on stderr that start with `way:` say how
+much room a known way has, and `trace:` what each search came to. Neither
+tells a position.
+
 Without `--where` no positions of dangers are printed or written, only trip
 names and counts. `--where` is for your own machine.
 

@@ -242,6 +242,30 @@ fn systems(a: LatLon, b: LatLon, seed: u64) -> Vec<(FieldInfo, GridSet)> {
     forecast(area, 0.5, 3.0, &f, None)
 }
 
+/// Past Plymouth breakwater with at least 10 m (dhruva-nav #293), 12 kn from
+/// `from_deg`. Not in the list: run it by name.
+pub const BREAKWATER: &str = "breakwater";
+/// A way a motor boat was given there.
+pub const BREAKWATER_WAY: [(f64, f64); 5] = [
+    (50.3054, -4.1750),
+    (50.3236, -4.1739),
+    (50.3295, -4.1777),
+    (50.3312, -4.1732),
+    (50.3350, -4.1660),
+];
+
+pub fn breakwater(from_deg: f64) -> Trip {
+    let f = move |_: f64, _: f64, _: f64| blow(12.0, from_deg);
+    let [a, .., b] = BREAKWATER_WAY;
+    Trip {
+        from: ll(a.0, a.1),
+        to: ll(b.0, b.1),
+        stop: None,
+        forecast: forecast([48.0, -7.0, 53.0, -1.0], 0.5, 3.0, &f, None),
+        currents: false,
+    }
+}
+
 pub fn get(name: &str) -> Option<Trip> {
     let plain = |from, to, forecast| Trip {
         from,

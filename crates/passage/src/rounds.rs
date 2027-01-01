@@ -793,6 +793,32 @@ impl Job<'_, '_> {
                 seen,
             );
             seen.left = u64::MAX;
+            crate::trace::say(|| {
+                let came = match &found {
+                    Found::Track(t) => {
+                        let h = (t.arrival_ms - self.departure_ms) as f64 / 3_600_000.0;
+                        format!("a way of {} points, {h:.2} h", t.points.len())
+                    }
+                    Found::None {
+                        nearest_nm,
+                        forecast_ended,
+                        cut,
+                        ..
+                    } => format!(
+                        "none, {nearest_nm:.3} nm short, forecast ended {forecast_ended}, cut {}",
+                        cut.is_some()
+                    ),
+                    Found::Stopped(_) if seen.over => "too many points".into(),
+                    Found::Stopped(stop) => format!("{stop:?}"),
+                };
+                let kind = if last { "fine" } else { "sketch" };
+                let s = steps;
+                format!(
+                    "{kind} strict {strict} coarser {coarser} harbour {} tight {} exact {} \
+                     longest {:.3} nm, {} points so far: {came}",
+                    s.harbour_nm, s.tight_nm, s.exact, s.longest_nm, seen.taken
+                )
+            });
             match found {
                 Found::Stopped(_) if seen.over => {}
                 // the watch says only "stop": it kept why
@@ -1490,6 +1516,10 @@ impl Job<'_, '_> {
                     (points, waits)
                 }
                 Shaped::Shut { from, to } => {
+                    crate::trace::say(|| {
+                        let (course, nm) = gc_inverse(from, to);
+                        format!("round {round}: {nm:.3} nm on {course:.0} cannot be held or tacked")
+                    });
                     tally.unheld += 1;
                     seen.boat_refused = true;
                     if spare.is_some() {
@@ -1533,6 +1563,18 @@ impl Job<'_, '_> {
                 Ok(p) => Ok(self.shortened(p, &points, waits, chart, seen)?),
                 no => no,
             };
+            crate::trace::say(|| {
+                let came = match &proved {
+                    Ok(_) => "proved".into(),
+                    Err(Unproved::Chart { others, .. }) => {
+                        format!("the charts refuse {} legs", 1 + others.len())
+                    }
+                    Err(Unproved::NoAnchor { .. }) => "no anchorage".into(),
+                    Err(Unproved::NotSailable { .. }) => "a leg cannot be sailed".into(),
+                    Err(Unproved::Stop(stop)) => format!("{stop:?}"),
+                };
+                format!("round {round}, width {width}, {} shut: {came}", shut.len())
+            });
             match proved {
                 Ok(proved) if cut => {
                     let end = proved.points().last().copied().unwrap_or(self.start);

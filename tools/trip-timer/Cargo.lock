@@ -1911,6 +1911,7 @@ dependencies = [
  "dhruva-plugin-sdk",
  "dhruva-s57",
  "isochrone",
+ "passage",
  "polar",
  "routing-plugin",
  "serde_json",

@@ -563,6 +563,7 @@ impl<'a> Chart<'a> {
                 check
             }
         };
+        crate::trace::count(|| format!("exact {:?}", check.class));
         Ok(match check.class {
             SegmentClass::Clear => LegSays::Open,
             SegmentClass::Unknown if !self.avoid_unknown => LegSays::Open,

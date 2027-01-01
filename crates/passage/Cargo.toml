@@ -5,6 +5,10 @@ license.workspace = true
 version.workspace = true
 publish = false
 
+[features]
+# says on stderr what each round came to (tools/trip-timer)
+trace = []
+
 [dependencies]
 isochrone = { path = "../isochrone" }
 libm = "0.2"

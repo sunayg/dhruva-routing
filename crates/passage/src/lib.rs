@@ -16,6 +16,7 @@ mod search;
 mod straighten;
 mod strip;
 mod tacks;
+mod trace;
 mod water;
 
 pub use anchor::Wait;
