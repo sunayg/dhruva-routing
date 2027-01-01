@@ -176,9 +176,7 @@ fn part(seeds: std::ops::RangeInclusive<u64>) {
             wrong(&req, &sky, &charts, &out)
         } else if !out.route.is_empty() {
             Some(format!("{:?} with a route", out.finish))
-        } else if matches!(out.finish, Finish::Blocked { .. })
-            && !water_way(&charts, area, a, b)
-        {
+        } else if matches!(out.finish, Finish::Blocked { .. }) && !water_way(&charts, area, a, b) {
             None
         } else {
             Some(format!("no route though there is water: {:?}", out.finish))
@@ -191,7 +189,8 @@ fn part(seeds: std::ops::RangeInclusive<u64>) {
                 "no route"
             },
             out.route.len().saturating_sub(1),
-            bad.as_deref().map_or(String::new(), |b| format!(" FAILED: {b}")),
+            bad.as_deref()
+                .map_or(String::new(), |b| format!(" FAILED: {b}")),
         );
         if let Some(why) = bad {
             failed.push((seed, why));

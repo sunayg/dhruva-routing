@@ -7,13 +7,12 @@ mod common;
 use common::*;
 use dhruva_plugin_testkit::ChartSet;
 use dhruva_plugin_testkit::chart_query as kq;
-use isochrone::config::Step;
 use isochrone::geo::LatLon;
 use isochrone::hazards::SegmentClass;
 use isochrone::result::Warning;
 use routing_plugin::job::{
     BUDGET_BYTES, BatchDone, Failure, Summary, describe_trip_warning, describe_warning,
-    engine_budget_bytes, longest_passage_ms, read_ahead_ms, run_batch, run_compute,
+    engine_budget_bytes, read_ahead_ms, run_batch, run_compute,
 };
 use serde_json::json;
 
@@ -102,15 +101,6 @@ fn no_wind_at_all_says_needs_wind_not_land() {
         (s.status.as_str(), s.message.as_str()),
         ("needs-wind", "Needs wind")
     );
-}
-
-#[test]
-fn no_wind_with_the_step_that_follows_the_water_says_needs_wind_too() {
-    let h = FakeHost::uniform_w();
-    let spec = uniform_w_spec(r#","wind":{"hand":{"tws_kn":0.0,"from_deg":225.0}}"#)
-        .replace(r#""delta_time_s":3600"#, r#""delta_time_s":null"#);
-    let s = run(&h, &spec).unwrap();
-    assert_eq!(s.status, "needs-wind", "{}", s.message);
 }
 
 #[test]
@@ -491,24 +481,13 @@ fn the_weather_copy_is_counted_against_the_budget() {
 }
 
 #[test]
-fn the_longest_passage_is_the_step_limit_times_the_longest_step() {
+fn each_leg_of_a_trip_reads_the_wind_further_ahead() {
     let h = 3_600_000;
-    assert_eq!(longest_passage_ms(&Step::Fixed(3600.0), 1000, 1), 1000 * h);
-    assert_eq!(
-        longest_passage_ms(
-            &Step::FollowWater {
-                min_s: 600.0,
-                max_s: 7200.0
-            },
-            10,
-            1
-        ),
-        20 * h
-    );
-    // each leg of a trip may take that long
-    assert_eq!(longest_passage_ms(&Step::Fixed(3600.0), 10, 3), 30 * h);
+    assert_eq!(read_ahead_ms(0), 3000 * h);
+    assert_eq!(read_ahead_ms(1), 3000 * h);
+    assert_eq!(read_ahead_ms(3), 9000 * h);
     // never wraps round
-    assert!(longest_passage_ms(&Step::Fixed(1e300), u32::MAX, 5) > 0);
+    assert_eq!(read_ahead_ms(usize::MAX / 2), i64::MAX);
 }
 
 /// A forecast of the 40° × 70° box at 0.25° (281 × 161 points) with 241
@@ -1020,19 +999,6 @@ fn no_answer_or_note_holds_a_clock_time_or_utc() {
     ] {
         timeless(&describe_trip_warning(&w).text);
     }
-}
-
-/// The wind is read far enough for the longer of the two runs' steps.
-#[test]
-fn the_wind_is_read_far_enough_for_the_second_run() {
-    let h = 3_600_000;
-    let water = Step::FollowWater {
-        min_s: 300.0,
-        max_s: 10800.0,
-    };
-    let fixed = Step::Fixed(3600.0);
-    assert_eq!(read_ahead_ms(&fixed, Some(&water), 1000, 1), 3000 * h);
-    assert_eq!(read_ahead_ms(&fixed, None, 1000, 2), 2000 * h);
 }
 
 /// A host whose charts are busy for a few calls, `k` of the way through the

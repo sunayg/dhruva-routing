@@ -105,7 +105,6 @@
 | 3 | POLAR_NOT_KEPT | Boat not saved |
 | 2 | LOADING_WEATHER | Loading weather… |
 | 2 | CHECKING_CHARTS | Checking charts… |
-| 6 | SEARCHING_CLOSER | Searching closer to land, takes minutes |
 | 3 | SAVE_AS_ROUTE | Save as route |
 | 1 | SAVE | Save |
 | 3 | SAVE_PART | Save this part |
@@ -238,7 +237,6 @@
 | 8 | found_in | Route found, 8 h 5 min, 42 nm |
 | 2 | FORECAST_ENDS_SHORT | Forecast ends |
 | 5 | forecast_ends_short | Forecast ends, 7 nm short |
-| 4 | step_limit | Step limit: 2000 steps |
 | 4 | hazard_near | Land near 50.12°N 4.30°W |
 | 6 | land_or_shallows_near | Land or shallows near 50.12°N 4.30°W |
 | 6 | charts_unchecked | Charts unchecked: busy for 300 s |

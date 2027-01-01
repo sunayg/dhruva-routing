@@ -101,8 +101,6 @@ pub struct Settings {
     /// What the host gave, bytes: the legs already done and the leg being
     /// run share it.
     pub budget_bytes: u64,
-    pub max_points: usize,
-    pub max_steps: u32,
     /// May a leg go over the wind and wave limits of `config` if no way
     /// stays under them? It says so in [`LegResult::over`]. Each leg by
     /// itself: the others stay under.
@@ -127,8 +125,6 @@ impl Settings {
         Settings {
             config,
             budget_bytes: r.budget_bytes,
-            max_points: r.max_points,
-            max_steps: r.max_steps,
             allow_over: false,
         }
     }

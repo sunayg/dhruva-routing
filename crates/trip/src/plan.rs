@@ -517,8 +517,6 @@ pub fn plan_with(
                 .saturating_add(iso.iter().map(isochrone_bytes).sum::<u64>())
                 .saturating_add(route_pts.len() as u64 * ROUTE_POINT_BYTES);
             req.budget_bytes = settings.budget_bytes.saturating_sub(stage_held);
-            req.max_points = settings.max_points;
-            req.max_steps = settings.max_steps;
             let run = route_limited(&req, weather, wrapped, kept, settings.allow_over, ctl);
             let o = match run {
                 Ok((o, l)) => {

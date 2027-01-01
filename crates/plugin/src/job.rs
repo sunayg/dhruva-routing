@@ -31,7 +31,7 @@ use dhruva_plugin_sdk::dhruva::plugin::chart_query::{
 use dhruva_plugin_sdk::dhruva::plugin::fields::{Bbox, FieldInfo, GridSet};
 use dhruva_plugin_sdk::dhruva::plugin::types::HostError;
 use dhruva_plugin_sdk::prelude::Feature;
-use isochrone::config::{BoatModel, Config, Step};
+use isochrone::config::{BoatModel, Config};
 use isochrone::geo::{LatLon, gc_distance_nm};
 use isochrone::hazards::Hazards;
 use isochrone::hazards::SegmentClass;
@@ -250,8 +250,9 @@ pub struct RunSpec {
     /// Stops, via marks and gates, in order, after any `via` points.
     #[serde(default)]
     pub waypoints: Vec<WaypointSpec>,
-    /// A fixed step; without it the step follows the water.
-    #[serde(default)]
+    /// Read by nothing: the search picks its own steps. Kept so that a
+    /// plan saved before still loads.
+    #[serde(default, skip_serializing)]
     pub delta_time_s: Option<f64>,
     #[serde(default)]
     pub currents: bool,
@@ -555,26 +556,13 @@ pub fn engine_budget_bytes(weather_bytes: u64) -> u64 {
     BUDGET_BYTES.saturating_sub(weather_bytes)
 }
 
-/// How far ahead the wind is read: the longer of the two runs' passages.
-pub fn read_ahead_ms(step: &Step, retry: Option<&Step>, max_steps: u32, legs: usize) -> i64 {
-    let ahead = |s| longest_passage_ms(s, max_steps, legs);
-    retry.map_or(ahead(step), |r| ahead(step).max(ahead(r)))
-}
+/// How far ahead the wind is read for each leg, never past the forecast's
+/// end: 125 days.
+const LONGEST_LEG_MS: i64 = 1000 * 3 * 3_600_000;
 
-/// The longest a passage can take under the settings: the step limit times
-/// the longest step, for each leg. The weather is read no further.
-pub fn longest_passage_ms(step: &Step, max_steps: u32, legs: usize) -> i64 {
-    const CAP_MS: f64 = 1e15;
-    let step_s = match step {
-        Step::Fixed(s) => *s,
-        Step::FollowWater { max_s, .. } => *max_s,
-    };
-    let ms = f64::from(max_steps) * step_s * 1000.0 * legs.max(1) as f64;
-    if ms.is_nan() {
-        CAP_MS as i64
-    } else {
-        ms.clamp(1.0, CAP_MS) as i64
-    }
+/// How far ahead the wind is read for a trip of `legs` legs.
+pub fn read_ahead_ms(legs: usize) -> i64 {
+    LONGEST_LEG_MS.saturating_mul(legs.max(1) as i64)
 }
 
 /// What a run came to: the panel's data, kept as JSON. The job itself
@@ -582,7 +570,7 @@ pub fn longest_passage_ms(step: &Step, max_steps: u32, legs: usize) -> i64 {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Summary {
     /// `reached`, `forecast-ended`, `blocked` (by land or depth), `no-way`,
-    /// `needs-wind`, `step-limit`, `gate-failed`,
+    /// `needs-wind`, `gate-failed`,
     /// `cancelled`, `too-big`, `charts-failed`, `before-forecast`,
     /// `route-unsafe` (the last check found land or shallow water), or
     /// `bad-start`, `bad-stop-<n>` (the waypoint's number from 0),
@@ -648,7 +636,7 @@ impl Summary {
 
     /// A result the panel offers (and keeps as the last): one that
     /// reached the end, or the forecast's end. Any other run with a route
-    /// (a step limit) is shown as a problem.
+    /// is shown as a problem.
     pub fn is_offered(&self) -> bool {
         self.is_result() && matches!(self.status.as_str(), "reached" | "forecast-ended")
     }
@@ -735,18 +723,10 @@ fn boat_from(host: &dyn Host, boat: &BoatSpec) -> Result<BoatModel, String> {
     sail(polar)
 }
 
-/// The shortest and longest step when the step follows the water (design
-/// §3.3), seconds.
-const MIN_STEP_S: f64 = 300.0;
-const MAX_STEP_S: f64 = 3.0 * 3600.0;
-
 /// The settings of a run: Dhruva's own new-route defaults, then what the
 /// request says.
 pub fn config_for(spec: &RunSpec, boat: BoatModel) -> Config {
     let mut cfg = Config::new_route_defaults(boat);
-    if let Some(s) = spec.delta_time_s {
-        cfg.step = Step::Fixed(s);
-    }
     cfg.currents = spec.currents;
     if let Some(d) = spec.min_depth_m {
         cfg.hazard.min_depth_m = d;
@@ -756,15 +736,6 @@ pub fn config_for(spec: &RunSpec, boat: BoatModel) -> Config {
     }
     cfg.hazard.avoid_unknown = spec.avoid_unknown;
     cfg
-}
-
-/// The longest step the wind is read ahead for: long in open water, unless
-/// a step was asked for.
-pub fn retry_step_for(spec: &RunSpec) -> Option<Step> {
-    spec.delta_time_s.is_none().then_some(Step::FollowWater {
-        min_s: MIN_STEP_S,
-        max_s: MAX_STEP_S,
-    })
 }
 
 fn route_points(legs: &[trip::LegResult]) -> Vec<RoutePt> {
@@ -948,7 +919,6 @@ fn status_of(status: &TripStatus, legs: &[trip::LegResult]) -> (&'static str, St
             } if !last.is_some_and(|l| blocked_by_charts(&l.counts)) => {
                 ("no-way", text::NO_WAY.to_string())
             }
-            Finish::StepLimit { max_steps } => ("step-limit", text::step_limit(*max_steps)),
             Finish::Blocked {
                 reason: BlockReason::DepartureBeforeForecast,
                 ..
@@ -1265,12 +1235,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
     let mut settings = Settings::new(cfg);
     // a plan from before there were limits keeps the walls it had
     settings.allow_over = spec.max_wind_kn.is_some() || spec.max_waves_m.is_some();
-    let passage_ms = read_ahead_ms(
-        &settings.config.step,
-        retry_step_for(spec).as_ref(),
-        settings.max_steps,
-        leg_nm.len(),
-    );
+    let passage_ms = read_ahead_ms(leg_nm.len());
     let want = Want {
         currents: spec.currents,
         // a wave limit is held whenever the forecast has waves, whether
@@ -1427,25 +1392,8 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
     let mut route = route_points(&out.legs);
     let waves_unchecked = out.legs.iter().any(|l| l.waves_unchecked);
 
-    // The last check of the route went straight to the charts, not through
-    // the mask. Land or shallow water on it: no route.
-    let unsafe_at = out
-        .legs
-        .iter()
-        .flat_map(|l| l.warnings.iter())
-        .find_map(|w| match w {
-            Warning::RouteHitsHazard {
-                class: SegmentClass::Land | SegmentClass::Shallow,
-                at,
-                ..
-            } => Some(*at),
-            _ => None,
-        });
-    if let Some(at) = unsafe_at {
-        status = "route-unsafe";
-        message = text::land_or_shallows_near(&pos_text(at));
-    }
-    // what can be said about each leg is asked again of the route itself
+    // what can be said about each leg is asked again of the route itself,
+    // straight to the charts: land or shallow water on it is no route
     let legs: Vec<isochrone::hazards::Segment> = route
         .windows(2)
         .map(|w| {
