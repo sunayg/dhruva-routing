@@ -436,6 +436,8 @@ pub fn not_found_again(n: usize) -> String {
 pub const WORLD_MAP_COAST: &str = "Rough coastline only. Keep well off.";
 pub const AREA_CUT: &str = "Forecast cut at pole or 180°";
 pub const NO_CURRENT: &str = "No currents";
+/// Said with the time the currents end.
+pub const NO_CURRENTS_AFTER: &str = "No currents after";
 pub const NO_WAVES: &str = "No wave data";
 pub const NO_WAVES_DIR: &str = "No wave data: direction missing";
 pub const NO_WAVES_TIME: &str = "No wave data at departure";
@@ -908,6 +910,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("WORLD_MAP_COAST", WORLD_MAP_COAST),
         c("AREA_CUT", AREA_CUT),
         c("NO_CURRENT", NO_CURRENT),
+        c("NO_CURRENTS_AFTER", NO_CURRENTS_AFTER),
         c("NO_WAVES", NO_WAVES),
         c("NO_WAVES_DIR", NO_WAVES_DIR),
         c("NO_WAVES_TIME", NO_WAVES_TIME),
