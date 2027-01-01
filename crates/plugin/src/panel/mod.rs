@@ -19,6 +19,8 @@ mod details;
 mod fit;
 mod leave;
 mod limits_page;
+mod offer;
+mod own_wind;
 mod plan;
 mod results;
 mod running;
@@ -26,9 +28,12 @@ mod stop;
 mod wind;
 
 pub use fit::fit;
+pub use offer::Want;
+pub use own_wind::{OwnWind, of_route, of_run};
 
 use crate::boat_limits::{self, BoatLimits};
 use crate::fields::covers;
+use crate::forecast::Forecast;
 use crate::job::{
     BatchSpec, BoatSpec, ForecastInfo, Pos, RunSpec, SideSpec, Summary, WaypointSpec, WindSpec,
 };
@@ -38,7 +43,7 @@ use crate::limits::Limits;
 use crate::routes::{Found, MAX_ROUTES, Routes};
 use crate::text;
 use crate::verdict::Verdict;
-use dhruva_plugin_sdk::dhruva::plugin::fields::Bbox;
+use dhruva_plugin_sdk::dhruva::plugin::fields::{Bbox, FieldInfo};
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::LatLon as GeoLatLon;
 use serde::{Deserialize, Serialize};
@@ -74,6 +79,9 @@ pub struct Env {
     /// Those that cover where the routes found start, whenever they are
     /// for: the boat or the plan's From may be elsewhere by now.
     pub route_winds: Vec<ForecastInfo>,
+    /// Every field the store lists, to find the wind the chart draws.
+    /// None: not known.
+    pub store_fields: Option<Vec<FieldInfo>>,
     /// Where each of these forecasts has wind, by its field id.
     pub areas: BTreeMap<String, Bbox>,
     /// A fix came, but it is too old to be the boat's position.
@@ -87,6 +95,10 @@ pub struct Env {
     pub bad: Vec<(Pos, Verdict)>,
     /// The letters of the routes that have kept isochrones.
     pub lined: Vec<char>,
+    /// There are waves, and currents, over the start for the leaving time
+    /// or later.
+    pub has_waves: bool,
+    pub has_currents: bool,
 }
 
 impl Env {
@@ -99,6 +111,7 @@ impl Env {
             forecasts: Vec::new(),
             other_times: Vec::new(),
             route_winds: Vec::new(),
+            store_fields: None,
             areas: BTreeMap::new(),
             gps_old: false,
             limits: Limits::default(),
@@ -106,6 +119,8 @@ impl Env {
             routes: Routes::default(),
             bad: Vec::new(),
             lined: Vec::new(),
+            has_waves: false,
+            has_currents: false,
         }
     }
 
@@ -720,6 +735,8 @@ enum View {
     Boat,
     Wind,
     Limits,
+    /// The forecasts that can be had.
+    Forecast,
     /// One stop of the plan.
     Stop(usize),
     Running(RunView),
@@ -762,6 +779,10 @@ pub enum Effect {
     Unclear,
     /// Keep the Isochrones switch like this, and draw by it.
     Isochrones(bool),
+    /// `forecasts.get` of this ask's offer: only from a press.
+    GetForecast(u64, String),
+    /// `forecasts.cancel` of this ask.
+    CancelForecast(u64),
 }
 
 pub struct Model {
@@ -780,6 +801,16 @@ pub struct Model {
     sought: Option<WindId>,
     /// The page as last drawn said that a new trip clears the routes.
     warned: std::cell::Cell<bool>,
+    /// The wind of the run being made.
+    run_wind: Option<OwnWind>,
+    /// What the chart was last to draw.
+    wind_shown: std::cell::RefCell<OwnWind>,
+    /// A missing forecast being got.
+    forecast: Forecast,
+    /// A download is done: a wind that does the trip is to be used.
+    landed: bool,
+    /// Get forecast was pressed: offer one even if the plan needs none.
+    wanted: bool,
 }
 
 impl Default for Model {
@@ -991,6 +1022,11 @@ impl Model {
             isochrones: true,
             sought: None,
             warned: Default::default(),
+            run_wind: None,
+            wind_shown: Default::default(),
+            forecast: Forecast::default(),
+            landed: false,
+            wanted: false,
         }
     }
 
@@ -1075,7 +1111,13 @@ impl Model {
                 .or_else(|| self.sought.clone().filter(|_| away)),
             planning: matches!(
                 self.view,
-                View::Plan | View::Leave | View::Boat | View::Wind | View::Limits | View::Stop(_)
+                View::Plan
+                    | View::Leave
+                    | View::Boat
+                    | View::Wind
+                    | View::Limits
+                    | View::Forecast
+                    | View::Stop(_)
             ),
         }
     }
@@ -1327,6 +1369,9 @@ impl Model {
             };
         }
         if id == "back" || id == "done" {
+            if self.view == View::Forecast {
+                self.wanted = false;
+            }
             self.view = match self.view {
                 View::Details(_) | View::Compare => View::Results,
                 _ => View::Plan,
@@ -1353,6 +1398,7 @@ impl Model {
             View::Leave => self.act_leave(env, id, a),
             View::Boat => return self.act_boat(env, id, a),
             View::Wind => self.act_wind(env, id, a),
+            View::Forecast => return self.act_offer(env, id, a),
             View::Limits => return self.act_limits(env, id, a),
             View::Stop(i) => {
                 let i = *i;
@@ -1495,9 +1541,13 @@ impl Model {
 
     /// What the plugin draws on the chart belongs to this panel: the hint on
     /// the root, of every page, asks the app to show it only while the panel
-    /// is open.
+    /// is open. `fields` = `mine` asks it to draw no weather but the fields
+    /// this plugin shows ([`Model::chart_wind`]).
     pub fn tree(&self, env: &Env) -> Node {
-        let tree = self.page(env).hint("on-chart", "while-open");
+        let mut tree = self.page(env).hint("on-chart", "while-open");
+        if self.chart_wind(env) != OwnWind::AsItIs {
+            tree = tree.hint("fields", "mine");
+        }
         match self.times(env) {
             Some((from_ms, to_ms)) => tree
                 .hint("time-from", from_ms.to_string())
@@ -1526,6 +1576,7 @@ impl Model {
             View::Leave => self.leave_tree(env),
             View::Boat => self.boat_tree(env),
             View::Wind => self.wind_tree(env),
+            View::Forecast => self.forecast_tree(env),
             View::Limits => self.limits_tree(env),
             View::Stop(i) => self.stop_tree(env, *i),
             View::Running(r) => running::run_tree(r, self.switch()),

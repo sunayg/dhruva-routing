@@ -152,6 +152,10 @@ impl Model {
             c.push(caption("older", text::ALL_USED_OLDER));
             c.push(quiet("again", text::FIND_ALL_AGAIN));
         }
+        let chart = picked.and_then(|f| of_route(f, env.store_fields.as_deref()));
+        if chart == Some(OwnWind::Gone) {
+            c.push(status("windgone", Level::Warning, text::WIND_GONE_ON_CHART));
+        }
         let shared = Shared::of(all);
         c.push(caption("primary", &shared.line(all)));
         let tags = env.routes.tags();

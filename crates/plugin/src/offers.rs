@@ -18,6 +18,8 @@ pub const PLACE_PANEL: &str = "chart-place";
 pub const COMMAND_STATUS: &str = "status";
 /// Test only: publish a `.wgrid` wind as the plugin's own field.
 pub const COMMAND_TEST_SEED: &str = "test-seed";
+/// Test only: take one of the plugin's own fields out of the store.
+pub const COMMAND_TEST_REMOVE: &str = "test-remove";
 /// Test only: the last run's whole summary, as JSON.
 pub const COMMAND_TEST_SUMMARY: &str = "test-summary";
 /// Test only: send one front to the chart and leave it there (a run draws
@@ -90,6 +92,13 @@ pub fn offers() -> Offers {
         CommandInfo {
             name: COMMAND_TEST_SEED.to_string(),
             title: "Test: publish a wind field".to_string(),
+            effect: EffectClass::Computes,
+            is_job: false,
+            takes_position: false,
+        },
+        CommandInfo {
+            name: COMMAND_TEST_REMOVE.to_string(),
+            title: "Test: remove a field".to_string(),
             effect: EffectClass::Computes,
             is_job: false,
             takes_position: false,

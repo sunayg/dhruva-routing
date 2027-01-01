@@ -9,7 +9,7 @@ use routing_plugin::way::Way;
 
 const MIN: i64 = 60_000;
 
-fn found(mut s: Summary, departure_ms: i64, hours: i64) -> Found {
+pub(super) fn found(mut s: Summary, departure_ms: i64, hours: i64) -> Found {
     let shift = departure_ms - s.departure_ms;
     for p in &mut s.route {
         p.time_ms += shift;

@@ -8,7 +8,8 @@
 use crate::boat_limits;
 use crate::chart::ChartCalls;
 use crate::drafts::route_draft;
-use crate::fields::{FieldSource, all_winds, wind_choices, winds_at};
+use crate::fields::{FieldSource, all_winds, covers, wind_choices, winds_at};
+use crate::forecast::{GetError, Offer, Refused};
 use crate::fronts::{self, Front, Fronts};
 use crate::gps;
 use crate::job::{BatchSpec, Done, Failure, ForecastInfo, Host, JobIo, Pos, RunSpec, run_batch};
@@ -16,7 +17,7 @@ use crate::keep::{self, Boats, Files};
 use crate::layers::{self as lay, limit_features, picture, place_features, routes_buttons};
 use crate::limits::{Limits, run_min_depth_m};
 use crate::offers;
-use crate::panel::{Effect, Env, Miss, Model, SavedPlan, fit};
+use crate::panel::{Effect, Env, Miss, Model, OwnWind, SavedPlan, fit};
 use crate::routes::{Found, Routes};
 use crate::state::ResultState;
 use crate::text;
@@ -57,6 +58,8 @@ thread_local! {
     static KEPT_PLAN: RefCell<Option<SavedPlan>> = const { RefCell::new(None) };
     /// What the charts said of the places picked.
     static CHECKER: RefCell<Checker> = RefCell::new(Checker::default());
+    /// The weather fields the host was last asked to draw.
+    static SHOWN: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
     /// The panel as last drawn knew where the boat is.
     static DRAWN_WITH_BOAT: Cell<bool> = const { Cell::new(false) };
 }
@@ -174,6 +177,7 @@ fn env() -> Env {
     let mut areas = BTreeMap::new();
     let began = ROUTES.with(|r| r.borrow().picked().map(|f| f.spec.start));
     let listed = list_winds();
+    let store_fields = listed.as_ref().ok().cloned();
     // the picked forecast may be listed only now, or under another id: those
     // over the start first
     if let Ok(list) = &listed {
@@ -185,13 +189,13 @@ fn env() -> Env {
             .collect();
         MODEL.with(|m| m.borrow_mut().find_wind(&winds));
     }
-    if let (Some(at), Ok(list)) = (start, listed) {
+    if let (Some(at), Ok(list)) = (start, &listed) {
         areas = list.iter().map(|f| (f.id.clone(), f.area)).collect();
-        forecasts = wind_choices(&list, at, leave)
+        forecasts = wind_choices(list, at, leave)
             .iter()
             .map(ForecastInfo::from)
             .collect::<Vec<_>>();
-        other_times = winds_at(&list, at)
+        other_times = winds_at(list, at)
             .iter()
             .map(ForecastInfo::from)
             .filter(|f| forecasts.iter().all(|x| x.field_id != f.field_id))
@@ -201,9 +205,20 @@ fn env() -> Env {
                 lat_deg: p.lat_deg,
                 lon_deg: p.lon_deg,
             };
-            route_winds = winds_at(&list, at).iter().map(ForecastInfo::from).collect();
+            route_winds = winds_at(list, at).iter().map(ForecastInfo::from).collect();
         }
     }
+    let has = |q: fields::FieldQuantity| {
+        let at = start.filter(|_| listed.is_ok());
+        at.is_some_and(|at| {
+            listed.iter().flatten().any(|f| {
+                let later = f.meta.valid_times_ms.last().is_some_and(|t| *t >= leave);
+                f.meta.quantity == q && covers(&f.area, at) && later
+            })
+        })
+    };
+    let has_waves = has(fields::FieldQuantity::WaveHeightM);
+    let has_currents = has(fields::FieldQuantity::CurrentMps);
     let limits = Limits::load(&StorageFiles, Some(&settings::get()));
     let lined = ROUTES.with(|r| {
         FRONTS.with(|f| {
@@ -214,6 +229,8 @@ fn env() -> Env {
     });
     Env {
         lined,
+        has_waves,
+        has_currents,
         boat_fix,
         now_ms: now,
         boats: BOATS.with(|b| b.borrow().clone()),
@@ -225,6 +242,7 @@ fn env() -> Env {
         limits,
         boat_limits: boat_limits::Kept::load(&StorageFiles),
         routes: ROUTES.with(|r| r.borrow().clone()),
+        store_fields,
         bad: bad_places(&limits),
     }
 }
@@ -249,12 +267,116 @@ fn bad_places(limits: &Limits) -> Vec<(Pos, Verdict)> {
     })
 }
 
+/// Draws the route's wind and no other, when that is not what was last
+/// asked.
+fn show_wind(wind: &OwnWind) {
+    let field = wind.field().map(str::to_string);
+    if SHOWN.with(|s| s.borrow().as_ref() == Some(&field)) {
+        return;
+    }
+    let list: Vec<fields::FieldShow> = field
+        .iter()
+        .map(|id| fields::FieldShow {
+            field: id.clone(),
+            look: fields::FieldLook::Shading,
+        })
+        .collect();
+    match patiently(|| fields::show(&list)) {
+        Ok(()) => SHOWN.with(|s| *s.borrow_mut() = Some(field)),
+        Err(e) => warn(format!("Cannot show the wind: {e:?}")),
+    }
+}
+
+/// The wind of the run that starts, for the chart while it goes.
+fn run_wind(spec: Option<&RunSpec>) {
+    let listed = list_winds().ok();
+    MODEL.with(|m| m.borrow_mut().set_run_wind(spec, listed.as_deref()));
+}
+
+/// Draws the panel, and asks for a forecast if the page shown calls for one.
 fn set_panel(env: &Env) {
+    MODEL.with(|m| m.borrow_mut().forecast_sync(env, now_ms()));
+    draw_panel(env);
+    ask_supply(env);
+}
+
+/// Asks the app for a forecast if an ask is due. However soon after the last
+/// one: the engine holds it and the newest wins, so nothing waits here.
+fn ask_supply(env: &Env) {
+    if !MODEL.with(|m| m.borrow_mut().forecast().pending()) {
+        return;
+    }
+    let Some(want) = MODEL.with(|m| m.borrow().forecast_want(env)) else {
+        return;
+    };
+    let mut quantities = vec![fields::FieldQuantity::WindMps];
+    if want.waves {
+        quantities.push(fields::FieldQuantity::WaveHeightM);
+        quantities.push(fields::FieldQuantity::WaveDirMeanFromDeg);
+    }
+    if want.currents {
+        quantities.push(fields::FieldQuantity::CurrentMps);
+    }
+    let asked = supply::ask(&supply::Want {
+        area: fields::Bbox {
+            south_deg: want.area.south,
+            west_deg: want.area.west,
+            north_deg: want.area.north,
+            east_deg: want.area.east,
+        },
+        from_ms: want.from_ms,
+        to_ms: want.to_ms,
+        quantities,
+    });
+    let asked = asked.map_err(|e| match e {
+        HostError::RateLimited => Refused::Later,
+        other => {
+            warn(format!("Cannot ask for a forecast: {other:?}"));
+            Refused::Never
+        }
+    });
+    let never = asked == Err(Refused::Never);
+    MODEL.with(|m| m.borrow_mut().forecast().asked(asked, now_ms()));
+    if never {
+        draw_panel(env);
+    }
+}
+
+/// `supply.get`: only from inside a press.
+fn get_forecast(ask: u64, offer: &str) {
+    let got = supply::get(ask, offer).map_err(|e| match e {
+        HostError::Busy => GetError::Busy,
+        other => {
+            warn(format!("Cannot get the forecast: {other:?}"));
+            GetError::Gone
+        }
+    });
+    MODEL.with(|m| m.borrow_mut().forecast().got(got));
+}
+
+fn cancel_forecast(ask: u64) {
+    if let Err(e) = supply::cancel(ask) {
+        warn(format!("Cannot cancel the download: {e:?}"));
+        MODEL.with(|m| m.borrow_mut().forecast().forget());
+    }
+}
+
+fn draw_panel(env: &Env) {
     // the host refuses a panel over a limit: cut to fit, never refused
     let tree = fit(MODEL.with(|m| m.borrow().tree(env))).flatten();
+    // The fields before a panel that draws only them, and after one that
+    // does not: the chart never shows an empty or wrong picture between.
+    let wind = MODEL.with(|m| m.borrow().chart_wind(env));
+    let first = wind != OwnWind::AsItIs;
+    if first {
+        show_wind(&wind);
+    }
     match patiently(|| ui::set_panel(offers::PANEL, &tree)) {
         Ok(()) => DRAWN_WITH_BOAT.set(env.boat_fix.is_some()),
         Err(e) => warn(format!("Cannot set the panel: {e:?}")),
+    }
+    if !first {
+        show_wind(&wind);
     }
 }
 
@@ -770,7 +892,9 @@ fn press(panel: &str, node: &str, action: UiAction, late: bool) {
         match e {
             // a job cannot start a job, and a press that old is not worth
             // a word about it
-            Effect::Start(_) | Effect::Again(..) if late => {}
+            Effect::Start(_) | Effect::Again(..) | Effect::GetForecast(..) if late => {}
+            Effect::GetForecast(ask, offer) => get_forecast(ask, &offer),
+            Effect::CancelForecast(ask) => cancel_forecast(ask),
             Effect::Start(batch) => start_compute(&batch, &[]),
             Effect::Again(batch, letters) => start_compute(&batch, &letters),
             Effect::Pick(l) => {
@@ -887,6 +1011,10 @@ impl Guest for Routing {
             {
                 show_all();
             }
+            // an ask over the limit on calls goes with the next fix
+            Event::Fix(_) if MODEL.with(|m| m.borrow_mut().forecast().pending()) => {
+                set_panel(&env());
+            }
             _ => {}
         }
     }
@@ -902,6 +1030,12 @@ impl Guest for Routing {
             )),
             #[cfg(feature = "test-probe")]
             offers::COMMAND_TEST_SEED => test_seed(&args),
+            #[cfg(feature = "test-probe")]
+            offers::COMMAND_TEST_REMOVE => {
+                let id = text_arg(&args, "field")?;
+                fields::remove(id).map_err(|e| format!("{e:?}"))?;
+                Ok(Value::Text(String::new()))
+            }
             #[cfg(feature = "test-probe")]
             offers::COMMAND_TEST_ISOCHRONES => Ok(test_isochrones()),
             #[cfg(feature = "test-probe")]
@@ -924,11 +1058,12 @@ impl Guest for Routing {
                 let host = WasmHost::new(job);
                 keep::mark_running(&StorageFiles);
                 MODEL.with(|m| m.borrow_mut().start_run(job));
+                let runs =
+                    serde_json::from_str::<BatchSpec>(spec).map_or_else(|_| Vec::new(), |b| b.runs);
+                run_wind(runs.first());
                 // the routes and lines go; the new search's lines come
                 hide_routes();
                 set_panel(&Env::bare(now_ms()));
-                let runs =
-                    serde_json::from_str::<BatchSpec>(spec).map_or_else(|_| Vec::new(), |b| b.runs);
                 if let Some(first) = runs.first() {
                     let env = env();
                     MODEL.with(|m| m.borrow_mut().plan_to_keep(&env, first));
@@ -952,6 +1087,9 @@ impl Guest for Routing {
                     let again = again.get(i).copied();
                     let letter = route_ended(runs.get(i), done, again, runs.len() > 1);
                     made.extend(letter);
+                    if i + 1 < runs.len() {
+                        run_wind(runs.get(i + 1));
+                    }
                     if letter.is_some() && i + 1 < runs.len() {
                         host.show_so_far(&made);
                     }
@@ -1041,18 +1179,67 @@ impl TimeGuest for Routing {
     // refused here anyway).
     fn on_time_event(e: TimeEvent) {
         let changed = match e {
-            TimeEvent::FieldReplaced(id) => STATE.with(|s| s.borrow_mut().field_replaced(&id)),
-            TimeEvent::FieldDropped(id) => STATE.with(|s| s.borrow_mut().field_dropped(&id)),
-            TimeEvent::FieldsChanged => true,
+            // drawn again either way: the chart's wind may have gone
+            TimeEvent::FieldReplaced(id) => {
+                STATE.with(|s| s.borrow_mut().field_replaced(&id));
+                true
+            }
+            TimeEvent::FieldDropped(id) => {
+                STATE.with(|s| s.borrow_mut().field_dropped(&id));
+                true
+            }
+            TimeEvent::FieldsChanged => {
+                MODEL.with(|m| m.borrow_mut().forecast().fields_changed());
+                true
+            }
             _ => false,
         };
         if changed {
             show_all();
+            // what was downloaded may be the pick now
+            keep_plan(&env());
         }
     }
 }
 
-dhruva_plugin_sdk::export_plugin_with_time!(Routing);
+// News of the forecast asked for and of its download. Routing supplies none.
+impl SupplyGuest for Routing {
+    fn on_supply_event(e: SupplyEvent) {
+        match e {
+            SupplyEvent::Asked(_) => return,
+            SupplyEvent::Offers(i) => {
+                let offers = i.offers.into_iter().map(|o| Offer {
+                    id: o.id,
+                    title: o.title,
+                    about: o.about,
+                    ends_ms: o.ends_ms,
+                    size_bytes: o.size_bytes,
+                    supplier: o.supplier,
+                });
+                MODEL.with(|m| {
+                    let mut m = m.borrow_mut();
+                    let f = m.forecast();
+                    f.offers(i.ask, i.metered, i.unanswered, offers.collect());
+                });
+            }
+            SupplyEvent::Progress((fraction, text)) => {
+                MODEL.with(|m| m.borrow_mut().forecast().progress(fraction, &text));
+            }
+            SupplyEvent::Done => {
+                MODEL.with(|m| m.borrow_mut().forecast_done());
+            }
+            SupplyEvent::Stopped => MODEL.with(|m| m.borrow_mut().forecast().stopped()),
+            SupplyEvent::Failed(why) => {
+                MODEL.with(|m| m.borrow_mut().forecast().failed(&why));
+            }
+        }
+        let env = env();
+        set_panel(&env);
+        keep_plan(&env);
+    }
+}
+
+dhruva_plugin_sdk::export_plugin_with_time_and_supply!(Routing);
 
 /// Runs the golden scenario in the params and answers with its fingerprint.
 #[cfg(feature = "test-probe")]
@@ -1072,7 +1259,8 @@ fn test_golden(args: &[Arg]) -> Result<Value, String> {
 
 /// Publishes the wind of a `.wgrid` file (in the plugin's storage) as the
 /// plugin's own field, because the test kit cannot put another plugin's
-/// fields in the store. Answers with the field's id.
+/// fields in the store. With `replace` (a field's id) it goes in that
+/// field's place. Answers with the field's id.
 #[cfg(feature = "test-probe")]
 fn test_seed(args: &[Arg]) -> Result<Value, String> {
     use crate::fields::grid_set_from_wgrid;
@@ -1094,9 +1282,11 @@ fn test_seed(args: &[Arg]) -> Result<Value, String> {
         valid_times_ms: set.valid_times_ms.clone(),
         source: text_arg(args, "source").unwrap_or("GFS test").to_string(),
     };
-    fields::publish(&meta, &set.grids)
-        .map(Value::Text)
-        .map_err(|e| format!("{e:?}"))
+    let published = match text_arg(args, "replace") {
+        Ok(id) => fields::replace(id, &meta, &set.grids).map(|()| id.to_string()),
+        Err(_) => fields::publish(&meta, &set.grids),
+    };
+    published.map(Value::Text).map_err(|e| format!("{e:?}"))
 }
 
 /// Sends one front to the chart, the way a run does.
