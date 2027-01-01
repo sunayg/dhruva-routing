@@ -882,6 +882,24 @@ impl Search<'_> {
         }
     }
 
+    /// Has the boat sailed `least_nm` or more since its last turn, at `n`?
+    fn far_from_turn(&self, store: &Store, n: u32, least_nm: f64) -> bool {
+        let (mut n, mut nm) = (n, 0.0);
+        while nm < least_nm {
+            let point = &store.points[n as usize];
+            if point.parent == NO_PARENT || point.is(WAIT) {
+                return true;
+            }
+            let at = self.place(&store.points, n);
+            nm += gc_distance_nm(self.place(&store.points, point.parent), at);
+            if point.is(TURNED) {
+                return nm >= least_nm;
+            }
+            n = point.parent;
+        }
+        true
+    }
+
     /// The straight distance to the goal, nm.
     fn straight_nm(&self, p: LatLon) -> f64 {
         match &self.aim {
@@ -1232,11 +1250,7 @@ fn run(
             }
             let turned = point.side != 0 && side != point.side;
             // not twice within less than a boat can sail between two turns
-            if turned
-                && point.is(TURNED)
-                && gc_distance_nm(cx.place(&store.points, point.parent), p)
-                    < least_board_nm(sailor.motion, &first)
-            {
+            if turned && !cx.far_from_turn(store, n, least_board_nm(sailor.motion, &first)) {
                 return Ok(());
             }
             // (a tack or a gybe, by the course sailed after it)

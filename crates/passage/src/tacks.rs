@@ -17,7 +17,7 @@ const SCHEMES: [Option<u32>; 5] = [Some(2), Some(4), Some(8), Some(16), None];
 /// No set has more boards than this.
 const MOST_BOARDS: usize = 150;
 /// No board is shorter than this, nm: about four lengths of a 35 ft boat.
-pub(crate) const LEAST_NM: f64 = 0.025;
+const LEAST_NM: f64 = 0.025;
 /// ... nor than the boat sails in this part of the time a turn takes: it
 /// gets its speed back before it turns again.
 const TURN_PART: f64 = 0.5;
@@ -36,6 +36,40 @@ const FIRST_ASKED: usize = 3;
 pub(crate) fn least_board_nm(motion: &Motion, made: &Made) -> f64 {
     let turn_s = motion.turn_s(made.twa_deg);
     LEAST_NM.max(TURN_PART * made.stw_kn * turn_s / 3600.0)
+}
+
+/// How far the boat has sailed since its last tack or gybe.
+#[derive(Clone, Copy)]
+pub(crate) struct SinceTurn(f64);
+
+impl SinceTurn {
+    /// Before the first turn, and after a stretch under motor or at anchor.
+    pub const NONE: SinceTurn = SinceTurn(f64::INFINITY);
+
+    /// Sail on from `from` to `to`, on `was` before and `now` after. False:
+    /// it turns sooner after the last turn than a boat can.
+    pub fn sail(
+        &mut self,
+        motion: &Motion,
+        (from, to): (LatLon, LatLon),
+        depart_ms: i64,
+        was: Helm,
+        now: Helm,
+    ) -> bool {
+        let side = |h: Helm| h.twa_deg.map_or(0.0, f64::signum);
+        let mut apart = true;
+        if side(was) * side(now) < 0.0 {
+            let least_nm = motion
+                .look(from, depart_ms)
+                .and_then(|sea| motion.hold(&sea, gc_inverse(from, to).0, was))
+                .map_or(LEAST_NM, |made| least_board_nm(motion, &made));
+            // (the wind is not the same at both ends of a board)
+            apart = self.0 >= 0.9 * least_nm;
+            self.0 = 0.0;
+        }
+        self.0 += gc_distance_nm(from, to);
+        apart
+    }
 }
 
 /// A route made sailable, or the stretch that cannot be.
@@ -319,6 +353,72 @@ pub fn mend(
 
 /// [`mend`], asking `go_on` before each leg.
 pub(crate) fn mend_watched(
+    route: &[LatLon],
+    depart_ms: i64,
+    motion: &Motion,
+    chart: &mut Chart,
+    go_on: &mut dyn FnMut() -> Result<(), Stop>,
+) -> Result<Mended, Stop> {
+    Ok(match mended(route, depart_ms, motion, chart, go_on)? {
+        Mended::Route(points) => Mended::Route(steady(points, depart_ms, motion, chart)?),
+        Mended::Cut(points) => Mended::Cut(steady(points, depart_ms, motion, chart)?),
+        shut => shut,
+    })
+}
+
+/// `points` without the short boards between two turns that are left where
+/// tacks meet the next leg: the leg starts a point or two sooner. One that
+/// can't be left out stays, for the proof to refuse.
+fn steady(
+    points: Vec<LatLon>,
+    depart_ms: i64,
+    motion: &Motion,
+    chart: &mut Chart,
+) -> Result<Vec<LatLon>, Stop> {
+    let Some(&first) = points.first() else {
+        return Ok(points);
+    };
+    // each point kept, and how the boat leaves it
+    let mut kept = vec![(first, depart_ms, NO_HELM, SinceTurn::NONE)];
+    let on = |(at, time_ms, helm, mut since): (LatLon, i64, Helm, SinceTurn), to| {
+        let leg = sail(motion, at, to, time_ms, helm).ok()?;
+        let apart = since.sail(motion, (at, to), time_ms, helm, leg.helm);
+        Some(((to, leg.time_ms, leg.helm, since), apart))
+    };
+    for (k, &to) in points.iter().enumerate().skip(1) {
+        let Some((mut next, apart)) = on(kept[kept.len() - 1], to) else {
+            // (as far as the forecast goes)
+            return Ok(kept
+                .iter()
+                .map(|s| s.0)
+                .chain(points[k..].iter().copied())
+                .collect());
+        };
+        if !apart {
+            for keep in (1..kept.len()).rev().take(2) {
+                let from = kept[keep - 1];
+                let Some((sooner, true)) = on(from, to) else {
+                    continue;
+                };
+                let leg = Segment { from: from.0, to };
+                let clear = !chart.active()
+                    || chart.exact(&[leg])?.iter().all(|a| {
+                        a.class == SegmentClass::Clear
+                            || (a.class == SegmentClass::Unknown && !chart.avoid_unknown())
+                    });
+                if clear {
+                    kept.truncate(keep);
+                    next = sooner;
+                    break;
+                }
+            }
+        }
+        kept.push(next);
+    }
+    Ok(kept.iter().map(|s| s.0).collect())
+}
+
+fn mended(
     route: &[LatLon],
     depart_ms: i64,
     motion: &Motion,

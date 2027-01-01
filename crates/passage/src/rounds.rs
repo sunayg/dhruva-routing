@@ -13,7 +13,7 @@ use crate::{
     proof::{Proved, ProvedLeg, arrival_watched, sail, wrapped},
     prove_with, search,
     straighten::straighten_watched,
-    tacks::{LEAST_NM, Mended, best_boards, mend_watched},
+    tacks::{Mended, SinceTurn, best_boards, mend_watched},
     water::{enclosed, follow_wider, way_out},
 };
 use isochrone::budget::Budget;
@@ -749,31 +749,25 @@ fn settled(end: Result<End_, Stop>, spare: Option<End_>) -> Result<End_, Stop> {
     }
 }
 
-/// How far the boat has sailed since its last turn once it has gone through
-/// `points`, `since_nm` of it before them. `None`: two turns are closer
-/// together than [`LEAST_NM`].
+/// `since` once the boat has sailed through `points`. `None`: two turns are
+/// closer together than a boat can make them.
 fn turns_apart(
     motion: &Motion,
     from: LatLon,
     points: &[LatLon],
     depart_ms: i64,
     helm: Helm,
-    mut since_nm: f64,
-) -> Option<f64> {
+    mut since: SinceTurn,
+) -> Option<SinceTurn> {
     let (mut at, mut time_ms, mut helm) = (from, depart_ms, helm);
     for &to in points {
         let leg = sail(motion, at, to, time_ms, helm).ok()?;
-        let side = |h: Helm| h.twa_deg.map_or(0.0, f64::signum);
-        if side(helm) * side(leg.helm) < 0.0 {
-            if since_nm < LEAST_NM {
-                return None;
-            }
-            since_nm = 0.0;
+        if !since.sail(motion, (at, to), time_ms, helm, leg.helm) {
+            return None;
         }
-        since_nm += gc_distance_nm(at, to);
         (at, time_ms, helm) = (to, leg.time_ms, leg.helm);
     }
-    Some(since_nm)
+    Some(since)
 }
 
 /// A way for a motor boat, of which a sailing boat sails what it can.
@@ -1403,7 +1397,7 @@ impl Job<'_, '_> {
         let mut out = vec![way[0]];
         let (mut time_ms, mut helm) = (self.departure_ms, NO_HELM);
         // how far it has sailed since the last turn
-        let mut since_nm = f64::INFINITY;
+        let mut since = SinceTurn::NONE;
         for w in way.windows(2) {
             // the parts of this leg still to go, the next one last
             let mut ahead = vec![w[1]];
@@ -1413,9 +1407,9 @@ impl Job<'_, '_> {
                 seen.cancelled()?;
                 let at = out[out.len() - 1];
                 if let Ok(leg) = sail(self.motion, at, to, time_ms, helm)
-                    && let Some(nm) = turns_apart(self.motion, at, &[to], time_ms, helm, since_nm)
+                    && let Some(s) = turns_apart(self.motion, at, &[to], time_ms, helm, since)
                 {
-                    since_nm = nm;
+                    since = s;
                     out.push(to);
                     (time_ms, helm) = (leg.time_ms, leg.helm);
                     motored = None;
@@ -1430,10 +1424,9 @@ impl Job<'_, '_> {
                 };
                 if let Some(set) = best_boards(at, to, time_ms, helm, self.motion, chart)?
                     && took(set.time_ms) <= most_ms
-                    && let Some(nm) =
-                        turns_apart(self.motion, at, &set.points, time_ms, helm, since_nm)
+                    && let Some(s) = turns_apart(self.motion, at, &set.points, time_ms, helm, since)
                 {
-                    since_nm = nm;
+                    since = s;
                     out.extend(set.points);
                     (time_ms, helm) = (set.time_ms, set.helm);
                     motored = None;
@@ -1455,7 +1448,7 @@ impl Job<'_, '_> {
                     out.pop();
                 }
                 motored = Some((from, leave_ms, was));
-                since_nm = f64::INFINITY;
+                since = SinceTurn::NONE;
                 out.push(to);
                 (time_ms, helm) = (leg.time_ms, leg.helm);
                 ahead.pop();
