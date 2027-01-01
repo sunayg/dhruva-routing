@@ -120,6 +120,8 @@ pub struct TestCharts {
     /// Middle and radius, nm. Rocks are land, shoals shallow.
     pub rocks: Vec<(LatLon, f64)>,
     pub shoals: Vec<(LatLon, f64)>,
+    /// Middle, radius, nm, and depth, m: shallow only where more is asked.
+    pub banks: Vec<(LatLon, f64, f64)>,
     pub walls: Vec<Box4>,
     pub channel: Option<Channel>,
     pub uncharted: Vec<Box4>,
@@ -135,6 +137,7 @@ impl TestCharts {
             coast: false,
             rocks: Vec::new(),
             shoals: Vec::new(),
+            banks: Vec::new(),
             walls: Vec::new(),
             channel: None,
             uncharted: Vec::new(),
@@ -169,8 +172,8 @@ impl TestCharts {
         Land::world().is_land(Res::Fine, row, col)
     }
 
-    /// What is at `p`, keeping `by_nm` off everything.
-    fn at(&self, p: LatLon, by_nm: f64) -> SegmentClass {
+    /// What is at `p`, keeping `by_nm` off everything, for `depth_m`.
+    fn at(&self, p: LatLon, by_nm: f64, depth_m: f64) -> SegmentClass {
         let circle = |&(m, r): &(LatLon, f64)| within(m, p, r + by_nm);
         let coast = self.coast && {
             let d = by_nm / NM_PER_DEG;
@@ -188,7 +191,12 @@ impl TestCharts {
             || self.walls.iter().any(|w| w.holds(p, by_nm))
         {
             SegmentClass::Land
-        } else if self.shoals.iter().any(circle) {
+        } else if self.shoals.iter().any(circle)
+            || self
+                .banks
+                .iter()
+                .any(|&(m, r, d)| d < depth_m && within(m, p, r + by_nm))
+        {
             SegmentClass::Shallow
         } else if self.uncharted.iter().any(|u| u.holds(p, 0.0)) {
             SegmentClass::Unknown
@@ -201,19 +209,26 @@ impl TestCharts {
     /// looked at every 20 m of each great circle.
     pub fn touches(&self, route: &[LatLon]) -> Option<LatLon> {
         route.windows(2).find_map(|w| {
-            arc(w[0], w[1], 20.0)
-                .into_iter()
-                .find(|&p| matches!(self.at(p, 0.0), SegmentClass::Land | SegmentClass::Shallow))
+            arc(w[0], w[1], 20.0).into_iter().find(|&p| {
+                matches!(
+                    self.at(p, 0.0, 0.0),
+                    SegmentClass::Land | SegmentClass::Shallow
+                )
+            })
         })
     }
 
-    fn cell(&self, s: f64, w: f64, c: f64, clear_nm: f64) -> Cell {
+    fn cell(&self, s: f64, w: f64, c: f64, clear_nm: f64, depth_m: f64) -> Cell {
         let mid = ll(s + c / 2.0, w + c / 2.0);
         let corner = near_nm(mid, ll(s, w)).max(near_nm(mid, ll(s + c, w)));
         let reach = corner + clear_nm;
         let points = [mid, ll(s, w), ll(s, w + c), ll(s + c, w), ll(s + c, w + c)];
         let circle = |&(m, r): &(LatLon, f64)| within(m, mid, r + reach);
         let mut touched = self.rocks.iter().any(circle) || self.shoals.iter().any(circle);
+        touched |= self
+            .banks
+            .iter()
+            .any(|&(m, r, d)| d < depth_m && within(m, mid, r + reach));
         let mut land = self.rocks.iter().any(|&(m, r)| within(m, mid, r - corner));
         for wall in &self.walls {
             let by = clear_nm / NM_PER_DEG;
@@ -282,7 +297,7 @@ impl Hazards for TestCharts {
             .map(|s| {
                 let mut worst = SegmentCheck::CLEAR;
                 for p in arc(s.from, s.to, 10.0) {
-                    let class = self.at(p, by);
+                    let class = self.at(p, by, options.min_depth_m);
                     if class.rank() > worst.class.rank() {
                         worst = SegmentCheck {
                             class,
@@ -312,7 +327,7 @@ impl Hazards for TestCharts {
             for c in 0..columns {
                 let s = q.south_deg + f64::from(r) * q.cell_deg;
                 let w = q.west_deg + f64::from(c) * q.cell_deg;
-                m.set(c, r, self.cell(s, w, q.cell_deg, by));
+                m.set(c, r, self.cell(s, w, q.cell_deg, by, q.options.min_depth_m));
             }
         }
         Some(m)
