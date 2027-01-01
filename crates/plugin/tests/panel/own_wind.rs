@@ -232,7 +232,7 @@ fn the_plan_draws_the_forecast_it_uses() {
     open(&mut m, &two, "wind");
     m.act(&two, "winds", UiAction::PickRow("field:w2".into()));
     assert_eq!(m.chart_wind(&two), only("w2"));
-    // one the store does not have (a kept copy): no other is drawn for it
+    // one the store does not have: no other is drawn for it
     let copy = with_store(ready_env(), vec![ecmwf("other")]);
     assert_eq!(Model::new().chart_wind(&copy), NONE);
     // by hand

@@ -76,8 +76,8 @@ pub struct Env {
     /// Those that cover where the routes found start, whenever they are
     /// for: the boat or the plan's From may be elsewhere by now.
     pub route_winds: Vec<ForecastInfo>,
-    /// Every field the store lists, to find the wind the chart draws (kept
-    /// copies are not in it). None: not known.
+    /// Every field the store lists, to find the wind the chart draws.
+    /// None: not known.
     pub store_fields: Option<Vec<FieldInfo>>,
     /// Where each of these forecasts has wind, by its field id.
     pub areas: BTreeMap<String, Bbox>,
