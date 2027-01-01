@@ -111,7 +111,7 @@ impl Limits {
     }
 
     /// Was `spec` asked with limits other than these?
-    pub fn differ(&self, spec: &RunSpec) -> bool {
+    pub fn differ(&self, spec: &RunSpec, boats: &crate::boat_limits::Kept) -> bool {
         let mut now = spec.clone();
         self.apply(&mut now);
         // a number that has been through a file may be a hair off
@@ -119,7 +119,8 @@ impl Limits {
             (Some(a), Some(b)) => (a - b).abs() > 1e-6,
             (a, b) => a != b,
         };
-        now.currents != spec.currents
+        boats.differ(spec)
+            || now.currents != spec.currents
             || now.waves != spec.waves
             || now.avoid_unknown != spec.avoid_unknown
             || other(now.min_depth_m, spec.min_depth_m)

@@ -223,6 +223,7 @@ fn pt(i: i64, unchecked: bool) -> RoutePt {
         lon_deg: -5.0,
         time_ms: T0 + i * H,
         depth_unchecked: unchecked,
+        over: false,
         tws_kn: None,
         twd_deg: None,
         twa_deg: None,

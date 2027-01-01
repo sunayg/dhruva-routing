@@ -143,7 +143,7 @@ impl Model {
             .iter()
             .map(|f| {
                 let tag = tags.iter().find(|(l, _)| *l == f.letter).map(|(_, t)| *t);
-                let other = env.limits.differ(&f.spec);
+                let other = env.limits.differ(&f.spec, &env.boat_limits);
                 list_row(f, tag, &shared, other)
             })
             .collect();

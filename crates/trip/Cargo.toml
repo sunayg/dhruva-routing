@@ -8,6 +8,8 @@ publish = false
 [dependencies]
 libm = "0.2"
 isochrone = { path = "../isochrone" }
+passage = { path = "../passage" }
 
 [dev-dependencies]
+passage = { path = "../passage" }
 polar = { path = "../polar" }
