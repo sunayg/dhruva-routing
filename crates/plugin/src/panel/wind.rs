@@ -153,7 +153,7 @@ impl Model {
             ButtonStyle::Primary
         };
         c.extend(self.open_button(style));
-        if self.no_forecast_does(env) {
+        if self.can_get_forecast(env) {
             c.push(btn("getfc", text::GET_FORECAST, ButtonStyle::Normal));
         }
         if !env.opened.is_empty() {

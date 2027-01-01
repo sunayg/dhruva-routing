@@ -218,14 +218,29 @@ impl Model {
             && env.all_winds().all(|f| judge(f, &self.plan, env).is_some())
     }
 
+    /// Does Get forecast lead anywhere? Not when nobody has one, nor
+    /// before the answer.
+    pub(super) fn can_get_forecast(&self, env: &Env) -> bool {
+        let none = match self.forecast.phase() {
+            Phase::Asking => true,
+            Phase::Offers(o) => o.list.is_empty() && o.unanswered == 0 && !o.busy,
+            _ => false,
+        };
+        !none && self.no_forecast_does(env)
+    }
+
+    /// Nothing to pick from last time: ask anew, for a plugin added since.
+    pub(super) fn ask_anew_if_none(&mut self) {
+        if matches!(self.forecast.phase(), Phase::Offers(o) if o.list.is_empty()) {
+            self.forecast.forget();
+        }
+    }
+
     /// Get forecast on the Wind page.
     pub(super) fn look_for_forecast(&mut self) {
         self.wanted = true;
         self.view = View::Forecast;
-        // nothing to pick from last time: ask anew
-        if matches!(self.forecast.phase(), Phase::Offers(o) if o.list.is_empty()) {
-            self.forecast.forget();
-        }
+        self.ask_anew_if_none();
     }
 
     /// After a download: a wind that does the trip is used, where the pick
@@ -266,13 +281,17 @@ impl Model {
         match self.view {
             View::Plan | View::Forecast => true,
             View::Results => env.routes.picked().is_none(),
+            // for the Get forecast button: only where somebody has one
+            View::Wind => self.no_forecast_does(env),
             _ => false,
         }
     }
 
     /// What to ask for now. None: the wind does, or it cannot be told yet.
     pub fn forecast_want(&self, env: &Env) -> Option<Want> {
-        self.lack(env)?;
+        if self.view != View::Wind || !self.no_forecast_does(env) {
+            self.lack(env)?;
+        }
         let from_ms = leave_ms(&self.plan, env);
         let arrive = arrive_ms(&self.plan, env)?;
         Some(Want {
