@@ -285,6 +285,7 @@ pub fn tack(
         let mut points = vec![wrapped(from)];
         points.extend(set.points);
         Track {
+            waits: Vec::new(),
             points,
             depart_ms,
             arrival_ms: set.time_ms,
