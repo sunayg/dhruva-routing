@@ -31,7 +31,7 @@ const CHART_BYTES: u64 = 16 << 20;
 const FORGET_DEG: f64 = 0.25;
 /// Near the start or the end the exact check may open a cell that the mask
 /// leaves in doubt.
-const END_NM: f64 = 1.0;
+pub(crate) const END_NM: f64 = 1.0;
 /// Farther than this from hint land, and a block more, nothing is read.
 const FAR_NM: f64 = 12.0;
 /// A leg is widened by this much when its cells are counted (about 2 m), so
@@ -311,6 +311,8 @@ pub struct Chart<'a> {
     /// The block last looked in.
     last: Option<(Id, u32)>,
     held_bytes: u64,
+    /// Near an end, some water only the exact check could open.
+    doubted: bool,
     /// Blocks asked for so far.
     reads: u64,
     /// Coarse blocks to read however far from land: something failed there.
@@ -474,6 +476,7 @@ impl<'a> Chart<'a> {
             blocks: Vec::new(),
             last: None,
             held_bytes: 0,
+            doubted: false,
             reads: 0,
             must_read: BTreeSet::new(),
             asked: HashMap::new(),
@@ -502,6 +505,11 @@ impl<'a> Chart<'a> {
         });
         self.refused |= matches!(says, LegSays::Shut { .. });
         says
+    }
+
+    /// Was there water in doubt near an end, where short steps may help?
+    pub(crate) fn doubted(&self) -> bool {
+        self.doubted
     }
 
     /// Has any leg been refused?
@@ -655,6 +663,7 @@ impl<'a> Chart<'a> {
                             true
                         }
                         Some(CHECK) if self.near_end(FINE, x, y) => {
+                            self.doubted = true;
                             walk.doubt.get_or_insert(on_piece(a, b, FINE, x, y));
                             true
                         }

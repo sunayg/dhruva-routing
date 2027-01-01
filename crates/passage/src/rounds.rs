@@ -55,6 +55,8 @@ const HARBOUR_NM: [f64; 2] = [3.0, 10.0];
 const HARBOUR_CARE_NM: f64 = 2.0;
 /// The step in a channel too narrow for those, nm: its cells are about 30 m.
 const TIGHT_NM: f64 = 0.025;
+/// Trying that takes nothing from the other rounds: so many more then.
+const TIGHT_ROUNDS: u32 = 2;
 /// A route to the forecast's end stops this long before it, ms.
 const CUT_MS: i64 = 120_000;
 /// A part of a route shorter than this helps nobody, ms.
@@ -1286,7 +1288,11 @@ impl Job<'_, '_> {
         // more room was tried, and did not help
         let mut roomy = false;
         let mut last = NONE;
-        for round in 0..MOST_ROUNDS {
+        let mut most = MOST_ROUNDS;
+        for round in 0..MOST_ROUNDS + TIGHT_ROUNDS {
+            if round >= most {
+                break;
+            }
             seen.fixed = hint.bytes();
             seen.room(0)?;
             let line = match &sketch {
@@ -1395,10 +1401,16 @@ impl Job<'_, '_> {
                         harbour_nm = HARBOUR_CARE_NM;
                         continue;
                     }
-                    if tight_nm == 0.0 {
+                    // only where the charts left some water in doubt
+                    if tight_nm == 0.0 && chart.doubted() {
                         tight_nm = TIGHT_NM;
+                        most += TIGHT_ROUNDS;
                         // a shut place may fill such a channel: try afresh
-                        shut.clear();
+                        let ends = [self.start, self.target];
+                        shut.retain(|s| {
+                            ends.iter()
+                                .all(|&e| gc_distance_nm(s.at, e) > crate::strip::END_NM)
+                        });
                         continue;
                     }
                     // strict steps may find no way where tacks would
@@ -1435,7 +1447,7 @@ impl Job<'_, '_> {
             if !cut
                 && width < 4.0
                 && !roomy
-                && round + 2 < MOST_ROUNDS
+                && round + 2 < most
                 && (late || along_edge(&strip, &track.points) > 0.1)
             {
                 narrower = Some(track);
@@ -1537,8 +1549,7 @@ impl Job<'_, '_> {
                     }
                     let gone = self.short_by_nm(&hint, track_end);
                     let part = End_::Part(Box::new(proved), short_by_nm);
-                    if exact || round + 1 == MOST_ROUNDS || short_by_nm - gone < LATE * self.trip_nm
-                    {
+                    if exact || round + 1 == most || short_by_nm - gone < LATE * self.trip_nm {
                         return Ok(part);
                     }
                     *spare = Some(part);
@@ -1549,7 +1560,7 @@ impl Job<'_, '_> {
                     let took = |ms: i64| ms.saturating_sub(self.departure_ms) as f64;
                     let late = took(proved.arrival_ms()) > (1.0 + LATE) * took(arrival_ms);
                     let proved = End_::Proved(Box::new(proved));
-                    if exact || !late || round + 1 == MOST_ROUNDS {
+                    if exact || !late || round + 1 == most {
                         return Ok(proved);
                     }
                     // the wind turned on the way, and the tacks put in
