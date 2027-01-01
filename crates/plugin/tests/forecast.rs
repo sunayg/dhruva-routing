@@ -2,8 +2,8 @@
 //! Getting a missing forecast: the states, and what is asked for. No host.
 
 use routing_plugin::forecast::{
-    ASK_GAP_MS, Forecast, GetError, Key, Offer, Phase, Refused, asked_to_ms, area_of,
-    arrival_ms, cautious_kn, size_text,
+    ASK_GAP_MS, Forecast, GetError, Key, Offer, Phase, Refused, area_of, arrival_ms, asked_to_ms,
+    cautious_kn, size_text,
 };
 use routing_plugin::job::{BoatSpec, Pos};
 
@@ -49,7 +49,12 @@ fn asked() -> Forecast {
 
 fn offered() -> Forecast {
     let mut f = asked();
-    f.offers(1, false, 0, vec![offer("o1", "A", T + 48 * H), offer("o2", "B", T + 96 * H)]);
+    f.offers(
+        1,
+        false,
+        0,
+        vec![offer("o1", "A", T + 48 * H), offer("o2", "B", T + 96 * H)],
+    );
     f
 }
 
@@ -148,7 +153,12 @@ fn the_chosen_offer_stays_chosen_over_a_new_ask() {
     f.choose("o2");
     f.need(Some(key(-3.0)), T + 5_000);
     f.asked(Ok(2), T + 5_000);
-    f.offers(2, false, 0, vec![offer("o7", "A", T + 99 * H), offer("o8", "B", T + 99 * H)]);
+    f.offers(
+        2,
+        false,
+        0,
+        vec![offer("o7", "A", T + 99 * H), offer("o8", "B", T + 99 * H)],
+    );
     assert_eq!(f.press_get(T), Some((2, "o8".to_string())));
 }
 
@@ -249,28 +259,48 @@ fn the_area_is_the_box_of_the_places_grown() {
     assert!((a.east - -2.0).abs() < 0.05, "{a:?}");
     // a long one by at most 10°
     let a = area_of(&[pos(0.0, -60.0), pos(0.0, 10.0)]);
-    assert_eq!((a.west, a.east, a.south, a.north), (-70.0, 20.0, -10.0, 10.0));
+    assert_eq!(
+        (a.west, a.east, a.south, a.north),
+        (-70.0, 20.0, -10.0, 10.0)
+    );
     // a quarter of the length: 20° of trip, 5° a side
     let a = area_of(&[pos(0.0, 0.0), pos(0.0, 20.0)]);
-    assert!((a.west - -5.0).abs() < 0.01 && (a.east - 25.0).abs() < 0.01, "{a:?}");
+    assert!(
+        (a.west - -5.0).abs() < 0.01 && (a.east - 25.0).abs() < 0.01,
+        "{a:?}"
+    );
 }
 
 #[test]
 fn the_area_goes_across_180_and_stops_at_the_poles() {
     let a = area_of(&[pos(-17.0, 178.0), pos(-14.0, -172.0)]);
     assert!(a.west > a.east, "{a:?}");
-    assert!(a.west > 170.0 && a.west < 178.0 && a.east > -172.0 && a.east < -160.0, "{a:?}");
+    assert!(
+        a.west > 170.0 && a.west < 178.0 && a.east > -172.0 && a.east < -160.0,
+        "{a:?}"
+    );
     // growth alone crosses it
     let a = area_of(&[pos(0.0, 179.5), pos(0.0, 179.6)]);
-    assert!((a.west - 178.5).abs() < 0.01 && (a.east - -179.4).abs() < 0.01, "{a:?}");
+    assert!(
+        (a.west - 178.5).abs() < 0.01 && (a.east - -179.4).abs() < 0.01,
+        "{a:?}"
+    );
     let a = area_of(&[pos(89.5, 0.0), pos(89.6, 10.0)]);
     assert_eq!(a.north, 90.0);
     let a = area_of(&[pos(-89.9, 0.0), pos(-89.8, 1.0)]);
     assert_eq!(a.south, -90.0);
     // nearly all the way round is all of it
-    let all = [pos(0.0, -170.0), pos(0.0, -50.0), pos(0.0, 70.0), pos(0.0, 175.0)];
+    let all = [
+        pos(0.0, -170.0),
+        pos(0.0, -50.0),
+        pos(0.0, 70.0),
+        pos(0.0, 175.0),
+    ];
     let a = area_of(&all);
-    assert!(a.west >= -180.0 && a.east <= 180.0 && a.west != a.east, "{a:?}");
+    assert!(
+        a.west >= -180.0 && a.east <= 180.0 && a.west != a.east,
+        "{a:?}"
+    );
 }
 
 #[test]

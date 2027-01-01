@@ -290,10 +290,7 @@ fn kit_polar(kit: &Kit) -> String {
 fn at_the_start_the_plan_is_set_and_the_layers_are_offered() {
     let d = dir("kp-init");
     let kit = builder(&d.0).start().unwrap();
-    assert_eq!(
-        ids(&kit),
-        ["nowind", "byhand", "from", "to", "line", "settings", "find"]
-    );
+    assert_eq!(ids(&kit), ["from", "to", "line", "settings", "find"]);
     let layers: Vec<_> = kit.offers().layers.iter().map(|l| l.id.as_str()).collect();
     assert_eq!(layers, ["route", "limits"]);
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());

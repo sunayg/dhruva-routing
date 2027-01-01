@@ -8,7 +8,7 @@
 use crate::boat_limits;
 use crate::chart::ChartCalls;
 use crate::drafts::route_draft;
-use crate::fields::{FieldSource, all_winds, wind_choices, winds_at};
+use crate::fields::{FieldSource, all_winds, covers, wind_choices, winds_at};
 use crate::fronts::{self, Front, Fronts};
 use crate::gps;
 use crate::job::{BatchSpec, Done, Failure, ForecastInfo, Host, JobIo, Pos, RunSpec, run_batch};
@@ -198,13 +198,13 @@ fn env() -> Env {
             .collect();
         MODEL.with(|m| m.borrow_mut().find_wind(&winds));
     }
-    if let (Some(at), Ok(list)) = (start, listed) {
+    if let (Some(at), Ok(list)) = (start, &listed) {
         areas = list.iter().map(|f| (f.id.clone(), f.area)).collect();
-        forecasts = wind_choices(&list, at, leave)
+        forecasts = wind_choices(list, at, leave)
             .iter()
             .map(ForecastInfo::from)
             .collect::<Vec<_>>();
-        other_times = winds_at(&list, at)
+        other_times = winds_at(list, at)
             .iter()
             .map(ForecastInfo::from)
             .filter(|f| forecasts.iter().all(|x| x.field_id != f.field_id))
@@ -214,9 +214,20 @@ fn env() -> Env {
                 lat_deg: p.lat_deg,
                 lon_deg: p.lon_deg,
             };
-            route_winds = winds_at(&list, at).iter().map(ForecastInfo::from).collect();
+            route_winds = winds_at(list, at).iter().map(ForecastInfo::from).collect();
         }
     }
+    let has = |q: fields::FieldQuantity| {
+        let at = start.filter(|_| listed.is_ok());
+        at.is_some_and(|at| {
+            listed.iter().flatten().any(|f| {
+                let later = f.meta.valid_times_ms.last().is_some_and(|t| *t >= leave);
+                f.meta.quantity == q && covers(&f.area, at) && later
+            })
+        })
+    };
+    let has_waves = has(fields::FieldQuantity::WaveHeightM);
+    let has_currents = has(fields::FieldQuantity::CurrentMps);
     let limits = Limits::load(&StorageFiles, Some(&settings::get()));
     let lined = ROUTES.with(|r| {
         FRONTS.with(|f| {
@@ -227,6 +238,8 @@ fn env() -> Env {
     });
     Env {
         lined,
+        has_waves,
+        has_currents,
         boat_fix,
         now_ms: now,
         boats: BOATS.with(|b| b.borrow().clone()),

@@ -16,7 +16,9 @@ fn from_the_design(name: &str) -> bool {
             "new_trip",
             "SAVED_FORECASTS",
             "TYPICAL_SPEEDS",
-            "NO_WIND_HERE",
+            // the words of the marks and forecast design (§3)
+            "ADD_WEATHER",
+            "WEATHER_BUSY",
             "ROUTES_FULL",
             "ON_LAND_PICK",
             "ON_LAND_MOVE",
@@ -85,9 +87,19 @@ fn the_approved_wording() {
     assert_eq!(t::LAYER_LIMITS, "Stops");
     assert_eq!(t::TOO_BIG, "Trip too long. Try a shorter one.");
     assert_eq!(t::GATE_FAILED, "Could not pass one of your stops");
+    // a missing forecast (marks and forecast design §3)
+    assert_eq!(t::NO_FORECAST, "No wind forecast for this trip");
+    assert_eq!(t::forecast_ends("GFS"), "GFS ends");
+    assert_eq!(t::BEFORE_LEAVE, "before you leave");
+    assert_eq!(t::BEFORE_ARRIVE, "before you arrive");
+    assert_eq!(t::covers_part("GFS"), "GFS covers only part of this trip");
     assert_eq!(
-        t::NO_WIND_HERE,
-        "No wind forecast here. Get one from a weather plugin."
+        t::ADD_WEATHER,
+        "Add or switch on a weather plugin to download one."
+    );
+    assert_eq!(
+        t::WEATHER_BUSY,
+        "The weather plugin is busy. Try again soon."
     );
     assert_eq!(
         t::WAY_CLEAR,
@@ -113,7 +125,10 @@ fn the_shorter_wording() {
             "These are typical speeds. For your own boat, open its polar file.",
         ),
         (t::OPEN_POLAR, "Open polar file"),
-        (t::SET_BY_HAND, "Set wind"),
+        (t::WIND_BY_HAND, "Set by hand"),
+        (t::DOWNLOAD, "Download"),
+        (t::GET_FORECAST, "Get forecast"),
+        (t::TRY_AGAIN, "Try again"),
         (
             t::SAVED_FORECASTS,
             "All forecasts on this device, shown on the chart or not.",

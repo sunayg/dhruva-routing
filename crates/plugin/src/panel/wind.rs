@@ -127,6 +127,9 @@ impl Model {
                 Quantity::BearingDegTrue,
             ));
         }
+        if self.no_forecast_does(env) {
+            c.push(btn("getfc", text::GET_FORECAST, ButtonStyle::Normal));
+        }
         let mut sources: Vec<&str> = Vec::new();
         for f in &all {
             if !sources.contains(&f.model.as_str()) {
@@ -142,7 +145,10 @@ impl Model {
 
     pub(super) fn act_wind(&mut self, env: &Env, id: &str, a: UiAction) {
         match (id, a) {
+            ("getfc", UiAction::Press) => self.look_for_forecast(),
             ("winds", UiAction::PickRow(r)) => {
+                // the person's own pick stands, whatever was downloaded
+                (self.landed, self.wanted) = (false, false);
                 if r == HAND {
                     self.plan.wind = WindPick::Hand;
                 } else if r == NONE && env.motor() {

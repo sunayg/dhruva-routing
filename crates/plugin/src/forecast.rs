@@ -202,6 +202,7 @@ impl Forecast {
             .into_iter()
             .take(MAX_OFFERS)
             .map(|o| Offer {
+                id: line(&o.id, MAX_TITLE),
                 title: line(&o.title, MAX_TITLE),
                 about: line(&o.about, MAX_ABOUT),
                 supplier: line(&o.supplier, MAX_TITLE),
@@ -246,6 +247,12 @@ impl Forecast {
         if let Some(o) = found {
             self.chosen = Some((o.supplier.clone(), o.title.clone()));
         }
+    }
+
+    /// The ask whose download runs.
+    pub fn running(&self) -> Option<u64> {
+        self.ask
+            .filter(|_| matches!(self.phase, Phase::Downloading { .. }))
     }
 
     /// Download was pressed: what to get.
