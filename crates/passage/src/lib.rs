@@ -6,6 +6,7 @@
 //! The land map and the grid over it are hints. They never answer a safety
 //! question.
 
+mod anchor;
 mod fronts;
 mod hint;
 mod land;
@@ -17,10 +18,11 @@ mod strip;
 mod tacks;
 mod water;
 
+pub use anchor::Wait;
 pub use fronts::{Arrivals, fronts};
 pub use hint::{Hint, HintGrid, Strip};
 pub use land::{Land, Res};
-pub use proof::{Proved, ProvedLeg, Unproved, prove};
+pub use proof::{Proved, ProvedLeg, Unproved, prove, prove_with};
 pub use rounds::{Limited, OverLimits, Tally, route, route_counted, route_limited, route_with};
 pub use search::{Found, HintClear, Judge, Steps, Track, Verdict, Watch, search};
 pub use straighten::straighten;

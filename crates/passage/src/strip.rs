@@ -296,8 +296,8 @@ pub enum LegSays {
 
 /// The charts as one leg of one route sees them.
 pub struct Chart<'a> {
-    hazards: &'a dyn Hazards,
-    options: CheckOptions,
+    pub(crate) hazards: &'a dyn Hazards,
+    pub(crate) options: CheckOptions,
     avoid_unknown: bool,
     ends: Option<(LatLon, LatLon)>,
     /// Some leg was refused, by the charts or a shape.
@@ -311,6 +311,8 @@ pub struct Chart<'a> {
     reads: u64,
     /// Coarse blocks to read however far from land: something failed there.
     must_read: BTreeSet<(i64, i64)>,
+    /// The same charts asked for the anchoring depth.
+    pub(crate) deep: Option<Box<Chart<'a>>>,
 }
 
 /// What a walk along a leg has found so far.
@@ -456,6 +458,7 @@ impl<'a> Chart<'a> {
             held_bytes: 0,
             reads: 0,
             must_read: BTreeSet::new(),
+            deep: None,
         }
     }
 
@@ -800,6 +803,9 @@ impl<'a> Chart<'a> {
         if !at.lat_deg.is_finite() || !at.lon_deg.is_finite() {
             return;
         }
+        if let Some(deep) = &mut self.deep {
+            deep.forget_near(at);
+        }
         for level in [COARSE, FINE] {
             let side = level.side as f64 / level.per as f64;
             let reach = ceil(FORGET_DEG / side) as i64;
@@ -833,7 +839,7 @@ impl<'a> Chart<'a> {
 
     /// The memory the blocks hold.
     pub fn bytes(&self) -> u64 {
-        self.held_bytes
+        self.held_bytes + self.deep.as_ref().map_or(0, |d| d.held_bytes)
     }
 }
 
