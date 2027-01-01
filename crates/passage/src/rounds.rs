@@ -75,6 +75,57 @@ pub fn route(
     route_with(req, weather, &hazards, &kept, ctl)
 }
 
+/// Where a route is over the boat's limits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverLimits {
+    pub hours: f64,
+    /// The highest true wind and waves of the whole route.
+    pub max_tws_kn: f64,
+    pub max_hs_m: Option<f64>,
+    /// Where and when a limit is first passed.
+    pub at: LatLon,
+    pub at_ms: i64,
+    /// The legs over a limit: leg `i` is from route point `i` to `i + 1`.
+    pub legs: Vec<u32>,
+}
+
+/// What a route says of the boat's limits.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Limited {
+    /// `None`: within them all the way, or no route.
+    pub over: Option<OverLimits>,
+    /// Some of the route has no wave height: the wave limit was not checked
+    /// there.
+    pub waves_unchecked: bool,
+}
+
+/// [`route_with`], and what the route says of the limits. With `allow_over`,
+/// if no way stays under the wind and wave limits, it searches once more
+/// counting the time over them, and [`Limited::over`] says so. Never for a
+/// stop, memory, charts that do not answer or a forecast that ended.
+pub fn route_limited(
+    req: &Request,
+    weather: &dyn Weather,
+    hazards: &dyn Hazards,
+    kept: &BlockCache,
+    allow_over: bool,
+    ctl: &mut dyn Control,
+) -> Result<(Outcome, Limited), Error> {
+    let mut tally = Tally::default();
+    let mut limited = Limited::default();
+    let out = run(
+        req,
+        weather,
+        hazards,
+        kept,
+        ctl,
+        &mut tally,
+        allow_over,
+        &mut limited,
+    )?;
+    Ok((out, limited))
+}
+
 /// A route from the request's start to its end, every leg of it proved.
 ///
 /// To share blocks between leaving times, the caller keeps one `kept`, puts
@@ -99,7 +150,16 @@ pub fn route_counted(
     ctl: &mut dyn Control,
 ) -> (Result<Outcome, Error>, Tally) {
     let mut tally = Tally::default();
-    let out = run(req, weather, hazards, kept, ctl, &mut tally);
+    let out = run(
+        req,
+        weather,
+        hazards,
+        kept,
+        ctl,
+        &mut tally,
+        false,
+        &mut Limited::default(),
+    );
     (out, tally)
 }
 
@@ -819,6 +879,8 @@ fn run(
     kept: &BlockCache,
     ctl: &mut dyn Control,
     tally: &mut Tally,
+    allow_over: bool,
+    limited: &mut Limited,
 ) -> Result<Outcome, Error> {
     let place = |p: LatLon| p.lat_deg.abs() <= 90.0 && p.lon_deg.abs() <= 360.0;
     let wrap = |p: LatLon| LatLon {
@@ -902,8 +964,9 @@ fn run(
         stopped: None,
     };
     let coverage = motion.covers(req.departure_ms);
+    let counted = Motion::new(&cfg, weather, Limits::Counted);
     let end = if coverage == Coverage::Covered {
-        let job = Job {
+        let mut job = Job {
             motion: &motion,
             goal,
             start,
@@ -912,7 +975,19 @@ fn run(
             trip_nm,
             strong_current: strong_current(&motion, start, target, req.departure_ms),
         };
-        job.rounds(&mut chart, &mut seen, tally)
+        let walls = job.rounds(&mut chart, &mut seen, tally);
+        // no way under the limits: once more, counting the time over them
+        match walls {
+            Ok(End_::No {
+                forecast_ended: false,
+                no_answer: false,
+                ..
+            }) if allow_over && !(chart.asked > 0 && chart.answered == 0) => {
+                job.motion = &counted;
+                job.rounds(&mut chart, &mut seen, tally)
+            }
+            walls => walls,
+        }
     } else {
         Ok(NONE)
     };
@@ -983,6 +1058,7 @@ fn run(
                 complete: true,
             });
             written(&cfg, weather, &motion, &proved, &mut out);
+            *limited = limits_of(&proved);
             seen.fraction = 1.0;
             seen.say(proved.arrival_ms());
         }
@@ -1015,6 +1091,38 @@ fn run(
         }
     }
     Ok(out)
+}
+
+/// What the proved legs say of the limits.
+fn limits_of(proved: &Proved) -> Limited {
+    let mut limited = Limited::default();
+    let (mut max_tws_kn, mut max_hs_m) = (0.0f64, None::<f64>);
+    for (i, leg) in proved.legs().iter().enumerate() {
+        let s = &leg.sailed;
+        limited.waves_unchecked |= s.waves_missing;
+        max_tws_kn = max_tws_kn.max(s.max_tws_kn);
+        if let Some(h) = s.max_hs_m {
+            max_hs_m = Some(max_hs_m.map_or(h, |m| m.max(h)));
+        }
+        let Some((at, at_ms)) = s.over_at else {
+            continue;
+        };
+        let over = limited.over.get_or_insert_with(|| OverLimits {
+            hours: 0.0,
+            max_tws_kn: 0.0,
+            max_hs_m: None,
+            at,
+            at_ms,
+            legs: Vec::new(),
+        });
+        over.hours += s.over_s / 3600.0;
+        over.legs.push(i as u32);
+    }
+    if let Some(over) = &mut limited.over {
+        over.max_tws_kn = max_tws_kn;
+        over.max_hs_m = max_hs_m;
+    }
+    limited
 }
 
 /// The route points of a proved route, with what `isochrone::run` says of

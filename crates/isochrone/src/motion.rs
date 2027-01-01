@@ -36,7 +36,8 @@ pub enum Limits {
     /// Refuse.
     Walls,
     /// Go on, and say so ([`Sea::over`], [`Sailed::over_s`]). A power
-    /// boat's own limits and the apparent wind limit still refuse.
+    /// boat's own limits still refuse, and so does the apparent wind limit
+    /// where neither the wind nor the sea is over its limit.
     Counted,
 }
 
@@ -103,6 +104,8 @@ pub struct Sailed {
     pub over_s: f64,
     pub max_tws_kn: f64,
     pub max_hs_m: Option<f64>,
+    /// Some of it was sailed with no wave height known.
+    pub waves_missing: bool,
     /// Where and when a limit was first passed.
     pub over_at: Option<(LatLon, i64)>,
     pub end: Helm,
@@ -317,7 +320,10 @@ impl<'a> Motion<'a> {
                 }
             }
         };
+        // Counted, with the wind or the sea over its limit: the apparent
+        // wind is over with it, and is not a wall of its own then
         if matches!(cfg.boat, BoatModel::Sail(_))
+            && !sea.over
             && !apparent_wind_ok(cfg, stw, twa, wd.tws_over_water_kn)
         {
             return Err(Refusal::OverLimit);
@@ -450,6 +456,7 @@ impl<'a> Motion<'a> {
             over_s: 0.0,
             max_tws_kn: 0.0,
             max_hs_m: None,
+            waves_missing: false,
             over_at: None,
             end: helm,
             motor_s: 0.0,
@@ -522,6 +529,8 @@ impl<'a> Motion<'a> {
             sailed.max_tws_kn = sailed.max_tws_kn.max(sea.tws_kn);
             if let Some(h) = sea.hs_m {
                 sailed.max_hs_m = Some(sailed.max_hs_m.map_or(h, |m| m.max(h)));
+            } else {
+                sailed.waves_missing = true;
             }
             if sea.over {
                 sailed.over_s += spent_s;
