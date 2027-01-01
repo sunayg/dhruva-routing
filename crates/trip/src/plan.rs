@@ -99,6 +99,19 @@ fn forecast_end(weather: &dyn Weather, with_current: bool, mut lo: i64, mut hi: 
     if lo >= hi {
         return lo;
     }
+    // a route given up to the forecast's end stops just inside it
+    if weather.covers(hi, with_current) != Coverage::After {
+        lo = hi;
+        let mut on: i64 = 3_600_000;
+        for _ in 0..40 {
+            hi = lo.saturating_add(on);
+            if weather.covers(hi, with_current) == Coverage::After {
+                break;
+            }
+            lo = hi;
+            on = on.saturating_mul(2);
+        }
+    }
     for _ in 0..64 {
         if hi - lo <= 1 {
             break;

@@ -431,6 +431,7 @@ fn gives_up(sky: &Sky) -> (f64, Vec<u32>, bool) {
             nearest_nm,
             reached,
             forecast_ended,
+            ..
         } => (nearest_nm, reached, forecast_ended),
         other => panic!("{other:?}"),
     }
@@ -533,6 +534,7 @@ fn strange_numbers_do_not_panic() {
         heading_step_deg: 0.0,
         current_kn: 2.0,
         look_nm: 10.0,
+        harbour_nm: f64::NAN,
     };
     let mut watch = Count {
         stop_at: Some(2000),

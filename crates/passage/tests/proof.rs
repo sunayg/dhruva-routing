@@ -312,7 +312,7 @@ fn no_wind_short_forecast_cancel_and_memory() {
     let Finish::ForecastEnded { short_by_nm, at_ms } = out.finish else {
         panic!("{:?}", out.finish)
     };
-    assert!(out.route.is_empty() && short_by_nm > 10.0);
+    assert!(!out.route.is_empty() && short_by_nm > 10.0);
     assert!(at_ms > T0 && at_ms <= T0 + 3 * HOUR_MS);
 
     let mut stop = Ctl {

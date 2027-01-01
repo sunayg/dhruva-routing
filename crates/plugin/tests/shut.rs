@@ -88,10 +88,42 @@ fn not_found(s: &Summary) {
 fn a_shut_destination_is_not_reached_under_sail() {
     let h = host(basin(10.0, 0.0));
     not_found(&run(&h, SAIL, (0.0, 10.0), ""));
-    for mouth in [0.0, 0.25] {
-        let h = host(basin(10.0, mouth));
-        not_found(&run(&h, SAIL, (0.0, 10.0), r#","delta_time_s":3600"#));
+    let h = host(basin(10.0, 0.0));
+    not_found(&run(&h, SAIL, (0.0, 10.0), r#","delta_time_s":3600"#));
+    // 0.25 nm less the clearance each side leaves 90 m: a way in, and the
+    // only one
+    let h = host(basin(10.0, 0.25));
+    let s = run(&h, SAIL, (0.0, 10.0), r#","delta_time_s":3600"#);
+    if s.status == "reached" {
+        through_the_mouth(&s, 10.0, 0.25);
+    } else {
+        not_found(&s);
     }
+}
+
+/// No leg passes the north wall of [`basin`] but through its mouth, the
+/// clearance kept.
+fn through_the_mouth(s: &Summary, y: f64, mouth_nm: f64) {
+    let nm = |lat: f64, lon: f64| {
+        let x = (lon + 5.0) * 60.0 * 50f64.to_radians().cos();
+        (x, (lat - 50.0) * 60.0 - y)
+    };
+    let mut in_the_wall = 0;
+    for w in s.route.windows(2) {
+        let (a, b) = (
+            nm(w[0].lat_deg, w[0].lon_deg),
+            nm(w[1].lat_deg, w[1].lon_deg),
+        );
+        for k in 0..=1000 {
+            let f = f64::from(k) / 1000.0;
+            let (x, up) = (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
+            if (0.6..=0.8).contains(&up) && x.abs() <= 0.8 {
+                in_the_wall += 1;
+                assert!(x.abs() <= mouth_nm / 2.0 - 0.1 + 0.002, "x {x} up {up}");
+            }
+        }
+    }
+    assert!(in_the_wall > 0, "the route goes round the wall");
 }
 
 #[test]

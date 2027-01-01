@@ -4,7 +4,7 @@
 //!
 //! This only steers the next sketch. It judges no leg.
 
-use crate::strip::{CHECK, COARSE, Chart, FINE, NOT_KNOWN, OPEN, SPLIT, UNCHARTED};
+use crate::strip::{CHECK, COARSE, Chart, FINE, LAND, NOT_KNOWN, OPEN, SPLIT, UNCHARTED};
 use crate::{Hint, HintGrid, Stop};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use libm::{ceil, floor};
@@ -98,7 +98,14 @@ fn node(chart: &mut Chart, lat: f64, lon: f64) -> Node {
 }
 
 /// The cells next to `n` that hold water.
-fn neighbours(chart: &mut Chart, bounds: Bounds, n: Node, out: &mut Vec<Node>) {
+fn neighbours(chart: &mut Chart, bounds: Bounds, n: Node, loose: bool, out: &mut Vec<Node>) {
+    let fine = |chart: &mut Chart, x, y| {
+        if loose {
+            chart.cell(FINE, x, y, true).unwrap_or(CHECK) != LAND
+        } else {
+            fine(chart, x, y)
+        }
+    };
     out.clear();
     for dx in -1..=1 {
         for dy in -1..=1 {
@@ -176,7 +183,7 @@ fn flood(chart: &mut Chart, bounds: Bounds, seeds: &[Node], goal: Option<Node>) 
     let mut near = Vec::new();
     let mut met = goal.is_some_and(|g| seen.contains(&g));
     while !met && let Some(Reverse((_, n))) = queue.pop() {
-        neighbours(chart, bounds, n, &mut near);
+        neighbours(chart, bounds, n, false, &mut near);
         for &m in &near {
             if seen.insert(m) {
                 queue.push(Reverse((far(m), m)));
@@ -228,6 +235,62 @@ fn edge(chart: &mut Chart, b: Bounds) -> Vec<Node> {
         }
     }
     out
+}
+
+/// How far round an end the water is followed, degrees of latitude.
+const ROUND_END_DEG: f64 = 0.1;
+
+/// Is `at` shut in by land within a few miles, with `other` outside? Only
+/// cells the charts call land shut: what is in doubt, not charted or not
+/// answered counts as water. So an end in a land cell is shut in, and so is
+/// a basin with no mouth.
+pub(crate) fn enclosed(chart: &mut Chart, at: LatLon, other: LatLon) -> bool {
+    if !chart.active() || !(at.lat_deg.abs() <= 80.0 && other.lat_deg.abs() <= 90.0) {
+        return false;
+    }
+    let (lat, lon) = (at.lat_deg, at.lon_deg);
+    let wide = ROUND_END_DEG / libm::cos(lat.to_radians()).max(0.2);
+    let cell = |v: f64| floor(v * COARSE.per as f64) as i64;
+    let bounds = Bounds {
+        x: (cell(lon - wide), cell(lon + wide)),
+        y: (cell(lat - ROUND_END_DEG), cell(lat + ROUND_END_DEG)),
+    };
+    let first = node(chart, lat, lon);
+    let own = chart
+        .cell(
+            if first.fine { FINE } else { COARSE },
+            first.x,
+            first.y,
+            true,
+        )
+        .unwrap_or(CHECK);
+    if own == LAND {
+        return true;
+    }
+    // the other end, in the same run of longitudes
+    let east = (other.lon_deg - lon + 180.0).rem_euclid(360.0) - 180.0;
+    let goal = node(chart, other.lat_deg, lon + east);
+    let mut seen: HashSet<Node> = HashSet::new();
+    seen.insert(first);
+    let (mut todo, mut near) = (vec![first], Vec::new());
+    while let Some(n) = todo.pop() {
+        let (x, y) = if n.fine {
+            (n.x.div_euclid(SPLIT), n.y.div_euclid(SPLIT))
+        } else {
+            (n.x, n.y)
+        };
+        let out = x == bounds.x.0 || x == bounds.x.1 || y == bounds.y.0 || y == bounds.y.1;
+        if out || n == goal || seen.len() > MOST_NODES {
+            return false;
+        }
+        neighbours(chart, bounds, n, true, &mut near);
+        for &m in &near {
+            if seen.insert(m) {
+                todo.push(m);
+            }
+        }
+    }
+    true
 }
 
 /// Places along the sketch, longitudes running on past ±180.

@@ -4,15 +4,15 @@
 //! round it, and prove the result. What the proof refuses is shut, and a new
 //! round starts.
 
-use crate::search::{LOOK_CLOSE_NM, LOOK_NM, STRONG_KN};
+use crate::search::{GRID_TRUE, LOOK_CLOSE_NM, LOOK_NM, STRONG_KN, last_covered_ms};
 use crate::{
     Arrivals, BlockCache, Chart, Found, Hint, HintClear, HintGrid, Judge, KeptBlocks, LegSays,
     Steps, Stop, Strip, Track, Unproved, Verdict, Watch, fronts,
-    proof::{Proved, arrival, wrapped},
+    proof::{Proved, arrival, sail, wrapped},
     prove, search,
     straighten::straighten_watched,
     tacks::{Mended, mend_watched},
-    water::follow_wider,
+    water::{enclosed, follow_wider},
 };
 use isochrone::budget::Budget;
 use isochrone::config::{BoatModel, Config};
@@ -44,6 +44,12 @@ const MOST_SKETCHES: u32 = 6;
 const GROW: [f64; 2] = [1.0, 3.0];
 /// A harbour the land map calls land is opened this far round, nm.
 const HARBOUR_NM: [f64; 2] = [3.0, 10.0];
+/// How far round the ends the steps stay short once it matters, nm.
+const HARBOUR_CARE_NM: f64 = 2.0;
+/// A route to the forecast's end stops this long before it, and is shaped
+/// from one that stops this long before it, ms.
+const CUT_MS: i64 = 120_000;
+const CUT_SHAPE_MS: i64 = 1_200_000;
 /// The narrowest strip: a short trip may have a long way round, nm.
 const LEAST_WIDTH_NM: f64 = 5.0;
 /// A place the proof refused is kept this clear of, nm.
@@ -536,6 +542,8 @@ impl Watch for Seen<'_, '_, '_> {
 /// How the rounds ended.
 enum End_ {
     Proved(Box<Proved>),
+    /// As far as the forecast goes, and how far short that is, nm.
+    Part(Box<Proved>, f64),
     No {
         nearest_nm: f64,
         forecast_ended: bool,
@@ -616,6 +624,7 @@ impl Job<'_, '_> {
                     nearest_nm: self.trip_nm,
                     reached: Vec::new(),
                     forecast_ended: false,
+                    cut: None,
                 });
             }
             coarser += 1;
@@ -662,12 +671,21 @@ impl Job<'_, '_> {
                         nearest_nm: self.trip_nm,
                         reached: Vec::new(),
                         forecast_ended: false,
+                        cut: None,
                     }
                 } else {
                     self.search(hint, &steps, false, false, &mut judge, seen)?
                 }
             };
             seen.painting = false;
+            // the forecast ended: the strip goes along as far as it got
+            let found = match found {
+                Found::None {
+                    cut: Some((track, _)),
+                    ..
+                } => Found::Track(track),
+                found => found,
+            };
             match found {
                 Found::Track(track) => {
                     if !follows || sketches >= MOST_SKETCHES {
@@ -708,6 +726,48 @@ impl Job<'_, '_> {
                 Found::Stopped(stop) => return Err(stop),
             }
         }
+    }
+
+    /// `points` as far as they can be sailed by `margin_ms` before the
+    /// forecast ends, the last leg cut there.
+    fn trimmed(&self, points: &[LatLon], margin_ms: i64) -> Vec<LatLon> {
+        let by = last_covered_ms(self.motion, self.departure_ms) - margin_ms;
+        let (mut time_ms, mut helm) = (self.departure_ms, NO_HELM);
+        let mut out: Vec<LatLon> = points.iter().take(1).copied().collect();
+        for w in points.windows(2) {
+            let (from, to) = (wrapped(w[0]), wrapped(w[1]));
+            let sailed = |to| {
+                sail(self.motion, from, to, time_ms, helm)
+                    .ok()
+                    .filter(|l| l.time_ms <= by)
+            };
+            if let Some(leg) = sailed(to) {
+                (time_ms, helm) = (leg.time_ms, leg.helm);
+                out.push(w[1]);
+                continue;
+            }
+            // the longest part of this leg that is done in time
+            let (bearing, nm) = gc_inverse(from, to);
+            let (mut lo, mut hi) = (0.0, nm);
+            for _ in 0..20 {
+                let mid = (lo + hi) / 2.0;
+                if sailed(wrapped(gc_destination(from, bearing, mid))).is_some() {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            if lo > 0.01 {
+                out.push(wrapped(gc_destination(from, bearing, lo)));
+            }
+            // a leg that only needs tacks is not cut away here
+            if lo <= 0.01 && sail(self.motion, from, to, time_ms, helm).is_err_and(|s| s.tackable) {
+                out.push(w[1]);
+                return out;
+            }
+            break;
+        }
+        out
     }
 
     /// The found track made ready for the proof: corners cut, and what
@@ -771,6 +831,8 @@ impl Job<'_, '_> {
         // a leg was refused, so steps must stay strict
         let mut must = false;
         let mut follows = true;
+        // short steps round the ends, once no way was found without
+        let mut harbour_nm = 0.0;
         let mut width = 1.0;
         let mut look_nm = LOOK_NM;
         let mut current_kn = self.current_kn;
@@ -825,6 +887,7 @@ impl Job<'_, '_> {
             let mut steps = Steps::fine(self.trip_nm, current_kn);
             steps.look_nm = look_nm;
             steps.longest_nm = steps.longest_nm.max(0.2);
+            steps.harbour_nm = harbour_nm;
             tally.fine += 1;
             seen.begin(FINE_SHARE);
             let found = {
@@ -837,8 +900,18 @@ impl Job<'_, '_> {
                 };
                 self.search(&hint, &steps, strict, true, &mut judge, seen)?
             };
+            // `cut`: the forecast ends before arrival, and this is the way
+            // as far as it goes
+            let mut cut = false;
             let track = match found {
                 Found::Track(track) => track,
+                Found::None {
+                    cut: Some((track, _)),
+                    ..
+                } => {
+                    cut = true;
+                    track
+                }
                 Found::Stopped(stop) => return Err(stop),
                 Found::None {
                     nearest_nm,
@@ -852,6 +925,11 @@ impl Job<'_, '_> {
                     };
                     if forecast_ended {
                         return Ok(last);
+                    }
+                    // a harbour mouth may be too narrow for the steps taken
+                    if harbour_nm == 0.0 {
+                        harbour_nm = HARBOUR_CARE_NM;
+                        continue;
                     }
                     // strict steps may find no way where tacks would
                     if strict && !must {
@@ -883,7 +961,8 @@ impl Job<'_, '_> {
                 (was - track.arrival_ms) as f64
                     > 0.01 * (track.arrival_ms - self.departure_ms) as f64
             });
-            if width < 4.0
+            if !cut
+                && width < 4.0
                 && helped
                 && round + 2 < MOST_ROUNDS
                 && (late || along_edge(&strip, &track.points) > 0.1)
@@ -894,7 +973,13 @@ impl Job<'_, '_> {
                 continue;
             }
 
-            let shaped = self.shape(&track.points, &hint, &shut, chart, seen)?;
+            // room for what shaping may add
+            let points = if cut {
+                self.trimmed(&track.points, CUT_SHAPE_MS)
+            } else {
+                track.points
+            };
+            let shaped = self.shape(&points, &hint, &shut, chart, seen)?;
             held.set(chart.bytes());
             let points = match shaped {
                 Mended::Route(points) => points,
@@ -918,7 +1003,27 @@ impl Job<'_, '_> {
             };
 
             seen.cancelled()?;
+            let points = if cut {
+                self.trimmed(&points, CUT_MS)
+            } else {
+                points
+            };
             match prove(&points, self.departure_ms, self.motion, chart) {
+                Ok(proved) if cut => {
+                    let end = proved.points().last().copied().unwrap_or(self.start);
+                    let water = GRID_TRUE * hint.to_end_nm(end);
+                    let straight = match self.goal {
+                        End::Line { a, b, forward_deg } => {
+                            LineGeom::new(a, b, forward_deg).map_or(0.0, |l| l.distance_nm(end))
+                        }
+                        End::Point(p) => gc_distance_nm(end, p),
+                    };
+                    let short_by_nm = match self.goal {
+                        End::Point(_) if water.is_finite() => water.max(straight),
+                        _ => straight,
+                    };
+                    return Ok(End_::Part(Box::new(proved), short_by_nm));
+                }
                 Ok(proved) => return Ok(End_::Proved(Box::new(proved))),
                 Err(Unproved::Stop(stop)) => return Err(stop),
                 Err(Unproved::Chart { at, others, .. }) => {
@@ -1176,14 +1281,26 @@ fn run(
             trip_nm,
             current_kn: strong_current(&motion, start, target, req.departure_ms),
         };
-        let walls = job.rounds(&mut chart, &mut seen, tally);
+        // an end the charts have shut in is told at once, not after a
+        // search of all the water there is
+        let ends_at_point = matches!(goal, End::Point(_));
+        let shut_in = enclosed(&mut chart, start, target)
+            || (ends_at_point && enclosed(&mut chart, target, start));
+        held.set(chart.bytes());
+        let walls = if charts_stopped.get() {
+            Err(Stop::Cancelled)
+        } else if shut_in {
+            Ok(NONE)
+        } else {
+            job.rounds(&mut chart, &mut seen, tally)
+        };
         // no way under the limits: once more, counting the time over them
         match walls {
             Ok(End_::No {
                 forecast_ended: false,
                 no_answer: false,
                 ..
-            }) if allow_over => {
+            }) if allow_over && !shut_in => {
                 job.motion = &counted;
                 job.rounds(&mut chart, &mut seen, tally)
             }
@@ -1245,12 +1362,26 @@ fn run(
         work,
         route_check: None,
     };
+    // the end of a route, and how far short of the goal it stops
+    let (end, short) = match end {
+        End_::Part(proved, short_by_nm) => (End_::Proved(proved), Some(short_by_nm)),
+        end => (end, None),
+    };
     match end {
+        End_::Part(..) => {}
         End_::Proved(proved) => {
             let legs = proved.legs().len() as u32;
             work.segments_asked = if proved.checked() { u64::from(legs) } else { 0 };
             out.work = work;
-            out.arrival_ms = Some(proved.arrival_ms());
+            match short {
+                Some(short_by_nm) => {
+                    out.finish = Finish::ForecastEnded {
+                        short_by_nm,
+                        at_ms: proved.arrival_ms(),
+                    };
+                }
+                None => out.arrival_ms = Some(proved.arrival_ms()),
+            }
             out.route_check = proved.checked().then(|| RouteCheck {
                 min_depth_m: options.min_depth_m,
                 legs,

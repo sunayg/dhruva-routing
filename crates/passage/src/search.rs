@@ -60,6 +60,10 @@ pub enum Found {
         reached: Vec<u32>,
         /// Steps were refused because the forecast does not reach them.
         forecast_ended: bool,
+        /// Then the way as far as it got: to the point nearest the goal
+        /// over water of those near the forecast's end, and that distance,
+        /// nm.
+        cut: Option<(Track, f64)>,
     },
     Stopped(Stop),
 }
@@ -80,6 +84,9 @@ pub struct Steps {
     /// and no more than an hour's sailing, so that no narrow gale is
     /// jumped over.
     pub look_nm: f64,
+    /// Within this far of the start and the goal the steps stay as short as
+    /// a harbour mouth asks, nm; 0 for no such care.
+    pub harbour_nm: f64,
 }
 
 /// [`Steps::look_nm`], and what it is cut to once a limit has refused a leg
@@ -102,6 +109,7 @@ impl Steps {
             heading_step_deg: 10.0,
             current_kn,
             look_nm: LOOK_NM,
+            harbour_nm: 0.0,
         }
     }
 
@@ -131,6 +139,7 @@ impl Steps {
             heading_step_deg: 5.0,
             current_kn,
             look_nm: LOOK_NM,
+            harbour_nm: 0.0,
         }
     }
 }
@@ -251,6 +260,11 @@ fn wrap_180(deg: f64) -> f64 {
 const CALM_KN: f64 = 1.0;
 /// The part of an hour a point is kept for in strong current, s.
 const BUCKET_S: f32 = 3600.0;
+/// The step in and round a harbour, nm: its cells are half as wide, about
+/// 60 m, which a mouth with a clearance kept off both sides still holds.
+const HARBOUR_STEP_NM: f64 = 0.08;
+/// A point this near the forecast's end in time is late, s.
+const LATE_S: f64 = 3600.0;
 /// A slower step than this is no step, kn.
 const LEAST_KN: f64 = 0.3;
 /// A step takes no longer than this, unless that cuts it by over a quarter.
@@ -258,7 +272,7 @@ const LONGEST_STEP_H: f64 = 3.0;
 /// Each second over a limit costs this many more.
 const OVER_COST: f64 = 5.0;
 /// The grid's distances run up to this much long.
-const GRID_TRUE: f64 = 0.97;
+pub(crate) const GRID_TRUE: f64 = 0.97;
 /// A shape near by cuts the cells no smaller than for a step of this, nm.
 const SHAPE_NM: f64 = 0.1;
 /// Places this near are the same place, nm.
@@ -511,6 +525,8 @@ struct Sailor<'a, 'm> {
     /// The fastest current met, kn.
     current_kn: f64,
     forecast_ended: bool,
+    /// Seconds after leaving that the forecast ends.
+    until_s: f64,
 }
 
 impl Sailor<'_, '_> {
@@ -568,6 +584,20 @@ impl Sailor<'_, '_> {
         if !order.whole {
             length = length.min((LONGEST_STEP_H * first.sog_kn).max(0.75 * length));
         }
+        // a step that would pass the forecast's end stops just short of it
+        let left_s = self.until_s - leave_s;
+        let until = |length: f64, sog_kn: f64| {
+            if order.whole {
+                length
+            } else {
+                length.min(sog_kn * left_s / 3600.0)
+            }
+        };
+        length = until(length, first.sog_kn);
+        if length < SAME_NM {
+            self.forecast_ended = true;
+            return Step::No;
+        }
         let half_s = length / 2.0 / first.sog_kn * 3600.0;
         let middle = gc_destination(from, first.cog_deg, length / 2.0);
         let Some(mid) = self.look(middle, leave_s + half_s) else {
@@ -583,6 +613,9 @@ impl Sailor<'_, '_> {
         if !order.whole {
             length = length.min((LONGEST_STEP_H * made.sog_kn).max(0.75 * length));
         }
+        let cut = until(length, made.sog_kn);
+        self.forecast_ended |= cut < length;
+        length = cut;
         let to = rounded(gc_destination(from, made.cog_deg, length));
         let t_s = leave_s + length / made.sog_kn * 3600.0;
         let Some(end) = self.look(to, t_s) else {
@@ -637,6 +670,7 @@ fn sound(s: &Steps) -> Steps {
             0.0
         },
         look_nm: or(s.look_nm, LOOK_NM),
+        harbour_nm: or(s.harbour_nm, 0.0).min(20.0),
     }
 }
 
@@ -671,8 +705,13 @@ impl Search<'_> {
         let s = &self.steps;
         let open = (0.5 * self.hint.to_closed_nm(p)).clamp(s.near_land_nm, s.longest_nm);
         let near = |d: f64| (0.5 * d).max(s.shortest_nm);
-        open.min(near(gc_distance_nm(p, self.start)))
-            .min(near(self.straight_nm(p)))
+        let (a, b) = (gc_distance_nm(p, self.start), self.straight_nm(p));
+        let step = open.min(near(a)).min(near(b));
+        if s.harbour_nm > 0.0 {
+            step.min((0.5 * (a.min(b) - s.harbour_nm)).max(HARBOUR_STEP_NM))
+        } else {
+            step
+        }
     }
 
     /// The cell of a point: about half a step wide, at a power of two.
@@ -773,6 +812,7 @@ pub fn search(
         nearest_nm: f64::INFINITY,
         reached: Vec::new(),
         forecast_ended: false,
+        cut: None,
     };
     let finite = |p: LatLon| p.lat_deg.is_finite() && p.lon_deg.is_finite();
     let aim = match *goal {
@@ -826,7 +866,10 @@ fn run(
         depart_ms,
         current_kn: 0.0,
         forecast_ended: false,
+        until_s: (last_covered_ms(motion, depart_ms) - depart_ms) as f64 / 1000.0,
     };
+    // the nearest point near the forecast's end, and the nearest of all
+    let (mut late, mut near) = (None::<(f64, u32)>, None::<(f64, u32)>);
     // the hint cells of the points taken, one bit each
     let words = (cx.hint.cells() as usize).div_ceil(64);
     let mut taken_cells: Vec<u64> = Vec::new();
@@ -909,6 +952,14 @@ fn run(
         let time_ms = sailor.time_ms(t_s);
         let to_go = cx.to_go_nm(p).unwrap_or_else(|| cx.straight_nm(p));
         nearest_nm = nearest_nm.min(to_go);
+        if n != 0 {
+            if near.is_none_or(|(d, _)| to_go < d) {
+                near = Some((to_go, n));
+            }
+            if t_s >= sailor.until_s - LATE_S && late.is_none_or(|(d, _)| to_go < d) {
+                late = Some((to_go, n));
+            }
+        }
         if let Some(c) = cx.hint.cell(p) {
             taken_cells[c as usize / 64] |= 1 << (c % 64);
         }
@@ -1145,11 +1196,36 @@ fn run(
             }
         }
     }
+    let cut = late
+        .or(near)
+        .filter(|_| sailor.forecast_ended)
+        .map(|(nm, n)| (trace(cx, &store, n, depart_ms), nm));
     Ok(Found::None {
         nearest_nm,
         reached,
         forecast_ended: sailor.forecast_ended,
+        cut,
     })
+}
+
+/// The last time the forecast covers, to the minute, from `from_ms` on.
+pub(crate) fn last_covered_ms(motion: &Motion, from_ms: i64) -> i64 {
+    let covered = |after: i64| motion.covers(from_ms.saturating_add(after)) == Coverage::Covered;
+    // an hour, then twice as far each time: about seven years at the most
+    let mut hi = 3_600_000i64;
+    while covered(hi) && hi < 1 << 48 {
+        hi *= 2;
+    }
+    let mut lo = 0i64;
+    while hi - lo > 60_000 {
+        let mid = lo + (hi - lo) / 2;
+        if covered(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    from_ms.saturating_add(lo)
 }
 
 /// The track that ends at point `n`.
