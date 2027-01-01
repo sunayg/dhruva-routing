@@ -33,7 +33,7 @@ use crate::job::{
     BatchSpec, BoatSpec, ForecastInfo, Pos, RunSpec, SideSpec, Summary, WaypointSpec, WindSpec,
 };
 use crate::keep::Boats;
-use crate::layers::{LIMITS, Mark, Place};
+use crate::layers::{LIMITS, Mark, Place, ROUTE};
 use crate::limits::Limits;
 use crate::routes::{Found, MAX_ROUTES, Routes};
 use crate::text;
@@ -1491,7 +1491,26 @@ impl Model {
     /// the root, of every page, asks the app to show it only while the panel
     /// is open.
     pub fn tree(&self, env: &Env) -> Node {
-        self.page(env).hint("on-chart", "while-open")
+        let tree = self.page(env).hint("on-chart", "while-open");
+        match self.times(env) {
+            Some((from_ms, to_ms)) => tree
+                .hint("time-from", from_ms.to_string())
+                .hint("time-to", to_ms.to_string())
+                .hint("time-at", ROUTE),
+            None => tree,
+        }
+    }
+
+    /// The time the panel is about, for the app's time bar: from when the
+    /// picked route's boat is first on the chart to when it is last, on
+    /// every page. None while a search runs: its routes have no boat.
+    fn times(&self, env: &Env) -> Option<(i64, i64)> {
+        if self.is_running() {
+            return None;
+        }
+        let route = &env.routes.picked()?.summary.route;
+        let (from_ms, to_ms) = (route.first()?.time_ms, route.last()?.time_ms);
+        (from_ms < to_ms).then_some((from_ms, to_ms))
     }
 
     fn page(&self, env: &Env) -> Node {
