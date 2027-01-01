@@ -323,3 +323,70 @@ fn sizes_are_in_megabytes() {
     assert_eq!(size_text(2_900_000), "2.9 MB");
     assert_eq!(size_text(42_400_000), "42 MB");
 }
+
+// The same ask's offers come again when the network changes.
+
+/// The offers of ask 1 again, with this `metered`.
+fn again(f: &mut Forecast, metered: bool) {
+    f.offers(
+        1,
+        metered,
+        0,
+        vec![offer("o1", "A", T + 48 * H), offer("o2", "B", T + 96 * H)],
+    );
+}
+
+fn the_metered(f: &Forecast) -> bool {
+    match f.phase() {
+        Phase::Offers(o) => o.metered,
+        Phase::Downloading { offers, .. } | Phase::Failed { offers, .. } => offers.metered,
+        other => panic!("no offers: {other:?}"),
+    }
+}
+
+#[test]
+fn offers_again_change_the_flag_and_nothing_else() {
+    let mut f = offered();
+    let mut was = f.phase().clone();
+    again(&mut f, true);
+    assert!(the_metered(&f));
+    again(&mut f, false);
+    assert_eq!(f.phase(), &was);
+    // a refused get stays said
+    f.got(Err(GetError::Busy));
+    was = f.phase().clone();
+    again(&mut f, false);
+    assert_eq!(f.phase(), &was);
+    again(&mut f, true);
+    assert!(matches!(f.phase(), Phase::Offers(o) if o.busy && o.metered));
+    // and the hour still counts from the ask
+    f.need(Some(key(-4.0)), T + H + 1);
+    assert!(f.pending());
+}
+
+#[test]
+fn offers_again_during_a_download_keep_it_and_cancel_shows_the_new_flag() {
+    let mut f = offered();
+    f.got(Ok(()));
+    f.progress(Some(0.5), "half");
+    again(&mut f, true);
+    assert!(matches!(
+        f.phase(),
+        Phase::Downloading { offers, fraction: Some(_), text } if offers.metered && text == "half"
+    ));
+    assert_eq!(f.running(), Some(1));
+    f.stopped();
+    assert!(matches!(f.phase(), Phase::Offers(o) if o.metered && o.list.len() == 2));
+}
+
+#[test]
+fn offers_again_after_a_failure_keep_why() {
+    let mut f = offered();
+    f.got(Ok(()));
+    f.failed("No data");
+    again(&mut f, true);
+    assert!(matches!(
+        f.phase(),
+        Phase::Failed { offers, why } if offers.metered && why == "No data"
+    ));
+}
