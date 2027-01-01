@@ -226,6 +226,47 @@ pub const PICK_POLAR: &str = "Boat polar";
 pub const POLAR_BAD: &str = "Not a polar file";
 pub const POLAR_NOT_KEPT: &str = "Boat not saved";
 
+// ---- opened GRIB files (GRIB files design §2)
+/// After a text of why, or after [`file_ended`] and its time.
+pub const NOT_OPENED: &str = "Not opened.";
+pub fn file_damaged(name: &str) -> String {
+    format!("{name} is damaged, or not a GRIB file. {NOT_OPENED}")
+}
+/// Before the time cell of the file's end; [`NOT_OPENED`] comes after it.
+pub fn file_ended(name: &str) -> String {
+    format!("{name} ended")
+}
+pub fn file_too_big(name: &str) -> String {
+    let mb = crate::opened::MAX_FILE_BYTES >> 20;
+    format!("{name} is too big. {mb} MB is the most.")
+}
+pub fn file_nothing_useful(name: &str) -> String {
+    format!("{name} has no wind at 10 m, waves or currents. {NOT_OPENED}")
+}
+pub fn file_no_room(name: &str) -> String {
+    format!("No room for {name}. Remove a file first.")
+}
+pub fn file_parts_unread(bad: usize, total: usize, name: &str) -> String {
+    format!("{bad} of {total} parts of {name} can't be read.")
+}
+fn file_only(name: &str, what: &str, with_wind: bool) -> String {
+    let then = if with_wind {
+        "Used with the wind you picked."
+    } else {
+        "Open one with wind too."
+    };
+    format!("{name} has only {what}. {then}")
+}
+pub fn file_only_waves(name: &str, with_wind: bool) -> String {
+    file_only(name, "waves", with_wind)
+}
+pub fn file_only_currents(name: &str, with_wind: bool) -> String {
+    file_only(name, "currents", with_wind)
+}
+pub fn file_not_at_start(name: &str) -> String {
+    format!("{name} does not cover your start")
+}
+
 // ---- run
 pub const LOADING_WEATHER: &str = "Loading weather…";
 pub const CHECKING_CHARTS: &str = "Checking charts…";
@@ -1010,5 +1051,20 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
             "forecast_name_day",
             forecast_name_day("GFS 0.25°", "Wed", 6),
         ),
+        c("NOT_OPENED", NOT_OPENED),
+        ("file_damaged", file_damaged("damaged.grb2")),
+        ("file_ended", file_ended("last-week.grb2")),
+        ("file_too_big", file_too_big("world.grb2")),
+        ("file_nothing_useful", file_nothing_useful("rain.grb2")),
+        ("file_no_room", file_no_room("gfs.grb2")),
+        ("file_parts_unread", file_parts_unread(3, 40, "gfs.grb2")),
+        ("file_only_waves", file_only_waves("waves.grb2", false)),
+        ("file_only_waves_wind", file_only_waves("waves.grb2", true)),
+        ("file_only_currents", file_only_currents("tide.grb2", false)),
+        (
+            "file_only_currents_wind",
+            file_only_currents("tide.grb2", true),
+        ),
+        ("file_not_at_start", file_not_at_start("biscay.grb2")),
     ]
 }

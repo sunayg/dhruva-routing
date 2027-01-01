@@ -41,6 +41,17 @@ fn from_the_design(name: &str) -> bool {
             "end_bad",
             // the approved clickable version of the route list
             "all_share",
+            // the table of the GRIB files design (§2)
+            "NOT_OPENED",
+            "file_damaged",
+            "file_too_big",
+            "file_nothing_useful",
+            "file_no_room",
+            "file_parts_unread",
+            "file_only_waves",
+            "file_only_waves_wind",
+            "file_only_currents",
+            "file_only_currents_wind",
         ]
         .contains(&name)
 }
@@ -188,5 +199,58 @@ fn text_names_no_plugin_and_no_utc() {
         // a saved route's name is stored as written, in no one's zone, so
         // its time says which it is
         assert!(name == "route_to" || !t.contains("UTC"), "{name}: {t}");
+    }
+}
+
+/// The table of the GRIB files design (§2). A time is a cell of its own, so
+/// "ended" is the text before it and the text after it.
+#[test]
+fn the_wording_of_opened_files() {
+    use routing_plugin::text as t;
+    for (got, want) in [
+        (
+            t::file_damaged("damaged.grb2"),
+            "damaged.grb2 is damaged, or not a GRIB file. Not opened.",
+        ),
+        (t::file_ended("last-week.grb2"), "last-week.grb2 ended"),
+        (t::NOT_OPENED.to_string(), "Not opened."),
+        (
+            t::file_too_big("world.grb2"),
+            "world.grb2 is too big. 48 MB is the most.",
+        ),
+        (
+            t::file_nothing_useful("rain.grb2"),
+            "rain.grb2 has no wind at 10 m, waves or currents. Not opened.",
+        ),
+        (
+            t::file_no_room("gfs.grb2"),
+            "No room for gfs.grb2. Remove a file first.",
+        ),
+        (
+            t::file_parts_unread(3, 40, "gfs.grb2"),
+            "3 of 40 parts of gfs.grb2 can't be read.",
+        ),
+        (
+            t::file_only_waves("waves.grb2", false),
+            "waves.grb2 has only waves. Open one with wind too.",
+        ),
+        (
+            t::file_only_waves("waves.grb2", true),
+            "waves.grb2 has only waves. Used with the wind you picked.",
+        ),
+        (
+            t::file_only_currents("tide.grb2", false),
+            "tide.grb2 has only currents. Open one with wind too.",
+        ),
+        (
+            t::file_only_currents("tide.grb2", true),
+            "tide.grb2 has only currents. Used with the wind you picked.",
+        ),
+        (
+            t::file_not_at_start("biscay.grb2"),
+            "biscay.grb2 does not cover your start",
+        ),
+    ] {
+        assert_eq!(got, want);
     }
 }
