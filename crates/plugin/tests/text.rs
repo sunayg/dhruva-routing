@@ -63,6 +63,9 @@ fn from_the_design(name: &str) -> bool {
             "file_only_waves_wind",
             "file_only_currents",
             "file_only_currents_wind",
+            // the approved clickable version of the opened files
+            "NOT_IN_USE_NO_ROOM",
+            "REMOVE_KEEPS_YOURS",
         ]
         .contains(&name)
 }
@@ -117,7 +120,7 @@ fn the_approved_wording() {
     assert_eq!(t::covers_part("GFS"), "GFS covers only part of this trip");
     assert_eq!(
         t::ADD_WEATHER,
-        "Add or switch on a weather plugin to download one."
+        "Open a GRIB file, or add a weather plugin to download one."
     );
     assert_eq!(
         t::WEATHER_BUSY,

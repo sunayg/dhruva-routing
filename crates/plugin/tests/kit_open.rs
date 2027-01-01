@@ -7,7 +7,8 @@
 mod common;
 
 use common::*;
-use dhruva_plugin_testkit::{Kit, KitBuilder, Permission, Value};
+use dhruva_plugin_testkit::protocol::{Cell, PickedPlace, UiKind, UiNode, Value};
+use dhruva_plugin_testkit::{FixData, Kit, KitBuilder, LatLon, Permission, UiAction};
 use routing_plugin::job::Summary;
 use std::path::{Path, PathBuf};
 
@@ -183,4 +184,245 @@ fn the_biggest_file_fits_the_manifests_memory() {
     let kit = builder(&d.0).start().unwrap();
     assert!(kit.faults().is_empty(), "{:?}", kit.faults());
     println!("published at start: {}", kit.published_fields().len());
+}
+
+// ---- from the panel, as a person does it
+
+fn panel(kit: &Kit) -> UiNode {
+    kit.panel("routing").expect("the panel is set")
+}
+
+fn find<'a>(n: &'a UiNode, id: &str) -> Option<&'a UiNode> {
+    if n.id.split('#').next() == Some(id) {
+        return Some(n);
+    }
+    n.children.iter().find_map(|c| find(c, id))
+}
+
+fn press(kit: &mut Kit, id: &str) {
+    kit.ui("routing", id, UiAction::Press).unwrap();
+}
+
+fn pick(kit: &mut Kit, id: &str, row: &str) {
+    kit.ui("routing", id, UiAction::PickRow(row.into()))
+        .unwrap();
+}
+
+/// A row's title and detail, as words; times and ages are left out.
+fn row(kit: &Kit, list: &str, row: &str) -> Option<String> {
+    let t = panel(kit);
+    let UiKind::Rows { rows, .. } = &find(&t, list)?.kind else {
+        panic!("not rows");
+    };
+    let r = rows.iter().find(|r| r.id == row)?;
+    let words = r.detail.iter().filter_map(|c| match c {
+        Cell::Text(t) => Some(t.as_str()),
+        _ => None,
+    });
+    let all: Vec<&str> = std::iter::once(r.title.as_str()).chain(words).collect();
+    Some(all.join(" | "))
+}
+
+fn departure_ms() -> i64 {
+    REF_MS + i64::from(FROM_H) * HOUR_MS
+}
+
+/// A boat at 50 N 5 W when the files start, with no weather plugin.
+fn sailing(d: &Path) -> KitBuilder {
+    builder(d)
+        .permissions(&[
+            Permission::FieldsRead,
+            Permission::ChartQuery,
+            Permission::Position,
+            Permission::Propose,
+            Permission::Files,
+        ])
+        .fix_data(FixData {
+            at: LatLon {
+                lat_deg: 50.0,
+                lon_deg: -5.0,
+            },
+            cog_deg: None,
+            sog_kn: None,
+            accuracy_m: Some(5.0),
+            utc_ms: departure_ms(),
+            simulated: true,
+        })
+}
+
+/// Picks the polar, sets where to go and hears that nobody supplies.
+fn planned(kit: &mut Kit) {
+    pick(kit, "settings", "boat");
+    press(kit, "open");
+    press(kit, "back");
+    let to = PickedPlace {
+        at: LatLon {
+            lat_deg: 49.99,
+            lon_deg: -3.4,
+        },
+        name: None,
+    };
+    kit.ui("routing", "to", UiAction::SetPosition(to)).unwrap();
+    assert!(!kit.supply_asks().is_empty(), "asked for a forecast");
+    kit.supply_offers(false, &[]).unwrap();
+}
+
+fn store(kit: &Kit) -> Vec<String> {
+    // the kit's list is a log: what was removed is marked
+    let mut d: Vec<String> = kit
+        .published_fields()
+        .iter()
+        .filter(|f| !f.removed)
+        .map(|f| f.dataset.clone())
+        .collect();
+    d.sort();
+    d
+}
+
+fn polar() -> Vec<u8> {
+    read("testdata/polars/cruiser-35ft.pol")
+}
+
+#[test]
+fn open_from_the_plan_find_a_route_restart_and_remove() {
+    let d = dir("ko-panel");
+    let id;
+    {
+        let mut kit = sailing(&d.0)
+            .picked_file("cruiser-35ft.pol", polar())
+            .picked_file("west.grb2", wind_file())
+            .start()
+            .unwrap();
+        planned(&mut kit);
+        let t = panel(&kit);
+        let UiKind::Button { label, .. } = &find(&t, "openfile").unwrap().kind else {
+            panic!("not a button");
+        };
+        assert_eq!(label, "Open file");
+        press(&mut kit, "openfile");
+        let job = kit.started_jobs().pop().unwrap();
+        assert_eq!(job.name, "open-file");
+        assert!(job.result.is_ok(), "{job:?}");
+        id = store(&kit).pop().unwrap();
+        let wind = row(&kit, "settings", "wind").unwrap();
+        assert!(wind.contains("west.grb2"), "{wind}");
+        // the block and its buttons are gone
+        assert!(find(&panel(&kit), "openfile").is_none());
+        press(&mut kit, "find");
+        let s: Summary =
+            serde_json::from_str(&text(kit.command("test-summary", &[]).unwrap())).unwrap();
+        assert_eq!(s.status, "reached", "{}", s.message);
+        assert_eq!(s.wind.dataset, id);
+        let used = row(&kit, "wind", "used").unwrap();
+        assert!(used.starts_with("Wind used"), "{used}");
+        let t = panel(&kit);
+        let UiKind::Rows { rows, .. } = &find(&t, "wind").unwrap().kind else {
+            panic!("not rows");
+        };
+        let value = &rows.iter().find(|r| r.id == "used").unwrap().value;
+        let named = format!("{value:?} {used}");
+        assert!(named.contains("west.grb2"), "{named}");
+        assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+        assert!(kit.faults().is_empty(), "{:?}", kit.faults());
+    }
+    // there again after a restart, and still the plan's wind
+    let mut kit = sailing(&d.0).start().unwrap();
+    assert_eq!(store(&kit), [id.clone()]);
+    press(&mut kit, "edit");
+    let wind = row(&kit, "settings", "wind").unwrap();
+    assert!(wind.contains("west.grb2"), "{wind}");
+    pick(&mut kit, "settings", "wind");
+    assert_eq!(
+        row(&kit, "files", "files").as_deref(),
+        Some("Your files | 1 file opened here")
+    );
+    pick(&mut kit, "files", "files");
+    let listed = row(&kit, &format!("file:{id}"), &id).unwrap();
+    assert!(listed.starts_with("west.grb2 | Wind | ends"), "{listed}");
+    press(&mut kit, &format!("del:{id}"));
+    // gone from the list, the store and the plan
+    assert!(store(&kit).is_empty());
+    assert!(find(&panel(&kit), "nofiles").is_some());
+    press(&mut kit, "back");
+    let t = panel(&kit);
+    assert!(find(&t, "files").is_none());
+    let UiKind::Rows { rows, .. } = &find(&t, "winds").unwrap().kind else {
+        panic!("not rows");
+    };
+    let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+    assert_eq!(titles, ["Set by hand"]);
+    press(&mut kit, "back");
+    let t = panel(&kit);
+    assert!(find(&t, "fclack").is_some(), "no wind for this trip");
+    assert!(row(&kit, "settings", "wind").is_none());
+    assert!(kit.faults().is_empty(), "{:?}", kit.faults());
+    drop(kit);
+    let kit = sailing(&d.0).start().unwrap();
+    assert!(store(&kit).is_empty());
+}
+
+#[test]
+fn a_second_file_is_kept_beside_the_first() {
+    let d = dir("ko-two");
+    let mut other = wind_file();
+    // another file: the same wind, said twice
+    other.extend(wind_file());
+    let mut kit = sailing(&d.0)
+        .picked_file("cruiser-35ft.pol", polar())
+        .picked_file("one.grb2", wind_file())
+        .picked_file("two.grb2", other)
+        .start()
+        .unwrap();
+    planned(&mut kit);
+    press(&mut kit, "openfile");
+    pick(&mut kit, "settings", "wind");
+    press(&mut kit, "openfile");
+    assert_eq!(store(&kit).len(), 2);
+    assert_eq!(
+        row(&kit, "files", "files").as_deref(),
+        Some("Your files | 2 files opened here")
+    );
+    press(&mut kit, "back");
+    let wind = row(&kit, "settings", "wind").unwrap();
+    assert!(wind.contains("two.grb2"), "{wind}");
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+    assert!(kit.faults().is_empty(), "{:?}", kit.faults());
+}
+
+/// No fix and no From yet: nothing covers a start, and the file just opened
+/// is not "gone" for that. (It starts after now, so it is for another time.)
+#[test]
+fn a_file_opened_before_there_is_a_start_is_the_plans_wind() {
+    let d = dir("ko-nostart");
+    let mut kit = builder(&d.0)
+        .picked_file("west.grb2", wind_file())
+        .start()
+        .unwrap();
+    pick(&mut kit, "settings", "wind");
+    press(&mut kit, "openfile");
+    let id = format!("field:{}", kit.published_fields()[0].id);
+    let listed = row(&kit, "winds", &id).expect("listed");
+    assert!(listed.contains("west.grb2"), "{listed}");
+    press(&mut kit, "back");
+    let wind = row(&kit, "settings", "wind").unwrap();
+    assert_eq!(wind, "Wind | No wind at that time");
+    assert!(kit.faults().is_empty(), "{:?}", kit.faults());
+}
+
+#[test]
+fn a_cancelled_open_keeps_nothing() {
+    let d = dir("ko-cancel");
+    let mut kit = sailing(&d.0)
+        .picked_file("west.grb2", wind_file())
+        .start()
+        .unwrap();
+    kit.cancel_job(1);
+    let said = kit.job(1, "open-file", &[]).unwrap();
+    assert_eq!(text(said), "");
+    assert!(store(&kit).is_empty());
+    assert!(find(&panel(&kit), "opened0").is_none());
+    assert!(find(&panel(&kit), "opening").is_none());
+    pick(&mut kit, "settings", "wind");
+    assert!(find(&panel(&kit), "files").is_none());
+    assert!(kit.faults().is_empty(), "{:?}", kit.faults());
 }

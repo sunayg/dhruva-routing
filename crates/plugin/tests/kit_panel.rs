@@ -1936,7 +1936,8 @@ fn a_busy_supplier_is_asked_again_when_the_fields_change() {
     assert_eq!(kit.supply_asks().len(), 2);
     kit.supply_offers(false, &[]).unwrap();
     assert!(
-        texts(&kit).contains(&"Add or switch on a weather plugin to download one.".to_string())
+        texts(&kit)
+            .contains(&"Open a GRIB file, or add a weather plugin to download one.".to_string())
     );
 }
 

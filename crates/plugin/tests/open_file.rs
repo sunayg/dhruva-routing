@@ -339,7 +339,7 @@ fn the_other_ways_have_words_too() {
 fn the_panel_is_told_how_it_goes_and_which_button_waits() {
     let mut m = Model::new();
     assert_eq!((m.opening(), m.open_off()), (None, None));
-    m.open_started();
+    m.open_started(1);
     m.open_report(Some(0.25), "Opening a.grb2");
     assert_eq!(m.opening(), Some((Some(0.25), "Opening a.grb2")));
     // a second job is busy: this one is in the way

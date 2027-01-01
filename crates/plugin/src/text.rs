@@ -183,7 +183,7 @@ pub fn mobile_data(size: &str) -> String {
     format!("{size} mobile data")
 }
 pub const DOWNLOAD: &str = "Download";
-pub const ADD_WEATHER: &str = "Add or switch on a weather plugin to download one.";
+pub const ADD_WEATHER: &str = "Open a GRIB file, or add a weather plugin to download one.";
 pub const WEATHER_BUSY: &str = "The weather plugin is busy. Try again soon.";
 pub const TRY_AGAIN: &str = "Try again";
 pub const CANCEL: &str = "Cancel";
@@ -312,6 +312,29 @@ pub fn file_only_currents(name: &str, with_wind: bool) -> String {
 pub fn file_not_at_start(name: &str) -> String {
     format!("{name} does not cover your start")
 }
+pub const YOUR_FILES: &str = "Your files";
+pub const NO_FILES: &str = "No files opened";
+pub fn files_opened(n: usize) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("{n} file{s} opened here")
+}
+/// What is in a file.
+pub fn file_holds(wind: bool, waves: bool, currents: bool) -> &'static str {
+    match (wind, waves, currents) {
+        (true, true, true) => "Wind, waves and currents",
+        (true, true, false) => "Wind and waves",
+        (true, false, true) => "Wind and currents",
+        (false, true, true) => "Waves and currents",
+        (false, true, false) => "Waves",
+        (false, false, true) => "Currents",
+        _ => WIND,
+    }
+}
+pub const NOT_AT_YOUR_START: &str = "Does not cover your start";
+pub const NOT_IN_USE_NO_ROOM: &str = "Not in use: no room. Remove another file.";
+pub const REMOVE_KEEPS_YOURS: &str = "Remove takes it out of Routing. Your own file stays.";
+pub const ENDS_BEFORE_YOU_ARRIVE: &str = "Before you arrive";
+pub const ONLY_PART: &str = "Only part of this trip";
 
 // ---- run
 pub const LOADING_WEATHER: &str = "Loading weather…";
@@ -1137,5 +1160,14 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
             file_only_currents("tide.grb2", true),
         ),
         ("file_not_at_start", file_not_at_start("biscay.grb2")),
+        c("YOUR_FILES", YOUR_FILES),
+        c("NO_FILES", NO_FILES),
+        ("files_opened", files_opened(2)),
+        ("file_holds", file_holds(true, true, true).to_string()),
+        c("NOT_AT_YOUR_START", NOT_AT_YOUR_START),
+        c("NOT_IN_USE_NO_ROOM", NOT_IN_USE_NO_ROOM),
+        c("REMOVE_KEEPS_YOURS", REMOVE_KEEPS_YOURS),
+        c("ENDS_BEFORE_YOU_ARRIVE", ENDS_BEFORE_YOU_ARRIVE),
+        c("ONLY_PART", ONLY_PART),
     ]
 }

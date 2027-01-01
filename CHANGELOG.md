@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- **Open file** on the plan and the Wind page: open a GRIB file you already
+  have and find routes with it, with or without a weather plugin. **Your
+  files** lists them, with **Remove**.
 - A missing wind forecast is offered at the top of the plan: **Download** it
   from a weather plugin without leaving Routing, or **Set by hand**. The Wind
   page has **Get forecast**. Needs a Dhruva with forecasts between plugins.

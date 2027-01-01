@@ -93,6 +93,11 @@ impl Opened {
         self.parts.iter().any(|p| p.quantity == q)
     }
 
+    /// The model the file names, if it does.
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref().filter(|m| !m.is_empty())
+    }
+
     pub fn has_wind(&self) -> bool {
         self.has(Quantity::Wind)
     }

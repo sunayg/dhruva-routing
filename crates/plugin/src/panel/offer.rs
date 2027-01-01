@@ -20,13 +20,15 @@ pub struct Want {
 
 /// Why the wind does not do for the trip, the least bad first.
 #[derive(Clone, Copy)]
-enum Lack<'a> {
+pub(super) enum Lack<'a> {
     /// The forecast ends before the boat is there.
     BeforeArrival(&'a ForecastInfo),
     /// A place is outside its area.
     PartOnly(&'a ForecastInfo),
     BeforeLeave(&'a ForecastInfo),
     NoWind,
+    /// The opened file the person chose has no wind at the start.
+    Away(&'a Kept),
 }
 
 impl Lack<'_> {
@@ -36,7 +38,7 @@ impl Lack<'_> {
             Some(Lack::BeforeArrival(_)) => 1,
             Some(Lack::PartOnly(_)) => 2,
             Some(Lack::BeforeLeave(_)) => 3,
-            Some(Lack::NoWind) => 4,
+            Some(Lack::NoWind | Lack::Away(_)) => 4,
         }
     }
 }
@@ -126,8 +128,12 @@ fn offer_row(id: &str, o: &Offer, metered: bool, leave: i64, arrive: i64) -> UiR
 
 /// The sentence of what is lacking. One with a time is a line of cells, so
 /// the app writes the day in the person's zone.
-fn lack_line(lack: Lack) -> Node {
-    let model = |f: &ForecastInfo| text::short_model(&f.model).to_string();
+fn lack_line(lack: Lack, env: &Env) -> Node {
+    // an opened file is named as the file it is
+    let model = |f: &ForecastInfo| match env.file_of(f) {
+        Some(k) => k.name.clone(),
+        None => text::short_model(&f.model).to_string(),
+    };
     let ends = |f: &ForecastInfo, when: &str| {
         let detail = vec![Cell::Time(f.last_valid_ms), words(when)];
         let row = pick_row("fcends", &text::forecast_ends(&model(f)), detail, true);
@@ -138,6 +144,10 @@ fn lack_line(lack: Lack) -> Node {
         Lack::BeforeLeave(f) => ends(f, text::BEFORE_LEAVE),
         Lack::BeforeArrival(f) => ends(f, text::BEFORE_ARRIVE),
         Lack::PartOnly(f) => status("fclack", Level::Warning, &text::covers_part(&model(f))),
+        Lack::Away(k) => {
+            let line = text::file_not_at_start(&k.name);
+            status("fclack", Level::Warning, &line)
+        }
     }
 }
 
@@ -158,7 +168,7 @@ impl Model {
 
     /// What the wind the plan would use lacks. None: nothing, or the plan
     /// needs no forecast, or has no start and finish yet.
-    fn lack<'a>(&self, env: &'a Env) -> Option<Lack<'a>> {
+    pub(super) fn lack<'a>(&self, env: &'a Env) -> Option<Lack<'a>> {
         start_of(&self.plan, env)?;
         self.plan.to?;
         let mut plan = Cow::Borrowed(&self.plan);
@@ -176,6 +186,7 @@ impl Model {
             Wind::Hand => None,
             Wind::Calm if !self.wanted => None,
             Wind::Calm | Wind::Needs | Wind::Gone => Some(Lack::NoWind),
+            Wind::Away(k) => Some(Lack::Away(k)),
             Wind::Forecast(f) => judge(f, &plan, env),
             Wind::NotThen => {
                 let picked = match &plan.wind {
@@ -184,6 +195,17 @@ impl Model {
                 };
                 picked.map_or(Some(Lack::NoWind), |f| judge(f, &plan, env))
             }
+        }
+    }
+
+    /// What to say in a word of a forecast that does not do the whole trip.
+    pub(super) fn short_of_trip(&self, f: &ForecastInfo, env: &Env) -> Option<&'static str> {
+        start_of(&self.plan, env)?;
+        self.plan.to?;
+        match judge(f, &self.plan, env)? {
+            Lack::BeforeArrival(_) => Some(text::ENDS_BEFORE_YOU_ARRIVE),
+            Lack::PartOnly(_) => Some(text::ONLY_PART),
+            _ => None,
         }
     }
 
@@ -296,24 +318,33 @@ impl Model {
         let lack = self.lack(env);
         let downloading = matches!(self.forecast.phase(), Phase::Downloading { .. });
         if lack.is_none() && !downloading {
-            return Vec::new();
+            // what came of a file opened here stays when the block goes
+            let mut c = self.open_part(env);
+            if !c.is_empty() {
+                c.push(line("fcend"));
+            }
+            return c;
         }
         let leave = leave_ms(&self.plan, env);
         let arrive = arrive_ms(&self.plan, env).unwrap_or(leave);
         let mut c = Vec::new();
-        c.extend(lack.map(lack_line));
+        c.extend(lack.map(|l| lack_line(l, env)));
+        c.extend(self.open_part(env));
         let best = |offers: &Offers| {
             let o = self.forecast.best(arrive)?;
             let row = offer_row("fcoffer", o, offers.metered, leave, arrive);
             Some(rows("fcbest", "", vec![row], None).hint("opens", "more"))
         };
         let get = |label| btn("fcget", label, ButtonStyle::Primary);
-        let buttons = |mut list: Vec<Node>| {
+        // Open file beside Set by hand: the main button when there is no
+        // other
+        let buttons = |style| {
+            let mut list: Vec<Node> = self.open_button(style).into_iter().collect();
             list.push(by_hand());
             row("fcbtns", list)
         };
         match self.forecast.phase() {
-            Phase::None | Phase::Asking => c.push(buttons(Vec::new())),
+            Phase::None | Phase::Asking => c.push(buttons(ButtonStyle::Normal)),
             Phase::Offers(offers) => {
                 let row = best(offers);
                 let has = row.is_some();
@@ -329,12 +360,18 @@ impl Model {
                     (false, _, 0) => None,
                     (false, ..) => Some(btn("fcagain", text::TRY_AGAIN, ButtonStyle::Primary)),
                 };
-                c.push(buttons(first.into_iter().collect()));
+                let style = match first {
+                    Some(_) => ButtonStyle::Normal,
+                    None => ButtonStyle::Primary,
+                };
+                c.extend(first);
+                c.push(buttons(style));
             }
             Phase::Failed { offers, why } => {
                 c.extend(best(offers));
                 c.push(status("fcline", Level::Warning, why));
-                c.push(buttons(vec![get(text::TRY_AGAIN)]));
+                c.push(get(text::TRY_AGAIN));
+                c.push(buttons(ButtonStyle::Normal));
             }
             Phase::Downloading {
                 fraction,

@@ -299,6 +299,8 @@ pub fn publish(
 pub struct Kept {
     pub id: String,
     pub name: String,
+    /// The model the file names, if it does.
+    pub model: Option<String>,
     pub wind: bool,
     pub waves: bool,
     pub currents: bool,
@@ -335,6 +337,7 @@ pub fn kept(files: &OpenedFiles, sharing: &Sharing) -> Vec<Kept> {
         Kept {
             id: o.id.clone(),
             name: o.name.clone(),
+            model: o.model().map(str::to_string),
             wind,
             waves: o.has_waves(),
             currents: o.has_currents(),

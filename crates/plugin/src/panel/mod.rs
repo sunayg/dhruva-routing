@@ -16,6 +16,7 @@
 mod boat;
 mod compare;
 mod details;
+mod files;
 mod fit;
 mod leave;
 mod limits_page;
@@ -38,7 +39,7 @@ use crate::job::{
 use crate::keep::Boats;
 use crate::layers::{LIMITS, Mark, Place, ROUTE};
 use crate::limits::Limits;
-use crate::open_file::Outcome;
+use crate::open_file::{Kept, Outcome};
 use crate::routes::{Found, MAX_ROUTES, Routes};
 use crate::share_files::ME;
 use crate::text;
@@ -96,6 +97,11 @@ pub struct Env {
     /// or later.
     pub has_waves: bool,
     pub has_currents: bool,
+    /// The opened GRIB files kept, newest opened first.
+    pub opened: Vec<Kept>,
+    /// The wind fields of those in the field store, with the file's id:
+    /// also of one that is not over the start.
+    pub file_fields: Vec<(String, String)>,
 }
 
 impl Env {
@@ -117,6 +123,8 @@ impl Env {
             lined: Vec::new(),
             has_waves: false,
             has_currents: false,
+            opened: Vec::new(),
+            file_fields: Vec::new(),
         }
     }
 
@@ -129,14 +137,31 @@ impl Env {
         self.forecasts.iter().chain(&self.other_times)
     }
 
+    /// The kept file a forecast is, if it is one.
+    fn file_of(&self, f: &ForecastInfo) -> Option<&Kept> {
+        let mine = (f.publisher == ME).then_some(&f.dataset)?;
+        self.opened.iter().find(|k| &k.id == mine)
+    }
+
+    /// The file's name under its model's, where that is the title.
+    fn file_cell(&self, f: &ForecastInfo) -> Option<Cell> {
+        let k = self.file_of(f)?;
+        k.model.is_some().then(|| words(&k.name))
+    }
+
     /// The forecast to use for `f`'s run on a trip by these places: of the
     /// same model and run, one whose area has them all, and the leaving time
     /// too if any of them has that. None: there is no such choice.
     fn covering(&self, f: &ForecastInfo, places: &[Pos]) -> Option<&ForecastInfo> {
-        let same: Vec<&ForecastInfo> = self
-            .all_winds()
-            .filter(|x| x.model == f.model && x.run_time_ms == f.run_time_ms)
-            .collect();
+        // an opened file is only ever itself, across 180° in two parts
+        let alike = |x: &&ForecastInfo| {
+            if f.publisher == ME {
+                x.publisher == ME && x.dataset == f.dataset
+            } else {
+                x.publisher != ME && x.model == f.model && x.run_time_ms == f.run_time_ms
+            }
+        };
+        let same: Vec<&ForecastInfo> = self.all_winds().filter(alike).collect();
         if same.len() < 2 || places.is_empty() {
             return None;
         }
@@ -408,6 +433,8 @@ enum Wind<'a> {
     NotThen,
     /// The person chose one and it is no longer in the list.
     Gone,
+    /// The person chose an opened file with no wind at the start.
+    Away(&'a Kept),
     /// Nothing to sail by.
     Needs,
 }
@@ -424,13 +451,29 @@ fn wind_of<'a>(plan: &Plan, env: &'a Env) -> Wind<'a> {
         WindPick::Field(id) => match env.all_winds().find(|f| &f.field_id == id).map(best) {
             Some(f) if env.forecasts.iter().any(|x| x.field_id == f.field_id) => Wind::Forecast(f),
             Some(_) => Wind::NotThen,
-            None => Wind::Gone,
+            None => away(id, plan, env).map_or(Wind::Gone, Wind::Away),
         },
         WindPick::Auto => match env.forecasts.first().map(best) {
             Some(f) => Wind::Forecast(f),
             None if !env.other_times.is_empty() => Wind::NotThen,
             None => calm(),
         },
+    }
+}
+
+/// The opened file whose wind field `id` is, if it has none at the start.
+fn away<'a>(id: &str, plan: &Plan, env: &'a Env) -> Option<&'a Kept> {
+    let (_, file) = env.file_fields.iter().find(|(field, _)| field == id)?;
+    let start = start_of(plan, env)?;
+    let k = env.opened.iter().find(|k| &k.id == file)?;
+    (!k.reaches(geo(start))).then_some(k)
+}
+
+/// An opened file's name: its model and the file, or the file alone.
+fn file_title(k: &Kept) -> (String, Option<&str>) {
+    match &k.model {
+        Some(m) => (text::short_model(m).to_string(), Some(&k.name)),
+        None => (k.name.clone(), None),
     }
 }
 
@@ -447,8 +490,24 @@ fn wind_ends_ms(plan: &Plan, env: &Env) -> Option<i64> {
     }
 }
 
-/// "ICON 06Z" for each forecast; with the day when two would be alike.
-fn forecast_names(list: &[&ForecastInfo], areas: &BTreeMap<String, Bbox>) -> Vec<String> {
+/// "ICON 06Z" for each forecast; with the day when two would be alike. An
+/// opened file has its model's name, or its own.
+fn forecast_names(list: &[&ForecastInfo], env: &Env) -> Vec<String> {
+    let others: Vec<&ForecastInfo> = list
+        .iter()
+        .copied()
+        .filter(|f| env.file_of(f).is_none())
+        .collect();
+    let mut named = others_names(&others, &env.areas).into_iter();
+    list.iter()
+        .map(|f| match env.file_of(f) {
+            Some(k) => file_title(k).0,
+            None => named.next().unwrap_or_default(),
+        })
+        .collect()
+}
+
+fn others_names(list: &[&ForecastInfo], areas: &BTreeMap<String, Bbox>) -> Vec<String> {
     let hour = |f: &ForecastInfo| f.run_time_ms.rem_euclid(DAY_MS) / HOUR_MS;
     let plain: Vec<String> = list
         .iter()
@@ -587,7 +646,7 @@ fn spec_of(plan: &Plan, env: &Env) -> Option<RunSpec> {
                 from_deg: plan.hand_from_deg,
             },
             Wind::Calm => WindSpec::None,
-            Wind::Gone | Wind::NotThen | Wind::Needs => WindSpec::Best,
+            Wind::Gone | Wind::Away(_) | Wind::NotThen | Wind::Needs => WindSpec::Best,
         },
         min_depth_m: None,
         clearance_m: None,
@@ -638,6 +697,8 @@ fn why_off(plan: &Plan, env: &Env) -> Option<String> {
     match wind {
         Wind::Needs => return say(text::NEEDS_WIND),
         Wind::Gone => return say(text::WHY_WIND_GONE),
+        // the warning above names the file
+        Wind::Away(_) => return say(text::NEEDS_WIND),
         _ => {}
     }
     if plan.leave_ms.is_some_and(|t| t < env.now_ms - LATE_MS) {
@@ -739,6 +800,8 @@ enum View {
     Leave,
     Boat,
     Wind,
+    /// The opened files.
+    Files,
     Limits,
     /// The forecasts that can be had.
     Forecast,
@@ -795,8 +858,10 @@ pub enum Effect {
 }
 
 pub struct Model {
-    /// A file being opened: how far, and what is being done.
-    opening: Option<(Option<f32>, String)>,
+    /// A file being opened: the job, how far, and what is being done.
+    opening: Option<(u64, Option<f32>, String)>,
+    /// The page Open file was last pressed on.
+    open_at: View,
     /// What the last Open file came to, until the next press.
     opened: Option<Outcome>,
     plan: Plan,
@@ -1023,6 +1088,7 @@ impl Model {
     pub fn new() -> Model {
         Model {
             opening: None,
+            open_at: View::Plan,
             opened: None,
             plan: Plan::default(),
             view: View::Plan,
@@ -1080,15 +1146,15 @@ impl Model {
     }
 
     /// The Open file job started.
-    pub fn open_started(&mut self) {
+    pub fn open_started(&mut self, job: u64) {
         self.note = None;
         self.opened = None;
-        self.opening = Some((None, text::OPEN_FILE.to_string()));
+        self.opening = Some((job, None, text::OPEN_FILE.to_string()));
     }
 
     pub fn open_report(&mut self, fraction: Option<f32>, line: &str) {
         if let Some(o) = &mut self.opening {
-            *o = (fraction, line.to_string());
+            *o = (o.0, fraction, line.to_string());
         }
     }
 
@@ -1099,7 +1165,7 @@ impl Model {
 
     /// While a file is opened: how far it is and what is being done.
     pub fn opening(&self) -> Option<(Option<f32>, &str)> {
-        self.opening.as_ref().map(|(f, l)| (*f, l.as_str()))
+        self.opening.as_ref().map(|(_, f, l)| (*f, l.as_str()))
     }
 
     /// What the last Open file came to.
@@ -1176,6 +1242,7 @@ impl Model {
                     | View::Leave
                     | View::Boat
                     | View::Wind
+                    | View::Files
                     | View::Limits
                     | View::Forecast
                     | View::Stop(_)
@@ -1422,12 +1489,20 @@ impl Model {
                 _ => Vec::new(),
             };
         }
+        if id == "openfile" {
+            if !matches!(a, UiAction::Press) || self.opening.is_some() {
+                return Vec::new();
+            }
+            self.open_at = self.view.clone();
+            return vec![Effect::OpenFile];
+        }
         if id == "back" || id == "done" {
             if self.view == View::Forecast {
                 self.wanted = false;
             }
             self.view = match self.view {
                 View::Details(_) | View::Compare => View::Results,
+                View::Files => View::Wind,
                 _ => View::Plan,
             };
             return Vec::new();
@@ -1452,6 +1527,7 @@ impl Model {
             View::Leave => self.act_leave(env, id, a),
             View::Boat => return self.act_boat(env, id, a),
             View::Wind => self.act_wind(env, id, a),
+            View::Files => return self.act_files(env, id, a),
             View::Forecast => return self.act_offer(env, id, a),
             View::Limits => return self.act_limits(env, id, a),
             View::Stop(i) => {
@@ -1516,11 +1592,16 @@ impl Model {
         self.plan.leave_ms = (!f.spec.left_now).then_some(f.spec.departure_ms);
         if let WindSpec::Field(_) = f.spec.wind {
             self.sought = compare::its_wind(f, env).map(WindId::of).or_else(|| {
+                let used = &f.summary.wind;
                 Some(WindId {
-                    publisher: f.summary.wind.publisher.clone(),
-                    model: f.summary.wind.model.clone(),
+                    publisher: used.publisher.clone(),
+                    model: used.model.clone(),
                     run_time_ms: f.wind_run_ms?,
-                    dataset: String::new(),
+                    dataset: if used.publisher == ME {
+                        used.dataset.clone()
+                    } else {
+                        String::new()
+                    },
                 })
             });
         }
@@ -1631,6 +1712,7 @@ impl Model {
             View::Leave => self.leave_tree(env),
             View::Boat => self.boat_tree(env),
             View::Wind => self.wind_tree(env),
+            View::Files => self.files_tree(env),
             View::Forecast => self.forecast_tree(env),
             View::Limits => self.limits_tree(env),
             View::Stop(i) => self.stop_tree(env, *i),
