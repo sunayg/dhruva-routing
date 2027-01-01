@@ -1808,12 +1808,12 @@ fn a_forecast_listed_after_the_start_is_the_plans_again() {
 
 // ------------------------------------------------------- a missing forecast
 
-use dhruva_plugin_testkit::protocol::{Event, ForecastEvent, ForecastOffered};
+use dhruva_plugin_testkit::protocol::{Event, SupplyEvent, SupplyOffered};
 
 const NO_FORECAST: &str = "No wind forecast for this trip";
 
-fn offered(id: &str, title: &str) -> ForecastOffered {
-    ForecastOffered {
+fn offered(id: &str, title: &str) -> SupplyOffered {
+    SupplyOffered {
         id: id.into(),
         title: title.into(),
         about: "2 days".into(),
@@ -1832,7 +1832,7 @@ fn no_wind(d: &Dir) -> Kit {
 
 fn with_offers(d: &Dir) -> Kit {
     let mut kit = no_wind(d);
-    kit.forecast_offers(false, &[offered("o1", "GFS"), offered("o2", "ECMWF")])
+    kit.supply_offers(false, &[offered("o1", "GFS"), offered("o2", "ECMWF")])
         .unwrap();
     kit
 }
@@ -1858,9 +1858,9 @@ fn to_place(kit: &mut Kit, lat_deg: f64, lon_deg: f64, node: &str) {
 fn a_forecast_is_asked_for_when_the_wind_does_not_do() {
     let d = dir("fc-ask");
     let mut kit = builder(&d.0).start().unwrap();
-    assert!(kit.forecast_asks().is_empty(), "nowhere to go yet");
+    assert!(kit.supply_asks().is_empty(), "nowhere to go yet");
     set_to(&mut kit);
-    let asks = kit.forecast_asks();
+    let asks = kit.supply_asks();
     assert_eq!(asks.len(), 1);
     let want = &asks[0].1;
     assert_eq!((want.from_ms, want.to_ms), (T0, T0 + 24 * 3_600_000));
@@ -1883,12 +1883,12 @@ fn only_a_press_on_download_gets() {
     pick(&mut kit, "offers0", "o2");
     kit.event(Event::Fix(sim_fix())).unwrap();
     kit.fields_changed().unwrap();
-    assert!(kit.forecast_gets().is_empty());
+    assert!(kit.supply_gets().is_empty());
     // the change of fields asked again: its offers first
-    kit.forecast_offers(false, &[offered("o3", "GFS"), offered("o4", "ECMWF")])
+    kit.supply_offers(false, &[offered("o3", "GFS"), offered("o4", "ECMWF")])
         .unwrap();
     press(&mut kit, "fcget");
-    let gets = kit.forecast_gets();
+    let gets = kit.supply_gets();
     assert_eq!(gets, [(2, "o4".to_string())], "the one picked before");
     assert!(has(&kit, "fcbar"));
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
@@ -1903,23 +1903,23 @@ fn a_change_is_asked_for_at_once_however_soon() {
     to_place(&mut kit, 49.0, -2.0, "to");
     let took = pressed.elapsed();
     assert!(took < std::time::Duration::from_millis(800), "{took:?}");
-    let asks = kit.forecast_asks();
+    let asks = kit.supply_asks();
     assert_eq!(asks.len(), 2);
     assert!(asks[1].1.area.east_deg > -1.5, "the last change wins");
     // nothing more to ask
     kit.event(Event::Fix(sim_fix())).unwrap();
-    assert_eq!(kit.forecast_asks().len(), 2);
+    assert_eq!(kit.supply_asks().len(), 2);
 }
 
 #[test]
 fn a_busy_supplier_is_asked_again_when_the_fields_change() {
     let d = dir("fc-busy");
     let mut kit = no_wind(&d);
-    kit.forecast_offers_unanswered(false, 1, &[]).unwrap();
+    kit.supply_offers_unanswered(false, 1, &[]).unwrap();
     assert!(texts(&kit).contains(&"The weather plugin is busy. Try again soon.".to_string()));
     kit.fields_changed().unwrap();
-    assert_eq!(kit.forecast_asks().len(), 2);
-    kit.forecast_offers(false, &[]).unwrap();
+    assert_eq!(kit.supply_asks().len(), 2);
+    kit.supply_offers(false, &[]).unwrap();
     assert!(
         texts(&kit).contains(&"Add or switch on a weather plugin to download one.".to_string())
     );
@@ -1929,14 +1929,14 @@ fn a_busy_supplier_is_asked_again_when_the_fields_change() {
 fn cancel_goes_to_the_engine_and_stopped_brings_the_offer_back() {
     let d = dir("fc-cancel");
     let mut kit = downloading(&d);
-    kit.forecast_event(ForecastEvent::Progress {
+    kit.supply_event(SupplyEvent::Progress {
         fraction: Some(0.5),
         text: "step 2 of 4".into(),
     })
     .unwrap();
     press(&mut kit, "fccancel");
-    assert_eq!(kit.forecast_cancels(), [1]);
-    kit.forecast_event(ForecastEvent::Stopped).unwrap();
+    assert_eq!(kit.supply_cancels(), [1]);
+    kit.supply_event(SupplyEvent::Stopped).unwrap();
     assert!(!has(&kit, "fcbar"));
     assert!(texts(&kit).contains(&"Download".to_string()));
 }
@@ -1946,12 +1946,11 @@ fn an_offline_failure_shows_the_line_and_try_again_gets() {
     let d = dir("fc-offline");
     let mut kit = downloading(&d);
     let line = "No internet. Nothing was downloaded.";
-    kit.forecast_event(ForecastEvent::Failed(line.into()))
-        .unwrap();
+    kit.supply_event(SupplyEvent::Failed(line.into())).unwrap();
     assert_eq!(texts(&kit).iter().filter(|t| *t == line).count(), 1);
     assert!(texts(&kit).contains(&"Try again".to_string()));
     press(&mut kit, "fcget");
-    assert_eq!(kit.forecast_gets().len(), 2);
+    assert_eq!(kit.supply_gets().len(), 2);
     assert!(has(&kit, "fcbar"));
 }
 
@@ -1960,7 +1959,7 @@ fn done_with_the_wind_there_ends_the_block() {
     let d = dir("fc-done");
     let mut kit = downloading(&d);
     seed(&mut kit);
-    kit.forecast_event(ForecastEvent::Done).unwrap();
+    kit.supply_event(SupplyEvent::Done).unwrap();
     assert!(
         !has(&kit, "fclack") && !has(&kit, "fcbar"),
         "{:?}",
@@ -1975,10 +1974,10 @@ fn done_with_the_wind_there_ends_the_block() {
 fn done_before_the_wind_says_what_is_missing_until_it_comes() {
     let d = dir("fc-done-first");
     let mut kit = downloading(&d);
-    kit.forecast_event(ForecastEvent::Done).unwrap();
+    kit.supply_event(SupplyEvent::Done).unwrap();
     assert!(texts(&kit).contains(&NO_FORECAST.to_string()));
     assert!(!has(&kit, "fcbar"));
-    assert_eq!(kit.forecast_asks().len(), 2);
+    assert_eq!(kit.supply_asks().len(), 2);
     seed(&mut kit);
     kit.fields_changed().unwrap();
     assert!(!has(&kit, "fclack"), "{:?}", texts(&kit));
@@ -1989,7 +1988,7 @@ fn after_a_restart_mid_download_the_block_starts_over() {
     let d = dir("fc-restart");
     drop(downloading(&d));
     let kit = builder(&d.0).start().unwrap();
-    assert_eq!(kit.forecast_asks().len(), 1, "asked at the start");
+    assert_eq!(kit.supply_asks().len(), 1, "asked at the start");
     assert!(!has(&kit, "fcbar"));
     assert!(texts(&kit).contains(&"Set by hand".to_string()));
 }
@@ -2001,7 +2000,7 @@ fn wind_by_hand_and_a_motor_boat_ask_nothing() {
     press(&mut kit, "byhand");
     assert!(!has(&kit, "fclack"));
     to_place(&mut kit, 49.0, -2.0, "to");
-    assert_eq!(kit.forecast_asks().len(), 1);
+    assert_eq!(kit.supply_asks().len(), 1);
 
     let d = dir("fc-motor");
     let mut kit = builder(&d.0).start().unwrap();
@@ -2009,7 +2008,7 @@ fn wind_by_hand_and_a_motor_boat_ask_nothing() {
     pick(&mut kit, "boats", "motor");
     press(&mut kit, "back");
     set_to(&mut kit);
-    assert!(kit.forecast_asks().is_empty(), "{:?}", texts(&kit));
+    assert!(kit.supply_asks().is_empty(), "{:?}", texts(&kit));
     assert!(!has(&kit, "fclack"));
 }
 
@@ -2019,7 +2018,7 @@ fn the_area_asked_for_goes_across_180() {
     let mut kit = builder(&d.0).start().unwrap();
     to_place(&mut kit, -17.0, 179.0, "from");
     to_place(&mut kit, -17.0, -179.0, "to");
-    let asks = kit.forecast_asks();
+    let asks = kit.supply_asks();
     let area = &asks.last().expect("asked").1.area;
     assert!(area.west_deg > area.east_deg, "{area:?}");
 }
@@ -2031,16 +2030,16 @@ fn odd_text_from_a_supplier_still_makes_a_panel() {
     let long = "x\n\u{7}".repeat(2_000);
     let mut o = offered("o1", &long);
     (o.about, o.supplier) = (long.clone(), long.clone());
-    kit.forecast_offers(true, &[o]).unwrap();
+    kit.supply_offers(true, &[o]).unwrap();
     assert!(has(&kit, "fcbest"));
     press(&mut kit, "fcget");
-    kit.forecast_event(ForecastEvent::Progress {
+    kit.supply_event(SupplyEvent::Progress {
         fraction: Some(f32::INFINITY),
         text: long.clone(),
     })
     .unwrap();
     assert!(has(&kit, "fcbar"));
-    kit.forecast_event(ForecastEvent::Failed(long)).unwrap();
+    kit.supply_event(SupplyEvent::Failed(long)).unwrap();
     assert!(has(&kit, "fcline"));
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
     assert!(kit.faults().is_empty());

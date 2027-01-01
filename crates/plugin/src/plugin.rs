@@ -280,12 +280,12 @@ fn bad_places(limits: &Limits) -> Vec<(Pos, Verdict)> {
 fn set_panel(env: &Env) {
     MODEL.with(|m| m.borrow_mut().forecast_sync(env, now_ms()));
     draw_panel(env);
-    ask_forecast(env);
+    ask_supply(env);
 }
 
 /// Asks the app for a forecast if an ask is due. However soon after the last
 /// one: the engine holds it and the newest wins, so nothing waits here.
-fn ask_forecast(env: &Env) {
+fn ask_supply(env: &Env) {
     if !MODEL.with(|m| m.borrow_mut().forecast().pending()) {
         return;
     }
@@ -300,7 +300,7 @@ fn ask_forecast(env: &Env) {
     if want.currents {
         quantities.push(fields::FieldQuantity::CurrentMps);
     }
-    let asked = forecasts::ask(&forecasts::Want {
+    let asked = supply::ask(&supply::Want {
         area: fields::Bbox {
             south_deg: want.area.south,
             west_deg: want.area.west,
@@ -325,9 +325,9 @@ fn ask_forecast(env: &Env) {
     }
 }
 
-/// `forecasts.get`: only from inside a press.
+/// `supply.get`: only from inside a press.
 fn get_forecast(ask: u64, offer: &str) {
-    let got = forecasts::get(ask, offer).map_err(|e| match e {
+    let got = supply::get(ask, offer).map_err(|e| match e {
         HostError::Busy => GetError::Busy,
         other => {
             warn(format!("Cannot get the forecast: {other:?}"));
@@ -338,7 +338,7 @@ fn get_forecast(ask: u64, offer: &str) {
 }
 
 fn cancel_forecast(ask: u64) {
-    if let Err(e) = forecasts::cancel(ask) {
+    if let Err(e) = supply::cancel(ask) {
         warn(format!("Cannot cancel the download: {e:?}"));
         MODEL.with(|m| m.borrow_mut().forecast().forget());
     }
@@ -1159,11 +1159,11 @@ impl TimeGuest for Routing {
 }
 
 // News of the forecast asked for and of its download. Routing supplies none.
-impl ForecastGuest for Routing {
-    fn on_forecast_event(e: ForecastEvent) {
+impl SupplyGuest for Routing {
+    fn on_supply_event(e: SupplyEvent) {
         match e {
-            ForecastEvent::Asked(_) => return,
-            ForecastEvent::Offers(i) => {
+            SupplyEvent::Asked(_) => return,
+            SupplyEvent::Offers(i) => {
                 let offers = i.offers.into_iter().map(|o| Offer {
                     id: o.id,
                     title: o.title,
@@ -1178,15 +1178,15 @@ impl ForecastGuest for Routing {
                     f.offers(i.ask, i.metered, i.unanswered, offers.collect());
                 });
             }
-            ForecastEvent::Progress((fraction, text)) => {
+            SupplyEvent::Progress((fraction, text)) => {
                 MODEL.with(|m| m.borrow_mut().forecast().progress(fraction, &text));
             }
-            ForecastEvent::Done => {
+            SupplyEvent::Done => {
                 keep_wind();
                 MODEL.with(|m| m.borrow_mut().forecast_done());
             }
-            ForecastEvent::Stopped => MODEL.with(|m| m.borrow_mut().forecast().stopped()),
-            ForecastEvent::Failed(why) => {
+            SupplyEvent::Stopped => MODEL.with(|m| m.borrow_mut().forecast().stopped()),
+            SupplyEvent::Failed(why) => {
                 MODEL.with(|m| m.borrow_mut().forecast().failed(&why));
             }
         }
@@ -1196,7 +1196,7 @@ impl ForecastGuest for Routing {
     }
 }
 
-dhruva_plugin_sdk::export_plugin_with_time_and_forecasts!(Routing);
+dhruva_plugin_sdk::export_plugin_with_time_and_supply!(Routing);
 
 /// Runs the golden scenario in the params and answers with its fingerprint.
 #[cfg(feature = "test-probe")]
