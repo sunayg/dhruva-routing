@@ -9,6 +9,7 @@ use crate::boat_limits;
 use crate::chart::ChartCalls;
 use crate::drafts::route_draft;
 use crate::fields::{FieldSource, all_winds, covers, wind_choices, winds_at};
+use crate::forecast::{GetError, Offer, Refused};
 use crate::fronts::{self, Front, Fronts};
 use crate::gps;
 use crate::job::{BatchSpec, Done, Failure, ForecastInfo, Host, JobIo, Pos, RunSpec, run_batch};
@@ -275,7 +276,77 @@ fn bad_places(limits: &Limits) -> Vec<(Pos, Verdict)> {
     })
 }
 
+/// Draws the panel, and asks for a forecast if the page shown calls for one.
 fn set_panel(env: &Env) {
+    MODEL.with(|m| m.borrow_mut().forecast_sync(env, now_ms()));
+    draw_panel(env);
+    ask_forecast(env);
+}
+
+/// Asks the app for a forecast if an ask is due. Asks are at least a second
+/// apart: a change sooner than that is waited for here, once, and the ask is
+/// for what the plan is then.
+fn ask_forecast(env: &Env) {
+    let Some(wait_ms) = MODEL.with(|m| m.borrow_mut().forecast().wait_ms(now_ms())) else {
+        return;
+    };
+    let Some(want) = MODEL.with(|m| m.borrow().forecast_want(env)) else {
+        return;
+    };
+    std::thread::sleep(Duration::from_millis(wait_ms));
+    let mut quantities = vec![fields::FieldQuantity::WindMps];
+    if want.waves {
+        quantities.push(fields::FieldQuantity::WaveHeightM);
+        quantities.push(fields::FieldQuantity::WaveDirMeanFromDeg);
+    }
+    if want.currents {
+        quantities.push(fields::FieldQuantity::CurrentMps);
+    }
+    let asked = forecasts::ask(&forecasts::Want {
+        area: fields::Bbox {
+            south_deg: want.area.south,
+            west_deg: want.area.west,
+            north_deg: want.area.north,
+            east_deg: want.area.east,
+        },
+        from_ms: want.from_ms,
+        to_ms: want.to_ms,
+        quantities,
+    });
+    let asked = asked.map_err(|e| match e {
+        HostError::RateLimited => Refused::Later,
+        other => {
+            warn(format!("Cannot ask for a forecast: {other:?}"));
+            Refused::Never
+        }
+    });
+    let never = asked == Err(Refused::Never);
+    MODEL.with(|m| m.borrow_mut().forecast().asked(asked, now_ms()));
+    if never {
+        draw_panel(env);
+    }
+}
+
+/// `forecasts.get`: only from inside a press.
+fn get_forecast(ask: u64, offer: &str) {
+    let got = forecasts::get(ask, offer).map_err(|e| match e {
+        HostError::Busy => GetError::Busy,
+        other => {
+            warn(format!("Cannot get the forecast: {other:?}"));
+            GetError::Gone
+        }
+    });
+    MODEL.with(|m| m.borrow_mut().forecast().got(got));
+}
+
+fn cancel_forecast(ask: u64) {
+    if let Err(e) = forecasts::cancel(ask) {
+        warn(format!("Cannot cancel the download: {e:?}"));
+        MODEL.with(|m| m.borrow_mut().forecast().forget());
+    }
+}
+
+fn draw_panel(env: &Env) {
     // the host refuses a panel over a limit: cut to fit, never refused
     let tree = fit(MODEL.with(|m| m.borrow().tree(env))).flatten();
     match patiently(|| ui::set_panel(offers::PANEL, &tree)) {
@@ -800,7 +871,9 @@ fn press(panel: &str, node: &str, action: UiAction, late: bool) {
         match e {
             // a job cannot start a job, and a press that old is not worth
             // a word about it
-            Effect::Start(_) | Effect::Again(..) if late => {}
+            Effect::Start(_) | Effect::Again(..) | Effect::GetForecast(..) if late => {}
+            Effect::GetForecast(ask, offer) => get_forecast(ask, &offer),
+            Effect::CancelForecast(ask) => cancel_forecast(ask),
             Effect::Start(batch) => start_compute(&batch, &[]),
             Effect::Again(batch, letters) => start_compute(&batch, &letters),
             Effect::Pick(l) => {
@@ -916,6 +989,10 @@ impl Guest for Routing {
                     && gps::boat_and_now(Some(gps_fix(f)), now_ms()).at.is_some() =>
             {
                 show_all();
+            }
+            // an ask that was refused as too soon goes with the next fix
+            Event::Fix(_) if MODEL.with(|m| m.borrow_mut().forecast().pending()) => {
+                set_panel(&env());
             }
             _ => {}
         }
@@ -1070,18 +1147,55 @@ impl TimeGuest for Routing {
             TimeEvent::FieldDropped(id) => STATE.with(|s| s.borrow_mut().field_dropped(&id)),
             TimeEvent::FieldsChanged => {
                 keep_wind();
+                MODEL.with(|m| m.borrow_mut().forecast().fields_changed());
                 true
             }
             _ => false,
         };
         if changed {
             show_all();
+            // what was downloaded may be the pick now
+            keep_plan(&env());
         }
     }
 }
 
+// News of the forecast asked for and of its download. Routing supplies none.
 impl ForecastGuest for Routing {
-    fn on_forecast_event(_e: ForecastEvent) {}
+    fn on_forecast_event(e: ForecastEvent) {
+        match e {
+            ForecastEvent::Asked(_) => return,
+            ForecastEvent::Offers(i) => {
+                let offers = i.offers.into_iter().map(|o| Offer {
+                    id: o.id,
+                    title: o.title,
+                    about: o.about,
+                    ends_ms: o.ends_ms,
+                    size_bytes: o.size_bytes,
+                    supplier: o.supplier,
+                });
+                MODEL.with(|m| {
+                    let mut m = m.borrow_mut();
+                    let f = m.forecast();
+                    f.offers(i.ask, i.metered, i.unanswered, offers.collect());
+                });
+            }
+            ForecastEvent::Progress((fraction, text)) => {
+                MODEL.with(|m| m.borrow_mut().forecast().progress(fraction, &text));
+            }
+            ForecastEvent::Done => {
+                keep_wind();
+                MODEL.with(|m| m.borrow_mut().forecast_done());
+            }
+            ForecastEvent::Stopped => MODEL.with(|m| m.borrow_mut().forecast().stopped()),
+            ForecastEvent::Failed(why) => {
+                MODEL.with(|m| m.borrow_mut().forecast().failed(&why));
+            }
+        }
+        let env = env();
+        set_panel(&env);
+        keep_plan(&env);
+    }
 }
 
 dhruva_plugin_sdk::export_plugin_with_time_and_forecasts!(Routing);

@@ -207,7 +207,8 @@ impl Model {
     /// After a download: a wind that does the trip is used, where the pick
     /// would take one that does less.
     fn settle(&mut self, env: &Env) {
-        if !self.landed {
+        // a run's panel knows no forecasts
+        if !self.landed || self.is_running() {
             return;
         }
         let now = Lack::rank(self.lack(env));
