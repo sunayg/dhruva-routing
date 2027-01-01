@@ -28,8 +28,17 @@
 - Checked against chart land and depths. Legs with unchecked depth are dashed.
 - Names the boat, stop or destination that is too close to land or in shallow
   water.
-- Where the quick search finds no way, searches again closer to land. This can
-  take minutes.
+- A new way to find routes. Routes come sooner, and long trips work. It
+  replaces the port of OpenCPN's search, its fixed step length and its second
+  run closer to land.
+- Reads only the charts near the route.
+- Tacks and gybes are drawn, and each one is checked against the charts.
+- Goes up rivers and long inlets that the charts show.
+- **Most wind** and **Highest waves** for each boat, on Your boat. A route
+  stays under them when there is a way. When there is none, it says so, for
+  how long and how much, and those legs look different on the chart.
+- The search's lines lie mostly toward the destination, not all round the
+  start.
 - The result is a draft route for you to approve.
 - Works offline.
 - Long passages no longer fail with "Charts unchecked: busy": the charts'
