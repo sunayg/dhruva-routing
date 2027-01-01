@@ -132,6 +132,27 @@ fn the_same_run_got_again_is_the_routes_wind_if_it_has_the_whole_route() {
 }
 
 #[test]
+fn another_opened_file_of_the_same_model_and_run_is_not_the_routes_wind() {
+    let m = shown();
+    let opened = |id: &str, dataset: &str| {
+        let mut f = field(id, dataset, "GFS 0.25°", T0 - 3 * H);
+        f.publisher = routing_plugin::share_files::ME.into();
+        f
+    };
+    let mut env = ready_env();
+    let mut f = found(result_summary(), T0, 7);
+    f.summary.wind.publisher = routing_plugin::share_files::ME.into();
+    f.summary.wind.dataset = "file-1".into();
+    env.routes.add(f).unwrap();
+    let both = vec![opened("w2", "file-2"), opened("w1", "file-1")];
+    let env = with_store(env, both);
+    assert_eq!(m.chart_wind(&env), only("w1"));
+    // the file was removed: the other one covers the route and is not it
+    let env = with_store(env, vec![opened("w2", "file-2")]);
+    assert_eq!(m.chart_wind(&env), OwnWind::Gone);
+}
+
+#[test]
 fn a_replaced_field_that_keeps_its_id_is_gone() {
     let m = shown();
     let env = with_store(env_of(1), vec![gfs("field-1")]);

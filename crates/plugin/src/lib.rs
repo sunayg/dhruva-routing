@@ -18,12 +18,15 @@ pub mod keep;
 pub mod layers;
 pub mod limits;
 pub mod offers;
+pub mod open_file;
+pub mod opened;
 pub mod panel;
 #[cfg(any(test, feature = "test-probe"))]
 pub mod probe;
 pub mod progress;
 pub mod rate;
 pub mod routes;
+pub mod share_files;
 pub mod state;
 pub mod text;
 pub mod typical;

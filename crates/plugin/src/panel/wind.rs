@@ -24,9 +24,9 @@ pub(super) fn age_and_end(f: &ForecastInfo) -> [Cell; 3] {
     ]
 }
 
-/// A forecast's source in full, where its name is only the start of it.
+/// A forecast's source in full, where its name is followed by who made it.
 pub(super) fn source_line(id: &str, source: &str) -> Option<Node> {
-    (text::short_model(source) != source).then(|| caption(id, source))
+    source.contains(" · ").then(|| caption(id, source))
 }
 
 impl Model {
@@ -34,6 +34,7 @@ impl Model {
         let (detail, warn) = match wind_of(&self.plan, env) {
             Wind::Forecast(f) => {
                 let mut d = vec![words(&self.wind_name(env, f))];
+                d.extend(env.file_cell(f));
                 d.extend(age_and_end(f));
                 (d, false)
             }
@@ -47,6 +48,13 @@ impl Model {
             ),
             Wind::Calm => (vec![words(text::NO_WIND_USED)], false),
             Wind::Gone => (vec![words(text::WHY_WIND_GONE)], true),
+            Wind::Away(k) => {
+                let (title, file) = file_title(k);
+                let mut d = vec![words(&title)];
+                d.extend(file.map(words));
+                d.extend([words(text::ENDS), Cell::Time(k.ends_ms)]);
+                (d, true)
+            }
             Wind::NotThen => (vec![words(text::NO_WIND_THEN)], true),
             Wind::Needs => (vec![words(text::NEEDS_WIND)], true),
         };
@@ -57,7 +65,7 @@ impl Model {
     fn wind_name(&self, env: &Env, f: &ForecastInfo) -> String {
         let all = env.listed_winds(&places_of(&self.plan, env));
         let at = all.iter().position(|x| x.field_id == f.field_id);
-        at.and_then(|i| forecast_names(&all, &env.areas).into_iter().nth(i))
+        at.and_then(|i| forecast_names(&all, env).into_iter().nth(i))
             .unwrap_or_default()
     }
 
@@ -65,15 +73,21 @@ impl Model {
         let all = env.listed_winds(&places_of(&self.plan, env));
         let mut list: Vec<UiRow> = all
             .iter()
-            .zip(forecast_names(&all, &env.areas))
+            .zip(forecast_names(&all, env))
             .map(|(f, name)| {
-                let mut detail = age_and_end(f).to_vec();
+                let mut detail: Vec<Cell> = env.file_cell(f).into_iter().collect();
+                detail.extend(age_and_end(f));
                 // those of the second list do not cover the leaving time
                 let then = !env.forecasts.iter().any(|x| x.field_id == f.field_id);
+                // what an opened file lacks for this trip
+                let lacks = env.file_of(f).and_then(|_| self.short_of_trip(f, env));
                 if then {
                     detail.push(words(text::NO_WIND_THEN));
+                } else {
+                    detail.extend(lacks.map(words));
                 }
-                pick_row(&format!("{FIELD}{}", f.field_id), &name, detail, then)
+                let warn = then || lacks.is_some();
+                pick_row(&format!("{FIELD}{}", f.field_id), &name, detail, warn)
             })
             .collect();
         list.push(pick_row(
@@ -108,6 +122,10 @@ impl Model {
         if matches!(wind, Wind::Gone) {
             c.push(status("gone", Level::Warning, text::WHY_WIND_GONE));
         }
+        if let Wind::Away(k) = wind {
+            let line = text::file_not_at_start(&k.name);
+            c.push(status("gone", Level::Warning, &line));
+        }
         // the back line names the page
         c.push(rows("winds", "", list, chosen));
         // right under the row that brings them
@@ -127,8 +145,21 @@ impl Model {
                 Quantity::BearingDegTrue,
             ));
         }
+        c.extend(self.open_part(env));
+        // the main button where there is no wind to sail by
+        let style = if matches!(wind, Wind::Hand | Wind::Forecast(_) | Wind::Calm) {
+            ButtonStyle::Normal
+        } else {
+            ButtonStyle::Primary
+        };
+        c.extend(self.open_button(style));
         if self.no_forecast_does(env) {
             c.push(btn("getfc", text::GET_FORECAST, ButtonStyle::Normal));
+        }
+        if !env.opened.is_empty() {
+            let line = words(&text::files_opened(env.opened.len()));
+            let row = pick_row("files", text::YOUR_FILES, vec![line], false);
+            c.push(rows("files", "", vec![row], None).hint("opens", "more"));
         }
         let mut sources: Vec<&str> = Vec::new();
         for f in &all {
@@ -140,12 +171,16 @@ impl Model {
             c.extend(source_line(&format!("source{i}"), source));
         }
         c.push(caption("note_saved", text::SAVED_FORECASTS));
+        if let Some((level, t)) = &self.note {
+            c.push(status("note", *level, t));
+        }
         column("root", c)
     }
 
     pub(super) fn act_wind(&mut self, env: &Env, id: &str, a: UiAction) {
         match (id, a) {
             ("getfc", UiAction::Press) => self.look_for_forecast(),
+            ("files", UiAction::PickRow(_)) => self.view = View::Files,
             ("winds", UiAction::PickRow(r)) => {
                 // the person's own pick stands, whatever was downloaded
                 (self.landed, self.wanted) = (false, false);

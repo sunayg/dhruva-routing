@@ -189,6 +189,9 @@ fn six_routes_with_full_lines_add_little() {
 fn a_failed_save_is_tried_again() {
     struct Full;
     impl Files for Full {
+        fn list(&self) -> Result<Vec<(String, u64)>, String> {
+            Ok(Vec::new())
+        }
         fn read(&self, _: &str) -> Result<Vec<u8>, String> {
             Err("no".into())
         }

@@ -38,7 +38,7 @@ fn manifest() -> toml::Table {
 }
 
 #[test]
-fn manifest_names_the_six_permissions_and_no_network() {
+fn manifest_names_the_seven_permissions_and_no_network() {
     let m = manifest();
     assert_eq!(m["id"].as_str(), Some("org.dhruva.routing"));
     assert_eq!(m["name"].as_str(), Some("Routing"));
@@ -46,7 +46,7 @@ fn manifest_names_the_six_permissions_and_no_network() {
     assert_eq!(m["licence"].as_str(), Some("GPL-3.0-or-later"));
     assert_eq!(m["icon"].as_str(), Some("fork"));
     assert_eq!(m["memory_mib"].as_integer(), Some(256));
-    assert_eq!(m["storage_mib"].as_integer(), Some(64));
+    assert_eq!(m["storage_mib"].as_integer(), Some(256));
     let perms = m["permissions"].as_table().expect("a [permissions] table");
     let mut names: Vec<_> = perms.keys().map(String::as_str).collect();
     names.sort();
@@ -86,7 +86,7 @@ fn each_reason_says_what_for() {
     let m = manifest();
     for (name, why) in [
         ("chart_query", "Keeps routes off land and shallows"),
-        ("files", "Your boat's polar file"),
+        ("files", "Your boat's polar file and GRIB files"),
         ("position", "To start a route at the boat"),
         ("propose", "The route it finds"),
         ("routes_read", "For the start and end"),
@@ -96,7 +96,7 @@ fn each_reason_says_what_for() {
 }
 
 #[test]
-fn compute_is_the_only_job_and_it_reads_and_computes() {
+fn the_jobs_are_compute_and_open_file() {
     let kit = plugin("routing").permissions(ALL).start().unwrap();
     let jobs: Vec<_> = kit
         .offers()
@@ -105,7 +105,13 @@ fn compute_is_the_only_job_and_it_reads_and_computes() {
         .filter(|c| c.is_job)
         .map(|c| (c.name.as_str(), c.effect))
         .collect();
-    assert_eq!(jobs, [("compute", EffectClass::Computes)]);
+    assert_eq!(
+        jobs,
+        [
+            ("compute", EffectClass::Computes),
+            ("open-file", EffectClass::Computes)
+        ]
+    );
 }
 
 #[test]

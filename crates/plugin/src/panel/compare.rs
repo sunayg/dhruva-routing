@@ -16,6 +16,8 @@ pub(super) fn its_wind<'a>(f: &Found, env: &'a Env) -> Option<&'a ForecastInfo> 
             .iter()
             .chain(env.all_winds())
             .filter(|w| same_model(f, w) && Some(w.run_time_ms) == f.wind_run_ms)
+            // another file of the same model and run is not it
+            .filter(|w| w.publisher != ME || w.dataset == used.dataset)
     };
     // the very field; else the most like it (another area, another end)
     alike().find(|w| w.field_id == used.field_id).or_else(|| {
@@ -61,7 +63,7 @@ fn times(f: &Found, env: &Env, gap_h: u32) -> Vec<i64> {
         .routes
         .all()
         .iter()
-        .filter(|o| o.boat == f.boat && o.wind == f.wind)
+        .filter(|o| o.boat == f.boat && o.wind == f.wind && o.wind_file == f.wind_file)
         .map(|o| o.spec.departure_ms)
         .collect();
     let ends = match f.spec.wind {
@@ -151,9 +153,10 @@ impl Model {
             let name = all
                 .iter()
                 .position(|x| x.field_id == w.field_id)
-                .and_then(|i| forecast_names(&all, &env.areas).into_iter().nth(i))
+                .and_then(|i| forecast_names(&all, env).into_iter().nth(i))
                 .unwrap_or_default();
-            let detail = super::wind::age_and_end(w).to_vec();
+            let mut detail: Vec<Cell> = env.file_cell(w).into_iter().collect();
+            detail.extend(super::wind::age_and_end(w));
             let line = pick_row("other", &text::same_trip_with(&name), detail, false);
             c.push(rows("other", text::ANOTHER_FORECAST, vec![line], None));
         }

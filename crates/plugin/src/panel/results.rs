@@ -28,7 +28,7 @@ fn way_short(way: &Way) -> String {
 fn wind_of_route(f: &Found) -> String {
     match f.spec.wind {
         WindSpec::Hand { tws_kn, from_deg } => text::hand_wind(tws_kn, from_deg),
-        _ => f.wind.clone(),
+        _ => f.wind_file.clone().unwrap_or_else(|| f.wind.clone()),
     }
 }
 

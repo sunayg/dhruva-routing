@@ -424,6 +424,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dhruva-grib"
+version = "0.2.0"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
+dependencies = [
+ "bzip2",
+ "fieldglass-aec",
+ "flate2",
+ "hayro-jpeg2000",
+ "serde",
+]
+
+[[package]]
 name = "dhruva-plugin-host"
 version = "0.1.0"
 source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
@@ -538,6 +550,15 @@ name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
+name = "fieldglass-aec"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d80c8b03ac90eb721d78fc2d6a667756c27685fa61f2bdf1e9e128959bd310d4"
+dependencies = [
+ "thiserror",
+]
 
 [[package]]
 name = "find-msvc-tools"
@@ -710,6 +731,12 @@ dependencies = [
  "serde",
  "serde_core",
 ]
+
+[[package]]
+name = "hayro-jpeg2000"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a290bb5f51468fc428edf8099674e85ce10fdf5257d9b3cc144a3b7eb94f1776"
 
 [[package]]
 name = "heck"
@@ -1244,9 +1271,11 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 name = "routing-plugin"
 version = "0.1.0"
 dependencies = [
+ "dhruva-grib",
  "dhruva-plugin-host",
  "dhruva-plugin-sdk",
  "dhruva-plugin-testkit",
+ "flate2",
  "golden",
  "isochrone",
  "libm",

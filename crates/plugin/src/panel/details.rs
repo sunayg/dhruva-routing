@@ -14,7 +14,8 @@ const ROW_EVERY_MS: i64 = 2 * HOUR_MS;
 const MAX_STOP_ROWS: usize = MAX_STOPS;
 
 /// A forecast of the publisher and model the route used. The dataset is
-/// no help: it carries the run's date.
+/// no help: it carries the run's date. (An opened file's does not: see
+/// `its_wind`.)
 pub(super) fn same_model(f: &Found, w: &ForecastInfo) -> bool {
     let used = &f.summary.wind;
     w.publisher == used.publisher && w.model == used.model
@@ -305,6 +306,8 @@ fn wind_facts(f: &Found) -> Option<Node> {
         }
         (None, None) => Vec::new(),
     };
+    let file = f.wind_file.as_deref().map(words);
+    let detail = file.into_iter().chain(detail).collect();
     let used = UiRow {
         value: Some(words(&f.wind)),
         ..pick_row("used", text::WIND_USED, detail, false)

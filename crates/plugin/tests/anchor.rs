@@ -188,6 +188,7 @@ fn found(route: Vec<RoutePt>) -> Found {
     s.arrival_ms = route.last().map(|p| p.time_ms);
     s.route = route;
     Found {
+        wind_file: None,
         letter: ' ',
         spec: spec(""),
         summary: s,

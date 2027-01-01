@@ -132,8 +132,14 @@ fn with_no_wind_the_block_says_so_and_offers_a_download() {
     assert!(sync(&mut m, &env, W, 1));
     m.forecast().offers(1, false, 0, two());
     let t = m.drawn(&env);
-    assert_eq!(block_ids(&t), ["fclack", "fcbest", "fcbtns", "fcend"]);
-    assert_eq!(ids(&t)[..4], ["fclack", "fcbest", "fcbtns", "fcend"]);
+    assert_eq!(
+        block_ids(&t),
+        ["fclack", "fcbest", "fcget", "fcbtns", "fcend"]
+    );
+    assert_eq!(
+        ids(&t)[..5],
+        ["fclack", "fcbest", "fcget", "fcbtns", "fcend"]
+    );
     let row = row_of(&t, "fcbest", "fcoffer");
     assert_eq!(row.title, "GFS");
     assert_eq!(
@@ -273,7 +279,10 @@ fn with_no_supplier_it_says_what_to_add() {
     let m = offered(&env, there(), Vec::new());
     let t = m.drawn(&env);
     assert_eq!(block_ids(&t), ["fclack", "fcline", "fcbtns", "fcend"]);
-    assert!(all_texts(&t).contains(&"Add or switch on a weather plugin to download one.".into()));
+    assert!(
+        all_texts(&t)
+            .contains(&"Open a GRIB file, or add a weather plugin to download one.".into())
+    );
     assert_eq!(label(&t, "byhand"), "Set by hand");
     assert!(!has(&t, "fcget") && !has(&t, "fcagain"));
 }
@@ -286,7 +295,7 @@ fn an_ask_that_is_refused_is_as_no_supplier() {
     m.forecast().asked(Err(Refused::Never), W);
     assert!(
         all_texts(&m.drawn(&env))
-            .contains(&"Add or switch on a weather plugin to download one.".into())
+            .contains(&"Open a GRIB file, or add a weather plugin to download one.".into())
     );
 }
 
@@ -315,7 +324,7 @@ fn a_get_refused_as_busy_says_so_under_the_offer() {
     let t = m.drawn(&env);
     assert_eq!(
         block_ids(&t),
-        ["fclack", "fcbest", "fcline", "fcbtns", "fcend"]
+        ["fclack", "fcbest", "fcline", "fcget", "fcbtns", "fcend"]
     );
     assert_eq!(label(&t, "fcget"), "Try again");
 }

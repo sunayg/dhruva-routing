@@ -33,6 +33,7 @@ fn found(base: &Summary, leave_h: i64, took_h: i64, top_kn: f64) -> Found {
         summary: s,
         boat: "Sailing boat 35 ft".into(),
         wind: "ICON 06Z".into(),
+        wind_file: None,
         wind_run_ms: Some(T0),
         found_ms: T0,
         draft: None,

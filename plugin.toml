@@ -2,7 +2,7 @@
 # Manifest of the routing plugin. scripts/pack-plugin.sh (dhruva-nav) adds the
 # [files] table when it builds the package, so do not write one here.
 # No `network`: routing never goes online. Storage (kept polars, the last
-# result) needs no permission.
+# result, the opened GRIB files) needs no permission.
 id = "org.dhruva.routing"
 name = "Routing"
 version = "0.2.0"
@@ -14,7 +14,7 @@ description = "Fastest route from the forecast, checked against your charts"
 # From the list in dhruva-nav docs/plugins/writing-a-plugin.md.
 icon = "fork"
 memory_mib = 256
-storage_mib = 64
+storage_mib = 256
 
 [permissions]
 fields_read = "Wind, current and waves"
@@ -22,4 +22,4 @@ chart_query = "Keeps routes off land and shallows"
 routes_read = "For the start and end"
 position = "To start a route at the boat"
 propose = "The route it finds"
-files = "Your boat's polar file"
+files = "Your boat's polar file and GRIB files"
