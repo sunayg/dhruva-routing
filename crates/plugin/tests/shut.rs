@@ -43,21 +43,53 @@ fn host(walls: Vec<Value>) -> FakeHost {
 }
 
 /// A basin round (0, y), walls 0.6 nm from it, with a mouth `mouth_nm`
-/// wide in the north wall (none for 0).
-fn basin(y: f64, mouth_nm: f64) -> Vec<Value> {
+/// wide in the north wall (none for 0): each wall as (x0, y0, x1, y1).
+fn walls(y: f64, mouth_nm: f64) -> Vec<[f64; 4]> {
     let half = mouth_nm / 2.0;
     let mut v = vec![
-        land(-0.8, y - 0.8, 0.8, y - 0.6),
-        land(-0.8, y - 0.8, -0.6, y + 0.8),
-        land(0.6, y - 0.8, 0.8, y + 0.8),
+        [-0.8, y - 0.8, 0.8, y - 0.6],
+        [-0.8, y - 0.8, -0.6, y + 0.8],
+        [0.6, y - 0.8, 0.8, y + 0.8],
     ];
     if mouth_nm > 0.0 {
-        v.push(land(-0.8, y + 0.6, -half, y + 0.8));
-        v.push(land(half, y + 0.6, 0.8, y + 0.8));
+        v.push([-0.8, y + 0.6, -half, y + 0.8]);
+        v.push([half, y + 0.6, 0.8, y + 0.8]);
     } else {
-        v.push(land(-0.8, y + 0.6, 0.8, y + 0.8));
+        v.push([-0.8, y + 0.6, 0.8, y + 0.8]);
     }
     v
+}
+
+fn basin(y: f64, mouth_nm: f64) -> Vec<Value> {
+    walls(y, mouth_nm)
+        .into_iter()
+        .map(|[x0, y0, x1, y1]| land(x0, y0, x1, y1))
+        .collect()
+}
+
+/// Measured here, not by the chart code: every place on every leg is at
+/// least the clearance (0.1 nm, less 5 m of rounding) off every wall.
+fn keeps_off(places: &[(f64, f64)], walls: &[[f64; 4]]) {
+    let flat = |(lat, lon): (f64, f64)| {
+        (
+            (lon + 5.0) * 60.0 * 50f64.to_radians().cos(),
+            (lat - 50.0) * 60.0,
+        )
+    };
+    assert!(places.len() > 1);
+    for leg in places.windows(2) {
+        let ((ax, ay), (bx, by)) = (flat(leg[0]), flat(leg[1]));
+        let n = ((bx - ax).hypot(by - ay) / 0.002).ceil().max(1.0) as u32;
+        for k in 0..=n {
+            let f = f64::from(k) / f64::from(n);
+            let (x, y) = (ax + f * (bx - ax), ay + f * (by - ay));
+            for &[x0, y0, x1, y1] in walls {
+                let off = (x0 - x).max(x - x1).max(0.0);
+                let off = off.hypot((y0 - y).max(y - y1).max(0.0));
+                assert!(off > 0.097, "{off} nm off a wall at ({x}, {y})");
+            }
+        }
+    }
 }
 
 const SAIL: &str = r#""boat":{"file":"flat-6kn.pol"}"#;
@@ -82,48 +114,36 @@ fn not_found(s: &Summary) {
     assert!(!s.is_offered(), "{}", s.message);
 }
 
-/// No mouth, or one that faces away and is too narrow or just wide enough
-/// for one step to miss: none may be "reached" through a wall.
+/// No mouth, or one narrower than the clearance on both sides: never
+/// "reached" through a wall.
 #[test]
 fn a_shut_destination_is_not_reached_under_sail() {
-    let h = host(basin(10.0, 0.0));
-    not_found(&run(&h, SAIL, (0.0, 10.0), ""));
-    let h = host(basin(10.0, 0.0));
-    not_found(&run(&h, SAIL, (0.0, 10.0), r#","delta_time_s":3600"#));
-    // 0.25 nm less the clearance each side leaves 90 m: a way in, and the
-    // only one
-    let h = host(basin(10.0, 0.25));
-    let s = run(&h, SAIL, (0.0, 10.0), r#","delta_time_s":3600"#);
-    if s.status == "reached" {
-        through_the_mouth(&s, 10.0, 0.25);
-    } else {
-        not_found(&s);
+    for mouth in [0.0, 0.18] {
+        let h = host(basin(10.0, mouth));
+        not_found(&run(&h, SAIL, (0.0, 10.0), ""));
+        not_found(&run(&h, SAIL, (0.0, 10.0), r#","delta_time_s":3600"#));
     }
 }
 
-/// No leg passes the north wall of [`basin`] but through its mouth, the
-/// clearance kept.
-fn through_the_mouth(s: &Summary, y: f64, mouth_nm: f64) {
-    let nm = |lat: f64, lon: f64| {
-        let x = (lon + 5.0) * 60.0 * 50f64.to_radians().cos();
-        (x, (lat - 50.0) * 60.0 - y)
-    };
-    let mut in_the_wall = 0;
-    for w in s.route.windows(2) {
-        let (a, b) = (
-            nm(w[0].lat_deg, w[0].lon_deg),
-            nm(w[1].lat_deg, w[1].lon_deg),
-        );
-        for k in 0..=1000 {
-            let f = f64::from(k) / 1000.0;
-            let (x, up) = (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
-            if (0.6..=0.8).contains(&up) && x.abs() <= 0.8 {
-                in_the_wall += 1;
-                assert!(x.abs() <= mouth_nm / 2.0 - 0.1 + 0.002, "x {x} up {up}");
-            }
-        }
-    }
-    assert!(in_the_wall > 0, "the route goes round the wall");
+/// A mouth that leaves 0.05 nm of water between the clearances, facing
+/// away: a route there goes through the mouth and keeps off every wall.
+#[test]
+fn a_destination_behind_a_narrow_mouth_is_reached_through_it_only() {
+    let h = host(basin(10.0, 0.25));
+    let s = run(&h, SAIL, (0.0, 10.0), "");
+    assert_eq!(s.status, "reached", "{}", s.message);
+    let walls = walls(10.0, 0.25);
+    let route: Vec<_> = s.route.iter().map(|p| (p.lat_deg, p.lon_deg)).collect();
+    keeps_off(&route, &walls);
+    let draft: Vec<_> = s
+        .draft
+        .points
+        .iter()
+        .map(|p| (p.lat_deg, p.lon_deg))
+        .collect();
+    keeps_off(&draft, &walls);
+    // it came in from the north of the basin
+    assert!(route.iter().any(|p| p.0 > lat_lon(0.0, 10.6).0));
 }
 
 #[test]

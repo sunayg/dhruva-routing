@@ -387,6 +387,10 @@ struct Seen<'a, 'c, 'd> {
     /// This search may still take so many points; `over` once it wants more.
     left: u64,
     over: bool,
+    /// Why no way may have been found: the wind or a limit refused the boat,
+    /// and land (as the world map has it) walls an end in.
+    boat_refused: bool,
+    walled_in: bool,
 }
 
 impl Seen<'_, '_, '_> {
@@ -514,6 +518,10 @@ impl Watch for Seen<'_, '_, '_> {
             self.stopped = refused;
         }
         refused.map(|_| self.limit)
+    }
+
+    fn refused(&mut self, by_the_boat: bool) {
+        self.boat_refused |= by_the_boat;
     }
 
     fn leg(&mut self, from: LatLon, from_ms: i64, to: LatLon, to_ms: i64) {
@@ -667,6 +675,7 @@ impl Job<'_, '_> {
                     chart,
                 };
                 if judge.clear.shut_in() {
+                    seen.walled_in = true;
                     Found::None {
                         nearest_nm: self.trip_nm,
                         reached: Vec::new(),
@@ -1268,6 +1277,8 @@ fn run(
         stopped: None,
         left: u64::MAX,
         over: false,
+        boat_refused: false,
+        walled_in: false,
     };
     let coverage = motion.covers(req.departure_ms);
     let counted = Motion::new(&cfg, weather, Limits::Counted);
@@ -1302,6 +1313,8 @@ fn run(
                 ..
             }) if allow_over && !shut_in => {
                 job.motion = &counted;
+                // limits no longer stop it: what does is said afresh
+                seen.boat_refused = false;
                 job.rounds(&mut chart, &mut seen, tally)
             }
             walls => walls,
@@ -1411,9 +1424,16 @@ fn run(
                     at_ms: forecast_end(&motion, req.departure_ms),
                 }
             } else {
+                // what stopped it, as far as the search saw: the charts
+                // (land or depth), or the wind and the boat's limits
+                out.counts = Counts {
+                    land: u32::from(seen.walled_in || chart.refused() || tally.chart_failures > 0),
+                    wind_data_missing: u32::from(seen.boat_refused),
+                    ..Counts::default()
+                };
                 Finish::Blocked {
                     step: 0,
-                    reasons: Counts::default(),
+                    reasons: out.counts.clone(),
                     reason: if coverage == Coverage::Before {
                         BlockReason::DepartureBeforeForecast
                     } else {

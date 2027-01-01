@@ -24,6 +24,7 @@ fn found(mut s: Summary, departure_ms: i64, hours: i64) -> Found {
     spec.wind = WindSpec::Field("w1".into());
     s.wind = forecast("w1");
     routing_plugin::limits::Limits::default().apply(&mut spec);
+    routing_plugin::boat_limits::Kept::default().apply(&mut spec);
     Found::of(spec, s, &Boats::default(), T0)
 }
 
