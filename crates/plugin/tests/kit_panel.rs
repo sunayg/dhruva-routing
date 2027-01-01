@@ -222,6 +222,15 @@ fn ready(d: &Dir) -> Kit {
     ready_with(d, "{}")
 }
 
+/// The app started again: the field store starts empty, and the publisher
+/// publishes again.
+fn restarted(d: &Dir) -> Kit {
+    let mut kit = builder(&d.0).start().unwrap();
+    seed(&mut kit);
+    kit.fields_changed().unwrap();
+    kit
+}
+
 /// The same, with the settings page's values.
 fn ready_with(d: &Dir, settings: &str) -> Kit {
     let polar = read("testdata/polars/cruiser-35ft.pol");
@@ -1132,40 +1141,31 @@ fn a_new_trip_clears_the_routes_at_find_route() {
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }
 
+/// A restart empties the field store here, as Delete in the publisher does.
 #[test]
-fn copying_8_mb_stays_inside_the_call_limit() {
-    use isochrone::wgrid::{Grid, Quantity};
-    let d = dir("kp-copy");
+fn a_forecast_gone_from_the_store_is_gone_here_too() {
+    let d = dir("kp-deleted");
+    {
+        let mut kit = ready(&d);
+        kit.fields_changed().unwrap();
+        leave_at(&mut kit, T0);
+        assert!(line(&kit, "wind").is_some_and(|w| w.starts_with("GFS")));
+    }
+    // what an older version copied
+    std::fs::create_dir_all(d.0.join("wind")).unwrap();
+    std::fs::write(d.0.join("wind/0.bin"), b"old").unwrap();
+    // one a cut write never listed
+    std::fs::write(d.0.join("wind/1.bin"), b"old").unwrap();
+    let list = br#"{"seq":1,"next":1,"files":["wind/0.bin"]}"#;
+    std::fs::write(d.0.join("wind.json"), list).unwrap();
+
     let mut kit = builder(&d.0).start().unwrap();
-    // 256 × 256 points and 15 steps: just under 8 MB of wind
-    let (side, steps) = (256u32, 15);
-    let times: Vec<i64> = (0..steps).map(|i| wall_ms() + i * 3_600_000).collect();
-    let values = vec![5.0f32; (side * side * 2) as usize * steps as usize];
-    let g = Grid::new(
-        Quantity::Wind,
-        [45.0, -10.0, 55.0, 0.0],
-        side,
-        side,
-        times.clone(),
-        values,
-    )
-    .unwrap();
-    std::fs::write(d.0.join("big.wgrid"), g.to_bytes().unwrap()).unwrap();
-    kit.command(
-        "test-seed",
-        &[
-            ("wgrid", Value::Text("big.wgrid".into())),
-            ("dataset", Value::Text("big".into())),
-            ("run_time_ms", Value::Text(times[0].to_string())),
-        ],
-    )
-    .unwrap();
-    let started = std::time::Instant::now();
-    kit.fields_changed().unwrap();
-    let took = started.elapsed();
-    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
-    assert!(d.0.join("wind.json").exists(), "it was copied");
-    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+    leave_at(&mut kit, T0);
+    assert!(find(&panel(&kit), "nowind").is_some(), "{:?}", texts(&kit));
+    assert_eq!(line(&kit, "wind"), None);
+    assert!(!d.0.join("wind.json").exists());
+    assert!(!d.0.join("wind/0.bin").exists());
+    assert!(!d.0.join("wind/1.bin").exists());
 }
 
 #[test]
@@ -1197,26 +1197,6 @@ impl routing_plugin::keep::Files for Folder<'_> {
     fn remove(&self, _: &str) -> Result<(), String> {
         Err("read only".into())
     }
-}
-
-#[test]
-fn every_forecast_there_is_gets_copied_not_one_a_notice() {
-    let d = dir("kp-two");
-    let mut kit = builder(&d.0).start().unwrap();
-    seed(&mut kit);
-    kit.command(
-        "test-seed",
-        &[
-            ("wgrid", Value::Text("uniform-w.wgrid".into())),
-            ("dataset", Value::Text("icon-00".into())),
-            ("run_time_ms", Value::Text((RUN_MS + 1).to_string())),
-            ("source", Value::Text("ICON test".into())),
-        ],
-    )
-    .unwrap();
-    kit.fields_changed().unwrap();
-    let copies = std::fs::read_dir(d.0.join("wind")).unwrap().count();
-    assert_eq!(copies, 2, "{:?}", kit.problems());
 }
 
 #[test]
@@ -1357,7 +1337,7 @@ fn from_to_and_the_stops_are_still_there_after_a_restart() {
         assert!(before.contains(name), "{name}: {before}");
     }
     drop(kit);
-    let kit = builder(&d.0).start().unwrap();
+    let kit = restarted(&d);
     assert_eq!(format!("{:?}", panel(&kit)), before);
 }
 
@@ -1388,7 +1368,7 @@ fn a_stop_added_after_change_is_still_there_after_a_restart() {
     let before = format!("{:?}", panel(&kit));
     assert!(before.contains("Halfway"), "{before}");
     drop(kit);
-    let mut kit = builder(&d.0).start().unwrap();
+    let mut kit = restarted(&d);
     assert_eq!(format!("{:?}", panel(&kit)), before);
     // the found route is on the chart all the same
     assert_eq!(kit.chart_buttons().len(), 1);
@@ -1439,7 +1419,7 @@ fn a_cut_run_keeps_the_plan_for_run_again() {
     for name in mem.names() {
         std::fs::write(d.0.join(&name), mem.read(&name).unwrap()).unwrap();
     }
-    let mut kit = builder(&d.0).start().unwrap();
+    let mut kit = restarted(&d);
     press(&mut kit, "find");
     assert_eq!(kit.started_jobs().len(), 1, "{:?}", texts(&kit));
 }
