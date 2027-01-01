@@ -186,7 +186,10 @@ impl Model {
             ("settings", UiAction::PickRow(r)) => match r.as_str() {
                 "leave" => self.view = View::Leave,
                 "boat" => self.view = View::Boat,
-                "wind" => self.view = View::Wind,
+                "wind" => {
+                    self.ask_anew_if_none();
+                    self.view = View::Wind;
+                }
                 "limits" => self.view = View::Limits,
                 _ => {}
             },

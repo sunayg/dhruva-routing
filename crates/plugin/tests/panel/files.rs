@@ -642,3 +642,37 @@ fn a_gone_choice_does_not_hide_that_another_file_does_the_trip() {
     let t = m.drawn(&env);
     assert_eq!(status_text(&t, "fclack"), "No wind forecast for this trip");
 }
+
+#[test]
+fn get_forecast_shows_only_where_somebody_may_have_one() {
+    let env = no_wind();
+    let mut m = going(&env);
+    open(&mut m, &env, "wind");
+    m.forecast_sync(&env, 5_000_000);
+    assert!(!has(&m.drawn(&env), "getfc"), "not known yet");
+    offers(&mut m, &env, Vec::new());
+    assert!(!has(&m.drawn(&env), "getfc"), "nobody has one");
+    // a weather plugin may have been added since: the page asks anew
+    press(&mut m, &env, "back");
+    open(&mut m, &env, "wind");
+    m.forecast_sync(&env, 5_000_001);
+    assert!(m.forecast().pending());
+    m.forecast().asked(Ok(2), 5_000_001);
+    // one that did not answer may have one
+    m.forecast().offers(2, false, 1, Vec::new());
+    assert!(has(&m.drawn(&env), "getfc"));
+}
+
+#[test]
+fn with_wind_by_hand_the_wind_page_asks_too() {
+    let env = no_wind();
+    let mut m = going(&env);
+    open(&mut m, &env, "wind");
+    pick(&mut m, &env, "winds", "hand");
+    offers(&mut m, &env, Vec::new());
+    assert!(!has(&m.drawn(&env), "getfc"));
+    press(&mut m, &env, "back");
+    open(&mut m, &env, "wind");
+    m.forecast_sync(&env, 5_000_001);
+    assert!(m.forecast().pending());
+}
