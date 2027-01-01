@@ -284,8 +284,7 @@ fn set_panel(env: &Env) {
 }
 
 /// Asks the app for a forecast if an ask is due. Asks are at least a second
-/// apart: a change sooner than that is waited for here, once, and the ask is
-/// for what the plan is then.
+/// apart: one that comes sooner waits here for the rest of that second.
 fn ask_forecast(env: &Env) {
     let Some(wait_ms) = MODEL.with(|m| m.borrow_mut().forecast().wait_ms(now_ms())) else {
         return;

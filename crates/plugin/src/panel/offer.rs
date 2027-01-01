@@ -215,8 +215,15 @@ impl Model {
         let best = env
             .all_winds()
             .map(|f| (Lack::rank(judge(f, &self.plan, env)), f))
-            // of equals the first, which is the newest run
-            .min_by_key(|(rank, f)| (*rank, std::cmp::Reverse(f.last_valid_ms)));
+            // of those that do, the newest run; of the others, the longest
+            .min_by_key(|(rank, f)| {
+                let by = if *rank == 0 {
+                    f.run_time_ms
+                } else {
+                    f.last_valid_ms
+                };
+                (*rank, std::cmp::Reverse(by))
+            });
         let mut after = now;
         if let Some((rank, f)) = best
             && rank < now

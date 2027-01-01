@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- A missing wind forecast is offered at the top of the plan: **Download** it
+  from a weather plugin without leaving Routing, or **Set by hand**. The Wind
+  page has **Get forecast**. Needs a Dhruva with forecasts between plugins.
 - A sailing boat can use its motor in light wind: **Use motor** on Your boat.
   The route's page says how long it is **Under motor**, and marks those legs.
 - Fixed: comparing routes could leave the panel stuck, and blank after a

@@ -750,10 +750,7 @@ fn a_new_forecast_shows_at_once_when_the_list_of_fields_changes() {
     assert!(has(&kit, "fclack"), "{:?}", ids(&kit));
     // a forecast arrives (the panel is not asked to redraw by anything else)
     seed(&mut kit);
-    assert!(
-        has(&kit, "fclack"),
-        "nothing redraws it by itself"
-    );
+    assert!(has(&kit, "fclack"), "nothing redraws it by itself");
     kit.fields_changed().unwrap();
     assert!(!has(&kit, "fclack"));
     let wind = line(&kit, "wind").unwrap();

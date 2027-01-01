@@ -500,6 +500,23 @@ fn request_wind(m: &Model, env: &Env) -> WindSpec {
 }
 
 #[test]
+fn of_two_that_do_the_trip_the_newer_run_is_used() {
+    let mut env = ready_env();
+    env.forecasts = vec![fc("short", "GFS", 1, 12)];
+    let mut m = offered(&env, far(), two());
+    m.act(&env, "fcget", UiAction::Press);
+    m.forecast().got(Ok(()));
+    env.forecasts = vec![
+        fc("short", "GFS", 1, 12),
+        fc("new", "ECMWF", 3, 96),
+        fc("old", "ICON", 30, 200),
+    ];
+    m.forecast_done();
+    m.forecast_sync(&env, W + 2_000);
+    assert_eq!(request_wind(&m, &env), WindSpec::Field("new".into()));
+}
+
+#[test]
 fn after_a_download_the_newest_stays_the_pick_when_it_does() {
     let mut env = no_wind();
     let mut m = downloading(&env);
