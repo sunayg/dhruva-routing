@@ -3,8 +3,9 @@
 //! be shown are sailed in 5-minute slices and then checked by the charts.
 
 use crate::anchor::{Wait, leaves};
+use crate::tacks::SinceTurn;
 use crate::{Chart, Stop};
-use isochrone::geo::{LatLon, gc_destination, gc_inverse};
+use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use isochrone::hazards::{Segment, SegmentClass};
 use isochrone::motion::{Helm, LegEnd, Motion, Refusal, Sailed};
 use isochrone::weather::Coverage;
@@ -110,6 +111,11 @@ pub enum Unproved {
     },
     Stop(Stop),
 }
+
+/// A short board between two turns is left here and there where tacks meet
+/// the next leg, and the sailor leaves it out. Two within this, nm, are a
+/// zigzag round the limits on the angle to the wind.
+const ODD_NM: f64 = 1.0;
 
 pub(crate) fn wrapped(p: LatLon) -> LatLon {
     let mut lon = p.lon_deg;
@@ -263,7 +269,9 @@ fn lie(
 }
 
 /// Sail `points` leaving at `depart_ms`, cutting legs longer than an hour,
-/// and have the charts check the legs that come of it.
+/// and have the charts check the legs that come of it. Tacks or gybes
+/// closer together than a boat can make them are refused, but for one pair
+/// in [`ODD_NM`].
 pub fn prove(
     points: &[LatLon],
     depart_ms: i64,
@@ -299,6 +307,8 @@ pub fn prove_with(
     let mut legs: Vec<ProvedLeg> = Vec::new();
     let mut time_ms = depart_ms;
     let mut helm = NO_HELM;
+    let mut since = SinceTurn::NONE;
+    let mut odd_nm = f64::INFINITY;
     let mut stays = Vec::new();
     let mut wait_seas = WaitSeas::default();
     for (i, &to) in points.iter().enumerate().skip(1) {
@@ -317,6 +327,7 @@ pub fn prove_with(
                 leave_ms,
             });
             (time_ms, helm) = (leave_ms, NO_HELM);
+            since = SinceTurn::NONE;
         }
         let sailed = sail(motion, from, wrapped(to), time_ms, helm)
             .map_err(|stuck| bad(stuck.at, legs.len() + stuck.done))?;
@@ -324,6 +335,16 @@ pub fn prove_with(
             return Err(bad(from, legs.len()));
         }
         for (end, leg) in sailed.parts {
+            let at = out[out.len() - 1];
+            if leg.sailed.motor_s > 0.0 {
+                since = SinceTurn::NONE;
+            } else if !since.sail(motion, (at, end), leg.depart_ms, leg.helm, leg.sailed.end) {
+                if odd_nm < ODD_NM {
+                    return Err(bad(at, legs.len()));
+                }
+                odd_nm = 0.0;
+            }
+            odd_nm += gc_distance_nm(at, end);
             out.push(end);
             legs.push(leg);
         }

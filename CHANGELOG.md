@@ -15,6 +15,8 @@
 - Set a **Downwind limit** for each sailing boat. Where a channel is too narrow
   to sail inside it, the route motors that stretch and says where. With **Use
   motor** off it never does: it says where the boat **Needs the motor**.
+- Tacks and gybes in a narrow channel are never closer together than a boat can
+  make them.
 - With **Use currents** on, a trip longer than the currents forecast goes on
   without them, and says from when, where it used to stop short.
 - Fixed: comparing routes could leave the panel stuck, and blank after a

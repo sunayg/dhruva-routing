@@ -13,7 +13,7 @@ use crate::{
     proof::{Proved, ProvedLeg, arrival_watched, sail, wrapped},
     prove_with, search,
     straighten::straighten_watched,
-    tacks::{Mended, best_boards, mend_watched},
+    tacks::{Mended, SinceTurn, best_boards, mend_watched},
     water::{enclosed, follow_wider, way_out},
 };
 use isochrone::budget::Budget;
@@ -749,6 +749,27 @@ fn settled(end: Result<End_, Stop>, spare: Option<End_>) -> Result<End_, Stop> {
     }
 }
 
+/// `since` once the boat has sailed through `points`. `None`: two turns are
+/// closer together than a boat can make them.
+fn turns_apart(
+    motion: &Motion,
+    from: LatLon,
+    points: &[LatLon],
+    depart_ms: i64,
+    helm: Helm,
+    mut since: SinceTurn,
+) -> Option<SinceTurn> {
+    let (mut at, mut time_ms, mut helm) = (from, depart_ms, helm);
+    for &to in points {
+        let leg = sail(motion, at, to, time_ms, helm).ok()?;
+        if !since.sail(motion, (at, to), time_ms, helm, leg.helm) {
+            return None;
+        }
+        (at, time_ms, helm) = (to, leg.time_ms, leg.helm);
+    }
+    Some(since)
+}
+
 /// A way for a motor boat, of which a sailing boat sails what it can.
 #[derive(Clone, Copy)]
 struct Aid<'a, 'm> {
@@ -1375,6 +1396,8 @@ impl Job<'_, '_> {
     ) -> Result<Option<Vec<LatLon>>, Stop> {
         let mut out = vec![way[0]];
         let (mut time_ms, mut helm) = (self.departure_ms, NO_HELM);
+        // how far it has sailed since the last turn
+        let mut since = SinceTurn::NONE;
         for w in way.windows(2) {
             // the parts of this leg still to go, the next one last
             let mut ahead = vec![w[1]];
@@ -1383,7 +1406,10 @@ impl Job<'_, '_> {
             while let Some(&to) = ahead.last() {
                 seen.cancelled()?;
                 let at = out[out.len() - 1];
-                if let Ok(leg) = sail(self.motion, at, to, time_ms, helm) {
+                if let Ok(leg) = sail(self.motion, at, to, time_ms, helm)
+                    && let Some(s) = turns_apart(self.motion, at, &[to], time_ms, helm, since)
+                {
+                    since = s;
                     out.push(to);
                     (time_ms, helm) = (leg.time_ms, leg.helm);
                     motored = None;
@@ -1398,7 +1424,9 @@ impl Job<'_, '_> {
                 };
                 if let Some(set) = best_boards(at, to, time_ms, helm, self.motion, chart)?
                     && took(set.time_ms) <= most_ms
+                    && let Some(s) = turns_apart(self.motion, at, &set.points, time_ms, helm, since)
                 {
+                    since = s;
                     out.extend(set.points);
                     (time_ms, helm) = (set.time_ms, set.helm);
                     motored = None;
@@ -1420,6 +1448,7 @@ impl Job<'_, '_> {
                     out.pop();
                 }
                 motored = Some((from, leave_ms, was));
+                since = SinceTurn::NONE;
                 out.push(to);
                 (time_ms, helm) = (leg.time_ms, leg.helm);
                 ahead.pop();

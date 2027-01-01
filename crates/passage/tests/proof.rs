@@ -5,7 +5,7 @@ mod common;
 
 use common::charts::{Answer, Box4, TestCharts, ll};
 use common::sky::{Ctl, HOUR_MS, Sky, T0, boat};
-use isochrone::geo::{LatLon, gc_distance_nm};
+use isochrone::geo::{LatLon, gc_destination, gc_distance_nm};
 use isochrone::hazards::{
     Cell, CheckOptions, Hazards, MaskRequest, Segment, SegmentCheck, SegmentClass,
 };
@@ -364,4 +364,39 @@ fn two_rocks_far_at_sea_need_one_extra_round() {
     println!("{tally:?}");
     reached_clear(&out, B, &charts);
     assert_eq!((tally.chart_failures, tally.fine), (1, 2), "{tally:?}");
+}
+
+/// A way dead downwind in small zigzags is no way round the downwind limit.
+#[test]
+fn turns_closer_together_than_a_boat_can_make_them_are_not_proved() {
+    let charts = TestCharts::open();
+    let cfg = boat();
+    let sky = Sky::steady(270.0, 14.0);
+    let motion = Motion::new(&cfg, &sky, Limits::Walls);
+    let free = CheckOptions {
+        min_depth_m: 0.0,
+        clearance_m: 0.0,
+    };
+    let zigzag = |boards: &[f64]| {
+        let mut points = vec![A];
+        for (i, &nm) in boards.iter().enumerate() {
+            let course = if i % 2 == 0 { 65.0 } else { 115.0 };
+            points.push(gc_destination(points[i], course, nm));
+        }
+        let mut chart = Chart::new(&charts, free, false);
+        prove(&points, T0, &motion, &mut chart)
+    };
+    assert!(zigzag(&[0.3, 0.3, 0.3, 0.3]).is_ok());
+    // one alone is left here and there, and costs no one the route
+    assert!(zigzag(&[0.3, 0.3, 0.02, 0.3]).is_ok());
+    // 35 m and 13 m, as once came out of a harbour
+    let harbour = [0.3, 0.019, 0.007, 0.019];
+    let odd = [0.3, 0.02, 0.3, 0.02, 0.3];
+    for short in [&harbour[..], &odd[..]] {
+        let proved = zigzag(short);
+        assert!(
+            matches!(proved, Err(Unproved::NotSailable { .. })),
+            "{proved:?}"
+        );
+    }
 }
