@@ -164,7 +164,7 @@ fn what_was_not_answered_is_not_kept() {
         kept: &kept,
     };
     let (a, b) = (ll(10.1, 60.1), ll(10.1, 60.15));
-    assert!(shut(chart(&through).leg(a, b, true)));
+    assert_eq!(chart(&through).leg(a, b, true), LegSays::NotAsked);
     assert_eq!(kept.bytes(), 0);
     sea.answer.set(Answer::Full);
     assert_eq!(chart(&through).leg(a, b, true), LegSays::Open);
@@ -256,9 +256,11 @@ fn near_the_ends_the_exact_check_decides() {
     // it does not open what the exact check refuses, or does not answer
     let (d, e) = (ll(10.1005, 60.097), ll(10.1005, 60.104));
     assert!(shut(c.leg(d, e, true)));
-    sea.answer.set(Answer::Short);
     let mut c = chart(&sea);
     c.ends(a, b);
+    assert_eq!(c.leg(a, b, false), LegSays::NotAsked);
+    assert_eq!(c.leg(a, b, true), LegSays::Open);
+    sea.answer.set(Answer::Short);
     assert!(shut(c.leg(a, b, true)));
 }
 
@@ -352,14 +354,14 @@ fn closed_strait_closes_the_hint() {
 }
 
 #[test]
-fn charts_that_never_answer_are_reported() {
+fn charts_that_never_answer_close_nothing() {
     let sea = TestCharts::open();
     sea.answer.set(Answer::Never);
     let (a, b) = (ll(18.9, 72.6), ll(18.9, 72.7));
     let mut hint = HintGrid::over(a, b, 1.0);
     hint.measure(a, b);
     let got = follow(&hint, &mut chart(&sea), &[a, b], 0);
-    assert_eq!(got, Err(Stop::NoAnswer));
+    assert_eq!(got, Ok(Vec::new()));
 }
 
 #[test]

@@ -158,6 +158,10 @@ impl Hazards for KeptBlocks<'_> {
         self.inner.check_segments(segments, options)
     }
 
+    fn keeps_out(&self, segment: &Segment) -> bool {
+        self.inner.keeps_out(segment)
+    }
+
     fn mask(&self, request: &MaskRequest) -> Option<Mask> {
         let key = key(request);
         if let Some(m) = self.kept.get(&key) {
@@ -179,6 +183,9 @@ pub(crate) const OPEN: u8 = 0;
 pub(crate) const LAND: u8 = 1;
 pub(crate) const CHECK: u8 = 2;
 pub(crate) const UNCHARTED: u8 = 3;
+/// The charts did not answer for the block: the search may pass, and the
+/// exact check decides.
+pub(crate) const NOT_KNOWN: u8 = 4;
 
 /// The two sizes of cell.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -281,7 +288,7 @@ pub enum LegSays {
         land: bool,
     },
     /// Nothing known shuts it, but a block or the exact check would be
-    /// needed, and asking was not allowed.
+    /// needed, and asking was not allowed, or the charts did not answer.
     NotAsked,
 }
 
@@ -298,8 +305,6 @@ pub struct Chart<'a> {
     held_bytes: u64,
     /// Coarse blocks to read however far from land: something failed there.
     must_read: BTreeSet<(i64, i64)>,
-    pub(crate) asked: u64,
-    pub(crate) answered: u64,
 }
 
 /// What a walk along a leg has found so far.
@@ -309,6 +314,8 @@ struct Walk {
     /// A cell in doubt near an end: the exact check decides.
     doubt: Option<LatLon>,
     unread: bool,
+    /// A cell of a block the charts did not answer.
+    unknown: bool,
 }
 
 /// A straight piece in cells of one size, and the cells it touches, in the
@@ -441,8 +448,6 @@ impl<'a> Chart<'a> {
             last: None,
             held_bytes: 0,
             must_read: BTreeSet::new(),
-            asked: 0,
-            answered: 0,
         }
     }
 
@@ -452,7 +457,12 @@ impl<'a> Chart<'a> {
         self.ends = Some((start, end));
     }
 
-    /// May a leg be sailed, as far as the mask says? With `ask` false the
+    /// Does a shape known by geometry forbid the leg? No chart is called.
+    pub(crate) fn keeps_out(&self, from: LatLon, to: LatLon) -> bool {
+        self.hazards.keeps_out(&Segment { from, to })
+    }
+
+    /// May a leg be sailed, as far as the shapes and the mask say? With `ask` false the
     /// charts are not called: the answer is from the blocks held, else
     /// [`LegSays::NotAsked`].
     pub fn leg(&mut self, from: LatLon, to: LatLon, ask: bool) -> LegSays {
@@ -463,6 +473,12 @@ impl<'a> Chart<'a> {
     }
 
     fn try_leg(&mut self, from: LatLon, to: LatLon, ask: bool) -> Result<LegSays, Stop> {
+        if self.keeps_out(from, to) {
+            return Ok(LegSays::Shut {
+                at: from,
+                land: false,
+            });
+        }
         let mut walk = Walk::default();
         let active = self.hazards.active();
         let followed = pieces(from, to, &mut |a, b| {
@@ -490,7 +506,11 @@ impl<'a> Chart<'a> {
             return Ok(LegSays::NotAsked);
         }
         let Some(doubt) = walk.doubt else {
-            return Ok(LegSays::Open);
+            return Ok(if walk.unknown {
+                LegSays::NotAsked
+            } else {
+                LegSays::Open
+            });
         };
         let check = self.exact(&[Segment { from, to }])?[0];
         Ok(match check.class {
@@ -524,6 +544,10 @@ impl<'a> Chart<'a> {
             }
             Some(OPEN) => true,
             Some(UNCHARTED) if !self.avoid_unknown => true,
+            Some(NOT_KNOWN) => {
+                walk.unknown = true;
+                true
+            }
             Some(CHECK) => {
                 // the piece in fine cells, those of this coarse one only
                 let per = FINE.per as f64;
@@ -545,6 +569,10 @@ impl<'a> Chart<'a> {
                         }
                         Some(OPEN) => true,
                         Some(UNCHARTED) if !self.avoid_unknown => true,
+                        Some(NOT_KNOWN) => {
+                            walk.unknown = true;
+                            true
+                        }
                         Some(CHECK) if self.near_end(FINE, x, y) => {
                             walk.doubt.get_or_insert(on_piece(a, b, FINE, x, y));
                             true
@@ -571,7 +599,7 @@ impl<'a> Chart<'a> {
     }
 
     /// What the mask says of a cell; `None` if its block is not held and may
-    /// not be asked for. A block the charts do not answer is all `check`.
+    /// not be asked for. A block the charts do not answer is all not known.
     pub(crate) fn cell(&mut self, level: Level, ix: i64, iy: i64, ask: bool) -> Option<u8> {
         let (id, at) = place(level, ix, iy);
         let n = match self.last {
@@ -586,7 +614,12 @@ impl<'a> Chart<'a> {
                 n
             }
         };
-        Some(code(&self.blocks[n as usize], at))
+        let cells = &self.blocks[n as usize];
+        Some(if cells.is_empty() {
+            NOT_KNOWN
+        } else {
+            code(cells, at)
+        })
     }
 
     fn read(&mut self, level: Level, id: Id) -> u32 {
@@ -595,7 +628,6 @@ impl<'a> Chart<'a> {
         let (south, west) = (line(id.2), line(id.1));
         let (north, east) = (line(id.2 + 1), line(id.1 + 1));
         let mask = if south >= -90.0 && north <= 90.0 {
-            self.asked += 1;
             self.hazards.mask(&MaskRequest {
                 south_deg: south,
                 west_deg: west,
@@ -617,15 +649,8 @@ impl<'a> Chart<'a> {
         } else {
             None
         };
-        let cells = match mask {
-            Some(m) => {
-                self.answered += 1;
-                pack(&m, level, id)
-            }
-            None => {
-                vec![0b1010_1010; (level.side * level.side) as usize / 4 + 1].into_boxed_slice()
-            }
-        };
+        // (an empty block: not answered)
+        let cells = mask.map_or_else(Box::default, |m| pack(&m, level, id));
         let size = cells.len() as u64 + 48;
         if self.held_bytes + size > CHART_BYTES {
             self.index.clear();

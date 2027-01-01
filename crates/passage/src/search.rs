@@ -33,6 +33,12 @@ pub trait Judge {
     fn maybe(&mut self, from: LatLon, to: LatLon) -> bool;
     /// Asked only when the point is taken.
     fn sure(&mut self, from: LatLon, to: LatLon) -> Verdict;
+    /// Cheap and exact: a shape forbids the leg
+    /// ([`isochrone::hazards::Hazards::keeps_out`]), so a shorter step may
+    /// do where this one does not.
+    fn keeps_out(&mut self, _from: LatLon, _to: LatLon) -> bool {
+        false
+    }
 }
 
 /// A [`Judge`]'s answer for one leg.
@@ -187,6 +193,8 @@ const LONGEST_STEP_H: f64 = 3.0;
 const OVER_COST: f64 = 5.0;
 /// The grid's distances run up to this much long.
 const GRID_TRUE: f64 = 0.97;
+/// A shape near by cuts the cells no smaller than for a step of this, nm.
+const SHAPE_NM: f64 = 0.1;
 /// Places this near are the same place, nm.
 const SAME_NM: f64 = 1e-3;
 
@@ -846,6 +854,8 @@ fn run(
         };
         let helm = point.helm();
         let step_nm = f64::from(point.step_nm);
+        // cut short to go round a shape, here or on the way here
+        let cut = point.step_nm < cx.step_nm(p) as f32;
 
         // one step from here, sailed and kept if it is the best for its cell
         let sail = |sailor: &mut Sailor,
@@ -873,7 +883,11 @@ fn run(
                     lat: guess.lat_deg as f32,
                     lon: wrap_180(guess.lon_deg) as f32,
                     t_s: guess_s as f32,
-                    step_nm: cx.step_nm(guess) as f32,
+                    step_nm: if cut {
+                        cx.step_nm(guess).min((2.0 * order.length_nm).max(SHAPE_NM))
+                    } else {
+                        cx.step_nm(guess)
+                    } as f32,
                     ..point
                 };
                 if cx.crosses(p, guess).is_none()
@@ -886,6 +900,7 @@ fn run(
                 }
             }
             let mut reached = None;
+            let mut short = cut;
             for part in [1.0, 0.5, 0.25] {
                 if hop && part < 1.0 {
                     break;
@@ -896,6 +911,15 @@ fn run(
                 };
                 match sailor.step(p, &here, first, leave_s, order, helm) {
                     Step::To(r) => {
+                        // into a shape: try shorter, to go round it
+                        let end = cx.crosses(p, r.to).map_or(r.to, |(at, _)| at);
+                        if !hop && judge.keeps_out(p, end) {
+                            short = true;
+                            if order.length_nm < SHAPE_NM {
+                                break;
+                            }
+                            continue;
+                        }
                         reached = Some(r);
                         break;
                     }
@@ -955,7 +979,13 @@ fn run(
                 step_nm: if at_goal {
                     0.0
                 } else {
-                    cx.step_nm(r.to) as f32
+                    // short steps keep to small cells too, and grow again
+                    let step = cx.step_nm(r.to);
+                    if short {
+                        step.min((2.0 * r.length_nm).max(SHAPE_NM)) as f32
+                    } else {
+                        step as f32
+                    }
                 },
                 side,
                 polar: first

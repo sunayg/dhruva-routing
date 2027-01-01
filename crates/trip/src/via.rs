@@ -8,10 +8,10 @@
 //! [`Hazards`] ([`WithCircles`]): a segment that touches it is land.
 
 use crate::Side;
-use crate::gate::{Frame, Gate, NM_PER_DEG, bearing_of, dir, lerp, mid_point, norm};
+use crate::gate::{Frame, Gate, bearing_of, dir, lerp, mid_point, norm};
 use isochrone::geo::{LatLon, gc_bearing_deg, gc_destination, gc_distance_nm, gc_inverse};
 use isochrone::hazards::{
-    Cell, CheckOptions, Hazards, Mask, MaskRequest, Segment, SegmentCheck, SegmentClass,
+    CheckOptions, Hazards, Mask, MaskRequest, Segment, SegmentCheck, SegmentClass,
 };
 use libm::sqrt;
 
@@ -132,6 +132,20 @@ pub struct WithCircles<'a> {
     pub circles: Vec<Circle>,
 }
 
+impl WithCircles<'_> {
+    /// Where the segment first enters a circle.
+    fn hit(&self, s: &Segment) -> Option<LatLon> {
+        self.circles
+            .iter()
+            .filter_map(|ci| ci.first_hit_at(s.from, s.to))
+            .fold(None, |m: Option<(f64, LatLon)>, h| match m {
+                Some(m) if m.0 <= h.0 => Some(m),
+                _ => Some(h),
+            })
+            .map(|(_, at)| at)
+    }
+}
+
 impl Hazards for WithCircles<'_> {
     /// True whenever there is a circle: the engine skips all checks of an
     /// inactive source, which would drop the circle.
@@ -150,15 +164,7 @@ impl Hazards for WithCircles<'_> {
             return out;
         }
         for (s, c) in segments.iter().zip(out.iter_mut()) {
-            let hit = self
-                .circles
-                .iter()
-                .filter_map(|ci| ci.first_hit_at(s.from, s.to))
-                .fold(None, |m: Option<(f64, LatLon)>, h| match m {
-                    Some(m) if m.0 <= h.0 => Some(m),
-                    _ => Some(h),
-                });
-            let Some((_, at)) = hit else { continue };
+            let Some(at) = self.hit(s) else { continue };
             // keep the host's answer if it fails earlier along the segment
             let host_first = (c.class == SegmentClass::Land)
                 .then_some(c.first_failure)
@@ -175,141 +181,18 @@ impl Hazards for WithCircles<'_> {
         out
     }
 
-    /// The caller's mask with every cell a circle touches turned to
-    /// `Check`, so a segment through a circle is never waved through as
-    /// open water. (`None` stays `None`: then every segment is checked.)
+    fn keeps_out(&self, segment: &Segment) -> bool {
+        self.hit(segment).is_some() || self.inner.keeps_out(segment)
+    }
+
+    /// The caller's, unpainted: the circles are told by geometry
+    /// ([`Hazards::keeps_out`]).
     fn mask(&self, request: &MaskRequest) -> Option<Mask> {
-        let mut m = base_mask(self.inner, request)?;
-        if self.circles.is_empty() {
-            return Some(m);
-        }
-        let cell = m.cell_deg();
-        // a cell's reach from its centre, nm: half its diagonal
-        let half_nm = 0.71 * cell * NM_PER_DEG;
-        for ci in &self.circles {
-            let reach_nm = ci.radius_nm + half_nm;
-            let reach_deg = reach_nm / NM_PER_DEG + cell;
-            let cos_lat = libm::cos(ci.center.lat_deg.clamp(-89.0, 89.0).to_radians()).max(0.01);
-            let lon_reach = reach_deg / cos_lat;
-            let row_lo = (((ci.center.lat_deg - reach_deg - m.south_deg()) / cell).floor())
-                .clamp(0.0, f64::from(m.rows()));
-            let row_hi = (((ci.center.lat_deg + reach_deg - m.south_deg()) / cell).floor() + 1.0)
-                .clamp(0.0, f64::from(m.rows()));
-            // the columns within the reach, the longitude taken the near
-            // way round (a mask may span the antimeridian)
-            let cols: Vec<u32> = (0..m.columns())
-                .filter(|&c| {
-                    let lon = m.west_deg() + (f64::from(c) + 0.5) * cell;
-                    wrap180(lon - ci.center.lon_deg).abs() <= lon_reach + cell
-                })
-                .collect();
-            for r in (row_lo as u32)..(row_hi as u32) {
-                for &c in &cols {
-                    let centre = LatLon {
-                        lat_deg: m.south_deg() + (f64::from(r) + 0.5) * cell,
-                        lon_deg: m.west_deg() + (f64::from(c) + 0.5) * cell,
-                    };
-                    if gc_distance_nm(centre, ci.center) <= reach_nm * 1.05 {
-                        close_cell(&mut m, c, r);
-                    }
-                }
-            }
-        }
-        Some(m)
+        self.inner.mask(request)
     }
 
     fn safety_depth_m(&self) -> Option<f64> {
         self.inner.safety_depth_m()
-    }
-}
-
-/// A mask over this is asked for a fine cell's worth of water: what it
-/// leaves `Check` is not asked about again in smaller cells, degrees.
-const COARSE_OVER_DEG: f64 = 0.002;
-
-/// The caller's mask. With no checks of its own to make (`inactive`) it has
-/// none, and everything is open until a circle or a gate closes it: with no
-/// mask at all the search would take every cell for closed.
-fn base_mask(inner: &dyn Hazards, request: &MaskRequest) -> Option<Mask> {
-    if inner.active() {
-        return inner.mask(request);
-    }
-    let cell = request.cell_deg;
-    let east = (request.east_deg - request.west_deg).rem_euclid(360.0);
-    let cells = |span: f64| (span / cell - 1e-6).ceil().max(1.0) as u32;
-    let columns = cells(east);
-    let rows = cells(request.north_deg - request.south_deg);
-    let mut m = Mask::new(request.south_deg, request.west_deg, cell, columns, rows).ok()?;
-    for row in 0..rows {
-        for column in 0..columns {
-            m.set(column, row, Cell::Open);
-        }
-    }
-    Some(m)
-}
-
-/// Close a band two cells deep on one side of a gate: ahead of it when
-/// `side` is 1, behind it when it is minus one. A coarse cell that only
-/// touches the line is closed too, to be asked for again in fine cells; a
-/// fine one only if all of it is on that side, so that a leg can end on the
-/// line or start from it.
-fn close_side(m: &mut Mask, g: &Gate, side: f64) {
-    let cell = m.cell_deg();
-    let cell_nm = cell * NM_PER_DEG;
-    let half_nm = 0.71 * cell_nm;
-    let from_nm = if cell > COARSE_OVER_DEG {
-        -half_nm
-    } else {
-        half_nm
-    };
-    let frame = Frame::new(g.a);
-    let (bx, by) = frame.xy(g.b);
-    let len = norm(bx, by);
-    if !(len > 1e-9 && len.is_finite()) {
-        return;
-    }
-    let (ux, uy) = (bx / len, by / len);
-    let (fx, fy) = dir(g.forward_deg);
-    let sign = if uy * -fx + ux * fy < 0.0 {
-        -side
-    } else {
-        side
-    };
-    let (nx, ny) = (-uy * sign, ux * sign);
-    for row in 0..m.rows() {
-        for column in 0..m.columns() {
-            let (x, y) = frame.xy(LatLon {
-                lat_deg: m.south_deg() + (f64::from(row) + 0.5) * cell,
-                lon_deg: m.west_deg() + (f64::from(column) + 0.5) * cell,
-            });
-            let (off, along) = (x * nx + y * ny, x * ux + y * uy);
-            if off > from_nm
-                && off <= from_nm + 2.0 * cell_nm + half_nm
-                && along >= -cell_nm
-                && along <= len + cell_nm
-            {
-                close_cell(m, column, row);
-            }
-        }
-    }
-}
-
-/// `Open` and `OpenUncharted` become `Check`; anything else stays.
-fn close_cell(m: &mut Mask, column: u32, row: u32) {
-    if matches!(m.get(column, row), Some(Cell::Open | Cell::OpenUncharted)) {
-        m.set(column, row, Cell::Check);
-    }
-}
-
-/// `d` taken into −180…180.
-fn wrap180(d: f64) -> f64 {
-    let x = libm::fmod(d, 360.0);
-    if x > 180.0 {
-        x - 360.0
-    } else if x < -180.0 {
-        x + 360.0
-    } else {
-        x
     }
 }
 
@@ -324,6 +207,21 @@ pub struct WithBarriers<'a> {
     /// the wrong way, as [`Gate::first_crossing`] counts it, is land too,
     /// so the engine only ever finds routes that cross them the right way.
     pub own: Vec<Gate>,
+}
+
+impl WithBarriers<'_> {
+    /// Where the segment first crosses a gate the wrong way.
+    fn hit(&self, s: &Segment) -> Option<LatLon> {
+        self.gates
+            .iter()
+            .filter_map(|g| g.back_crossing(s.from, s.to))
+            .chain(
+                self.own
+                    .iter()
+                    .filter_map(|g| g.wrong_way_crossing(s.from, s.to)),
+            )
+            .min_by(|x, y| gc_distance_nm(s.from, *x).total_cmp(&gc_distance_nm(s.from, *y)))
+    }
 }
 
 impl Hazards for WithBarriers<'_> {
@@ -341,19 +239,7 @@ impl Hazards for WithBarriers<'_> {
             return out;
         }
         for (s, c) in segments.iter().zip(out.iter_mut()) {
-            let Some(at) = self
-                .gates
-                .iter()
-                .filter_map(|g| g.back_crossing(s.from, s.to))
-                .chain(
-                    self.own
-                        .iter()
-                        .filter_map(|g| g.wrong_way_crossing(s.from, s.to)),
-                )
-                .min_by(|x, y| gc_distance_nm(s.from, *x).total_cmp(&gc_distance_nm(s.from, *y)))
-            else {
-                continue;
-            };
+            let Some(at) = self.hit(s) else { continue };
             let host_first = (c.class == SegmentClass::Land)
                 .then_some(c.first_failure)
                 .flatten()
@@ -369,18 +255,12 @@ impl Hazards for WithBarriers<'_> {
         out
     }
 
-    /// The cells on the side of a gate no leg may go to are turned from
-    /// `Open` to `Check`: behind it for [`WithBarriers::gates`], ahead of it
-    /// for the leg's own, which is searched to and must stay reachable.
+    fn keeps_out(&self, segment: &Segment) -> bool {
+        self.hit(segment).is_some() || self.inner.keeps_out(segment)
+    }
+
     fn mask(&self, request: &MaskRequest) -> Option<Mask> {
-        let mut m = base_mask(self.inner, request)?;
-        for g in &self.gates {
-            close_side(&mut m, g, -1.0);
-        }
-        for g in &self.own {
-            close_side(&mut m, g, 1.0);
-        }
-        Some(m)
+        self.inner.mask(request)
     }
 
     fn safety_depth_m(&self) -> Option<f64> {

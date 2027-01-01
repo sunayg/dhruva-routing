@@ -105,6 +105,8 @@ pub enum Answer {
     /// One answer too few; no mask.
     Short,
     /// Nothing, as a busy service that was given up on.
+    /// No mask, but every check.
+    NoMask,
     Never,
 }
 
