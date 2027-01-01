@@ -64,6 +64,27 @@ impl Model {
                 };
                 return another("to", &line);
             }
+            ProblemKind::NeedsMotor(at) => {
+                let to = self.plan.to_name.as_deref().unwrap_or(text::THAT_PLACE);
+                let mut c = vec![status("problem", Level::Warning, &text::only_by_motor(to))];
+                if let Some(Pos { lat_deg, lon_deg }) = at {
+                    let value = Some(Cell::Position(LatLon { lat_deg, lon_deg }));
+                    let at = UiRow {
+                        value,
+                        ..pick_row("m0", text::MOTOR_NEEDED, Vec::new(), false)
+                    };
+                    c.push(facts("motorAt", "", vec![at]));
+                }
+                c.push(caption("motorHow", text::ONLY_BY_MOTOR_HOW));
+                c.push(row(
+                    "btns",
+                    vec![
+                        btn("boat", text::YOUR_BOAT, ButtonStyle::Primary),
+                        btn("edit", text::CHANGE, ButtonStyle::Normal),
+                    ],
+                ));
+                return column("root", c);
+            }
             ProblemKind::BadEnd(end) => {
                 let id = match end {
                     BadEnd::Start => "from",

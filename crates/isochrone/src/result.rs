@@ -94,6 +94,9 @@ pub struct RoutePoint {
     /// The leg into this point was kept although its depth could not be
     /// checked (design §6.2: shown dashed, listed).
     pub depth_unchecked: bool,
+    /// The boat waited here at anchor: the point before is the arrival at
+    /// the same place, with no leg, and this is when it leaves.
+    pub anchored: bool,
     /// The classic `DataMask` bits of this point.
     pub data_mask: u32,
 }

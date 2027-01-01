@@ -204,3 +204,30 @@ fn a_step_kept_in_an_old_plan_changes_nothing() {
     assert_eq!(asked.status, "reached", "{}", asked.message);
     assert_eq!(asked.route, plain.route);
 }
+
+/// A mouth 4 m wide once the distance off is kept, dead downwind: with no
+/// room to gybe, only the motor gets through. Never with Use motor off.
+#[test]
+fn only_a_boat_that_may_motor_leaves_dead_downwind() {
+    let half = 0.101;
+    let h = host(vec![
+        land(-0.8, -0.8, 0.8, -0.6),
+        land(-0.8, 0.6, 0.8, 0.8),
+        land(-0.8, -0.8, -0.6, 0.8),
+        land(0.6, -0.8, 0.8, -half),
+        land(0.6, half, 0.8, 0.8),
+    ]);
+    let s = run(&h, &spec((0.0, 0.0), (3.0, 0.0), ""));
+    assert_eq!(s.status, "needs-motor", "{}", s.message);
+    assert!(s.route.is_empty() && s.draft.points.is_empty());
+    let at = s.needs_motor_at.expect("where");
+    let (_, east) = lat_lon(1.0, 0.0);
+    assert!(at.lon_deg > -5.0 && at.lon_deg < east, "{at:?}");
+
+    let motor = r#","motor":{"below_kn":3.0,"kn":5.0}"#;
+    let s = run(&h, &spec((0.0, 0.0), (3.0, 0.0), motor));
+    assert_eq!(s.status, "reached", "{}", s.message);
+    assert!(s.route.iter().any(|p| p.motor_needed && p.motor));
+    let sailed = s.route.iter().skip(1).filter(|p| !p.motor).count();
+    assert!(sailed > 0, "the rest is sailed");
+}

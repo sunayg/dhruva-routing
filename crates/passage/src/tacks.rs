@@ -43,13 +43,13 @@ pub enum Mended {
 }
 
 /// One set of boards.
-struct Boards {
+pub(crate) struct Boards {
     /// Where each board ends; the last is the goal.
-    points: Vec<LatLon>,
+    pub points: Vec<LatLon>,
     /// The parts the proof will check.
-    legs: Vec<Segment>,
-    time_ms: i64,
-    helm: Helm,
+    pub legs: Vec<Segment>,
+    pub time_ms: i64,
+    pub helm: Helm,
 }
 
 /// Where the boards have got to.
@@ -218,7 +218,7 @@ fn boards(
 }
 
 /// The soonest set of boards whose every leg the charts pass.
-fn best_boards(
+pub(crate) fn best_boards(
     from: LatLon,
     to: LatLon,
     depart_ms: i64,
@@ -285,6 +285,7 @@ pub fn tack(
         let mut points = vec![wrapped(from)];
         points.extend(set.points);
         Track {
+            waits: Vec::new(),
             points,
             depart_ms,
             arrival_ms: set.time_ms,

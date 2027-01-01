@@ -31,7 +31,7 @@ const CHART_BYTES: u64 = 16 << 20;
 const FORGET_DEG: f64 = 0.25;
 /// Near the start or the end the exact check may open a cell that the mask
 /// leaves in doubt.
-const END_NM: f64 = 1.0;
+pub(crate) const END_NM: f64 = 1.0;
 /// Farther than this from hint land, and a block more, nothing is read.
 const FAR_NM: f64 = 12.0;
 /// A leg is widened by this much when its cells are counted (about 2 m), so
@@ -39,6 +39,10 @@ const FAR_NM: f64 = 12.0;
 const WIDEN_DEG: f64 = 2e-5;
 /// Fewer thin cells in doubt than this in a block are a rock, not an edge.
 const LEAST_EDGE: usize = 8;
+/// The most exact answers one [`Chart`] keeps; past it they are dropped.
+const MOST_ASKED: usize = 50_000;
+/// What a kept answer takes: the leg, the answer and the table round them.
+const ASKED_BYTES: u64 = (size_of::<[u64; 4]>() + size_of::<SegmentCheck>() + 16) as u64;
 /// No leg is followed nearer the poles than this.
 const MOST_LAT_DEG: f64 = 85.0;
 /// A leg is cut into no more pieces than this.
@@ -296,8 +300,8 @@ pub enum LegSays {
 
 /// The charts as one leg of one route sees them.
 pub struct Chart<'a> {
-    hazards: &'a dyn Hazards,
-    options: CheckOptions,
+    pub(crate) hazards: &'a dyn Hazards,
+    pub(crate) options: CheckOptions,
     avoid_unknown: bool,
     ends: Option<(LatLon, LatLon)>,
     /// Some leg was refused, by the charts or a shape.
@@ -307,10 +311,16 @@ pub struct Chart<'a> {
     /// The block last looked in.
     last: Option<(Id, u32)>,
     held_bytes: u64,
+    /// Near an end, some water only the exact check could open.
+    doubted: bool,
     /// Blocks asked for so far.
     reads: u64,
     /// Coarse blocks to read however far from land: something failed there.
     must_read: BTreeSet<(i64, i64)>,
+    /// Exact answers for single legs, by [`leg_key`].
+    asked: HashMap<[u64; 4], SegmentCheck>,
+    /// The same charts asked for the anchoring depth.
+    pub(crate) deep: Option<Box<Chart<'a>>>,
 }
 
 /// What a walk along a leg has found so far.
@@ -322,6 +332,18 @@ struct Walk {
     unread: bool,
     /// A cell of a block the charts did not answer.
     unknown: bool,
+}
+
+/// What the walk along a leg comes to: an answer, or a cell in doubt that the
+/// exact check decides.
+enum Walked {
+    Says(LegSays),
+    InDoubt(LatLon),
+}
+
+/// A leg to the bit.
+fn leg_key(from: LatLon, to: LatLon) -> [u64; 4] {
+    [from.lat_deg, from.lon_deg, to.lat_deg, to.lon_deg].map(f64::to_bits)
 }
 
 /// A straight piece in cells of one size, and the cells it touches, in the
@@ -454,8 +476,11 @@ impl<'a> Chart<'a> {
             blocks: Vec::new(),
             last: None,
             held_bytes: 0,
+            doubted: false,
             reads: 0,
             must_read: BTreeSet::new(),
+            asked: HashMap::new(),
+            deep: None,
         }
     }
 
@@ -482,17 +507,81 @@ impl<'a> Chart<'a> {
         says
     }
 
+    /// Was there water in doubt near an end, where short steps may help?
+    pub(crate) fn doubted(&self) -> bool {
+        self.doubted
+    }
+
     /// Has any leg been refused?
     pub(crate) fn refused(&self) -> bool {
         self.refused
     }
 
+    /// What is said of refused legs goes back to what it was.
+    pub(crate) fn set_refused(&mut self, refused: bool) {
+        self.refused = refused;
+    }
+
+    /// Does the leg's answer hang on an exact check not yet made? With `ask`
+    /// false no block is read.
+    pub(crate) fn asks(&mut self, from: LatLon, to: LatLon, ask: bool) -> bool {
+        matches!(self.walk_leg(from, to, ask), Walked::InDoubt(_))
+            && !self.asked.contains_key(&leg_key(from, to))
+    }
+
+    /// Make the exact check of many legs in one call, and keep the answers
+    /// for [`Chart::leg`]. Nothing is kept of a short answer: each leg is
+    /// then asked alone.
+    pub(crate) fn ask_all(&mut self, legs: &[Segment]) {
+        if let Ok(answers) = self.exact(legs) {
+            for (s, check) in legs.iter().zip(answers) {
+                self.keep_answer(leg_key(s.from, s.to), check);
+            }
+        }
+    }
+
+    fn keep_answer(&mut self, key: [u64; 4], check: SegmentCheck) {
+        if self.asked.len() >= MOST_ASKED {
+            self.asked.clear();
+        }
+        self.asked.insert(key, check);
+    }
+
     fn try_leg(&mut self, from: LatLon, to: LatLon, ask: bool) -> Result<LegSays, Stop> {
+        let doubt = match self.walk_leg(from, to, ask) {
+            Walked::Says(says) => return Ok(says),
+            // the exact check would decide, and may not be asked
+            Walked::InDoubt(_) if !ask => return Ok(LegSays::NotAsked),
+            Walked::InDoubt(doubt) => doubt,
+        };
+        let key = leg_key(from, to);
+        let check = match self.asked.get(&key) {
+            Some(&check) => check,
+            None => {
+                let check = self.exact(&[Segment { from, to }])?[0];
+                self.keep_answer(key, check);
+                check
+            }
+        };
+        crate::trace::count(|| format!("exact {:?}", check.class));
+        Ok(match check.class {
+            SegmentClass::Clear => LegSays::Open,
+            SegmentClass::Unknown if !self.avoid_unknown => LegSays::Open,
+            class => LegSays::Shut {
+                at: check.first_failure.unwrap_or(doubt),
+                land: class == SegmentClass::Land,
+            },
+        })
+    }
+
+    /// The shapes and the mask along a leg.
+    fn walk_leg(&mut self, from: LatLon, to: LatLon, ask: bool) -> Walked {
+        let shut_here = Walked::Says(LegSays::Shut {
+            at: from,
+            land: false,
+        });
         if self.keeps_out(from, to) {
-            return Ok(LegSays::Shut {
-                at: from,
-                land: false,
-            });
+            return shut_here;
         }
         let mut walk = Walk::default();
         let active = self.hazards.active();
@@ -509,33 +598,19 @@ impl<'a> Chart<'a> {
             )
         });
         if followed.is_none() {
-            return Ok(LegSays::Shut {
-                at: from,
-                land: false,
-            });
+            return shut_here;
         }
         if let Some((at, land)) = walk.shut {
-            return Ok(LegSays::Shut { at, land });
+            return Walked::Says(LegSays::Shut { at, land });
         }
-        if walk.unread || (walk.doubt.is_some() && !ask) {
-            return Ok(LegSays::NotAsked);
+        if walk.unread {
+            return Walked::Says(LegSays::NotAsked);
         }
-        let Some(doubt) = walk.doubt else {
-            return Ok(if walk.unknown {
-                LegSays::NotAsked
-            } else {
-                LegSays::Open
-            });
-        };
-        let check = self.exact(&[Segment { from, to }])?[0];
-        Ok(match check.class {
-            SegmentClass::Clear => LegSays::Open,
-            SegmentClass::Unknown if !self.avoid_unknown => LegSays::Open,
-            class => LegSays::Shut {
-                at: check.first_failure.unwrap_or(doubt),
-                land: class == SegmentClass::Land,
-            },
-        })
+        match walk.doubt {
+            Some(doubt) => Walked::InDoubt(doubt),
+            None if walk.unknown => Walked::Says(LegSays::NotAsked),
+            None => Walked::Says(LegSays::Open),
+        }
     }
 
     /// One coarse cell of a leg. False: the leg is shut, look no farther.
@@ -589,6 +664,7 @@ impl<'a> Chart<'a> {
                             true
                         }
                         Some(CHECK) if self.near_end(FINE, x, y) => {
+                            self.doubted = true;
                             walk.doubt.get_or_insert(on_piece(a, b, FINE, x, y));
                             true
                         }
@@ -611,6 +687,17 @@ impl<'a> Chart<'a> {
             let east = (lon - p.lon_deg + 180.0).rem_euclid(360.0) - 180.0;
             NM_PER_DEG * hypot(lat - p.lat_deg, east * cos(lat.to_radians())) <= END_NM
         })
+    }
+
+    /// Does only the exact check open the water here, as far as is known
+    /// without reading?
+    pub(crate) fn tight(&mut self, at: LatLon) -> bool {
+        let cell = |v: f64| floor(v * FINE.per as f64) as i64;
+        let (x, y) = (cell(at.lon_deg), cell(at.lat_deg));
+        self.hazards.active()
+            && self.near_end(FINE, x, y)
+            && self.cell(COARSE, x.div_euclid(SPLIT), y.div_euclid(SPLIT), false) == Some(CHECK)
+            && self.cell(FINE, x, y, false) == Some(CHECK)
     }
 
     /// What the mask says of a cell; `None` if its block is not held and may
@@ -800,6 +887,9 @@ impl<'a> Chart<'a> {
         if !at.lat_deg.is_finite() || !at.lon_deg.is_finite() {
             return;
         }
+        if let Some(deep) = &mut self.deep {
+            deep.forget_near(at);
+        }
         for level in [COARSE, FINE] {
             let side = level.side as f64 / level.per as f64;
             let reach = ceil(FORGET_DEG / side) as i64;
@@ -831,9 +921,11 @@ impl<'a> Chart<'a> {
         self.hazards.active()
     }
 
-    /// The memory the blocks hold.
+    /// The memory the blocks and the kept answers hold.
     pub fn bytes(&self) -> u64 {
         self.held_bytes
+            + self.asked.len() as u64 * ASKED_BYTES
+            + self.deep.as_ref().map_or(0, |d| d.held_bytes)
     }
 }
 

@@ -154,6 +154,7 @@ fn every_page_asks_to_be_on_the_chart_only_while_open() {
         status: "blocked".into(),
         message: "No way through".into(),
         detail: None,
+        at: None,
     };
     m.finish(false, &[miss], false);
     pages.push(("problem", m.drawn(&ready_env())));

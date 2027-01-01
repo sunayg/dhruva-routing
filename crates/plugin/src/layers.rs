@@ -335,7 +335,10 @@ fn lines(
 /// could not be checked, that line is dashed in `caution` and the checked
 /// stretches lie solid on it.
 fn route_lines(f: &Found, width_mm: f32) -> Vec<Feature> {
-    let route = &f.summary.route;
+    // a wait is no leg: the line goes through its place once
+    let points = f.summary.route.iter().filter(|p| !p.anchored);
+    let route: Vec<RoutePt> = points.cloned().collect();
+    let route = &route;
     if route.len() < 2 {
         return Vec::new();
     }
@@ -426,13 +429,23 @@ fn along(route: &[RoutePt], k: f64) -> Option<WitLatLon> {
 fn boat(route: &[RoutePt], out: &mut Vec<TimedFeature>) {
     let legs = leg_nm(route);
     let step = BOAT_STEP_NM.max(legs.iter().sum::<f64>() / MAX_BOAT_PLACES);
+    let course_of = |a: &RoutePt, b: &RoutePt| {
+        let east = ((b.lon_deg - a.lon_deg + 540.0).rem_euclid(360.0) - 180.0)
+            * a.lat_deg.to_radians().cos();
+        east.atan2(b.lat_deg - a.lat_deg).to_degrees()
+    };
+    // at anchor the boat keeps the heading it came in on (before any leg,
+    // the one it will leave on)
+    let first = route.windows(2).find(|w| !w[1].anchored);
+    let mut heading = first.map_or(0.0, |w| course_of(&w[0], &w[1]));
     for (i, (w, nm)) in route.windows(2).zip(&legs).enumerate() {
         let (a, b) = (&w[0], &w[1]);
         let ms = b.time_ms - a.time_ms;
         let n = ((nm / step).ceil() as i64).clamp(1, ms.max(1));
-        let course = ((b.lon_deg - a.lon_deg + 540.0).rem_euclid(360.0) - 180.0)
-            * a.lat_deg.to_radians().cos();
-        let course = course.atan2(b.lat_deg - a.lat_deg).to_degrees();
+        if !b.anchored {
+            heading = course_of(a, b);
+        }
+        let course = heading;
         for k in 0..n {
             let from_ms = a.time_ms + ms * k / n;
             // the last place of all is also the moment of arriving

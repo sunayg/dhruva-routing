@@ -1213,6 +1213,7 @@ version = "0.1.0"
 dependencies = [
  "isochrone",
  "libm",
+ "polar",
 ]
 
 [[package]]
@@ -1911,6 +1912,7 @@ dependencies = [
  "dhruva-plugin-sdk",
  "dhruva-s57",
  "isochrone",
+ "passage",
  "polar",
  "routing-plugin",
  "serde_json",

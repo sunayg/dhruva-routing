@@ -374,8 +374,19 @@ fn a_final_check_that_finds_land_gives_no_route_even_when_the_mask_lied() {
     );
     h.lying_mask = true;
     let s = run(&h, &uniform_w_spec("")).unwrap();
-    // the search proves every leg on the charts, so it gives up before the
-    // job's own last look (`land_found_by_the_second_look_is_no_route`)
+    // the search proves every leg on the charts: a way round it, or none
+    if s.status == "reached" {
+        for w in s.route.windows(2) {
+            for k in 0..=200 {
+                let part = f64::from(k) / 200.0;
+                let lat = w[0].lat_deg + (w[1].lat_deg - w[0].lat_deg) * part;
+                let lon = w[0].lon_deg + (w[1].lon_deg - w[0].lon_deg) * part;
+                let inside = (50.0..50.2).contains(&lat) && (-4.8..-4.5).contains(&lon);
+                assert!(!inside, "over the islet at {lat} {lon}");
+            }
+        }
+        return;
+    }
     assert!(
         matches!(s.status.as_str(), "blocked" | "no-way" | "route-unsafe"),
         "{}: {}",

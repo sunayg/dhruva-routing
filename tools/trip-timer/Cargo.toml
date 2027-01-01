@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 isochrone = { path = "../../crates/isochrone" }
+passage = { path = "../../crates/passage", features = ["trace"] }
 polar = { path = "../../crates/polar" }
 routing-plugin = { path = "../../crates/plugin" }
 # the same revision as the plugin's SDK

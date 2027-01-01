@@ -53,6 +53,12 @@ pub fn route_draft(s: &Summary, spec: &RunSpec) -> Option<DraftRoute> {
         .iter()
         .map(|p| {
             let name = match p.kind.as_str() {
+                // a wait at anchor is a stay too, wherever it is
+                _ if p.anchor => {
+                    let stay = trip::thin::format_stay(p.stay_s.unwrap_or(0));
+                    let at = p.name.as_deref().unwrap_or(trip::thin::ANCHOR_NAME);
+                    Some(text::stop_name(at, &stay))
+                }
                 "stop" => {
                     let stay = trip::thin::format_stay(p.stay_s.unwrap_or(0));
                     Some(text::stop_name(
@@ -91,6 +97,11 @@ pub fn route_draft(s: &Summary, spec: &RunSpec) -> Option<DraftRoute> {
     let note = match &s.over {
         Some(over) => format!("{} · {note}", over.line(spec)),
         None => note,
+    };
+    let note = if crate::job::motor_needed(&s.route).is_empty() {
+        note
+    } else {
+        format!("{} · {note}", text::MOTOR_NEEDED)
     };
     let mut note: String = note.chars().take(room).collect();
     note.push_str(" · ");

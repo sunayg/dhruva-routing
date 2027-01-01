@@ -29,6 +29,8 @@ impl DataMask {
     pub const GRIB_CURRENT: DataMask = DataMask(8);
     pub const NIGHT_TIME: DataMask = DataMask(64);
     pub const MOTOR_USED: DataMask = DataMask(128);
+    /// Motored for the way lies outside the boat's angles to the wind.
+    pub const MOTOR_NEEDED: DataMask = DataMask(512);
     /// Power boat: the profile has a wave table or wave limits but the
     /// weather has no wave height at the point. New; the classic has no
     /// power boats.
