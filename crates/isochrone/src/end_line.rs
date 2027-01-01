@@ -53,7 +53,7 @@ impl From<LatLon> for End {
 
 /// The flat-plane view of an end line.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct LineGeom {
+pub struct LineGeom {
     origin: LatLon,
     kx: f64,
     /// The unit vector along the line, and the unit normal pointing
@@ -73,7 +73,7 @@ struct Place {
 
 /// Where a leg crosses the line.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Crossing {
+pub struct Crossing {
     /// A fraction along the leg, 0…1.
     pub frac: f64,
     pub at: LatLon,

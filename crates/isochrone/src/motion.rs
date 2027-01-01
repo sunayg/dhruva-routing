@@ -17,7 +17,7 @@ use crate::boat_speed::{
 use crate::config::{BoatModel, Config, positive_degrees};
 use crate::geo::{LatLon, gc_destination, gc_inverse};
 use crate::position::{DataMask, PropagationError};
-use crate::weather::Weather;
+use crate::weather::{Coverage, Weather};
 use libm::{asin, cos, round, sin};
 
 /// The grace a leg gives the polar's range, degrees: the wind moves a
@@ -545,6 +545,21 @@ impl<'a> Motion<'a> {
     /// counted.
     pub fn top_speed_kn(&self) -> f64 {
         self.top_speed_kn
+    }
+
+    /// The angles to the wind the boat may be steered at, from and to: the
+    /// polar's range, or 0–180 for a power boat or a boat using its motor.
+    pub fn range_deg(&self) -> (f64, f64) {
+        match &self.cfg.boat {
+            BoatModel::Sail(_) if !self.cfg.use_motor => range(self.cfg),
+            _ => (0.0, 180.0),
+        }
+    }
+
+    /// Does the forecast reach this time? [`Motion::look`] does not ask:
+    /// a boat that needs no wind would go on for ever.
+    pub fn covers(&self, t_ms: i64) -> Coverage {
+        self.weather.covers(t_ms, self.cfg.currents)
     }
 
     /// Time lost in a tack or a gybe.

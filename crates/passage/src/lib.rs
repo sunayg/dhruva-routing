@@ -8,6 +8,20 @@
 
 mod hint;
 mod land;
+mod search;
 
 pub use hint::{Hint, HintGrid, Strip};
 pub use land::{Land, Res};
+pub use search::{Found, HintClear, Judge, Steps, Track, Verdict, Watch, search};
+
+/// Why a search or a chart check gave up before it had an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Cancelled,
+    TooBig {
+        needed_bytes: u64,
+        limit_bytes: u64,
+    },
+    /// The charts did not answer, or answered for the wrong number of legs.
+    NoAnswer,
+}
