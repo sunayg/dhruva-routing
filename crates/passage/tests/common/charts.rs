@@ -108,6 +108,11 @@ pub enum Answer {
     Never,
 }
 
+/// Nearer than `nm`? Latitude alone settles most, quickly.
+fn within(a: LatLon, b: LatLon, nm: f64) -> bool {
+    (a.lat_deg - b.lat_deg).abs() * NM_PER_DEG <= nm * 1.01 && near_nm(a, b) <= nm
+}
+
 pub struct TestCharts {
     pub coast: bool,
     /// Middle and radius, nm. Rocks are land, shoals shallow.
@@ -164,7 +169,7 @@ impl TestCharts {
 
     /// What is at `p`, keeping `by_nm` off everything.
     fn at(&self, p: LatLon, by_nm: f64) -> SegmentClass {
-        let circle = |&(m, r): &(LatLon, f64)| near_nm(m, p) <= r + by_nm;
+        let circle = |&(m, r): &(LatLon, f64)| within(m, p, r + by_nm);
         let coast = self.coast && {
             let d = by_nm / NM_PER_DEG;
             [(0.0, 0.0), (d, 0.0), (-d, 0.0), (0.0, d), (0.0, -d)]
@@ -205,12 +210,9 @@ impl TestCharts {
         let corner = near_nm(mid, ll(s, w)).max(near_nm(mid, ll(s + c, w)));
         let reach = corner + clear_nm;
         let points = [mid, ll(s, w), ll(s, w + c), ll(s + c, w), ll(s + c, w + c)];
-        let circle = |&(m, r): &(LatLon, f64)| near_nm(m, mid) <= r + reach;
+        let circle = |&(m, r): &(LatLon, f64)| within(m, mid, r + reach);
         let mut touched = self.rocks.iter().any(circle) || self.shoals.iter().any(circle);
-        let mut land = self
-            .rocks
-            .iter()
-            .any(|&(m, r)| near_nm(m, mid) + corner <= r);
+        let mut land = self.rocks.iter().any(|&(m, r)| within(m, mid, r - corner));
         for wall in &self.walls {
             let by = clear_nm / NM_PER_DEG;
             touched |= s < wall.2 + by

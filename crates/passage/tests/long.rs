@@ -15,14 +15,15 @@ fn round_india(seed: u64, shut: bool) {
     let mut charts = TestCharts::strewn(seed, area, 2000, 200);
     charts.coast = true;
     let (from, to) = (ll(18.8, 72.4), ll(13.1, 80.6));
-    let clear = |&(m, rad): &(LatLon, f64)| {
-        near_nm(m, from) > rad + 1.0 && near_nm(m, to) > rad + 1.0
-    };
+    let clear =
+        |&(m, rad): &(LatLon, f64)| near_nm(m, from) > rad + 1.0 && near_nm(m, to) > rad + 1.0;
     charts.rocks.retain(clear);
     charts.shoals.retain(clear);
     if shut {
         // from India to Sri Lanka
-        charts.walls.push(common::charts::Box4(9.1, 78.0, 9.12, 80.4));
+        charts
+            .walls
+            .push(common::charts::Box4(9.1, 78.0, 9.12, 80.4));
     }
     let sky = Sky {
         from_deg: 300.0,

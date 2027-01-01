@@ -6,11 +6,12 @@
 
 use crate::{
     Arrivals, BlockCache, Chart, Found, Hint, HintClear, HintGrid, Judge, KeptBlocks, LegSays,
-    Steps, Stop, Strip, Track, Unproved, Verdict, Watch, follow, fronts,
+    Steps, Stop, Strip, Track, Unproved, Verdict, Watch, fronts,
     proof::{Proved, arrival},
     prove, search,
     straighten::straighten_watched,
     tacks::{Mended, mend_watched},
+    water::follow_wider,
 };
 use isochrone::budget::Budget;
 use isochrone::config::{BoatModel, Config};
@@ -502,6 +503,7 @@ impl Job<'_, '_> {
         tally: &mut Tally,
     ) -> Result<Result<Track, End_>, Stop> {
         let mut closed = false;
+        let mut closings = 0;
         let mut follows = follows;
         let mut harbours = HARBOUR_NM.iter();
         let mut sketches = 0;
@@ -528,12 +530,13 @@ impl Job<'_, '_> {
                         return Ok(Ok(track));
                     }
                     seen.cancelled()?;
-                    let cells = follow(hint, chart, &track.points, 0)?;
+                    let cells = follow_wider(hint, chart, &track.points, 0, closings)?;
                     seen.chart.set(chart.bytes());
                     if cells.is_empty() {
                         return Ok(Ok(track));
                     }
                     closed = true;
+                    closings += 1;
                     for c in cells {
                         hint.close(c);
                     }

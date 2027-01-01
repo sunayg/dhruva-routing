@@ -363,6 +363,19 @@ pub fn follow(
     sketch: &[LatLon],
     from: usize,
 ) -> Result<Vec<u32>, Stop> {
+    follow_wider(hint, chart, sketch, from, 0)
+}
+
+/// [`follow`], looking twice as far round for each of `closings`: sketches
+/// that keep meeting the same long shore should not learn it bit by bit.
+pub(crate) fn follow_wider(
+    hint: &HintGrid,
+    chart: &mut Chart,
+    sketch: &[LatLon],
+    from: usize,
+    closings: u32,
+) -> Result<Vec<u32>, Stop> {
+    let least_half = (LEAST_HALF_DEG * f64::from(1u32 << closings.min(8))).min(MOST_HALF_DEG);
     let route = sketch.get(from..).unwrap_or(&[]);
     let (Some(&first), Some(&last)) = (sketch.first(), sketch.last()) else {
         return Ok(Vec::new());
@@ -416,7 +429,7 @@ pub fn follow(
             ];
         }
         let half =
-            (1.5 * (span[2] - span[0]).max(span[3] - span[1])).clamp(LEAST_HALF_DEG, MOST_HALF_DEG);
+            (1.5 * (span[2] - span[0]).max(span[3] - span[1])).clamp(least_half, MOST_HALF_DEG);
         let middle = ((span[0] + span[2]) / 2.0, (span[1] + span[3]) / 2.0);
         // the box holds the whole stretch, however long
         let cell = |v: f64| floor(v * COARSE.per as f64) as i64;
