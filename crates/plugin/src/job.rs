@@ -673,6 +673,9 @@ pub struct Done {
     pub used: Vec<String>,
     /// The search's isochrones, to keep with the route.
     pub lines: Vec<Front>,
+    /// The most memory the search counted as held, bytes (for the timing
+    /// tool).
+    pub peak_bytes: u64,
 }
 
 fn yes() -> bool {
@@ -1307,6 +1310,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
                 summary: s,
                 used: Vec::new(),
                 lines: Vec::new(),
+                peak_bytes: 0,
             });
         }
         Err(p @ WeatherProblem::Grid(_)) => return Err(Failure::internal(p.to_string())),
@@ -1341,6 +1345,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
                 summary: s,
                 used: weather.used.clone(),
                 lines: Vec::new(),
+                peak_bytes: 0,
             });
         }
         Err(e) => return Err(e.0.into()),
@@ -1367,6 +1372,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
             summary: s,
             used: weather.used.clone(),
             lines: Vec::new(),
+            peak_bytes: 0,
         });
     }
 
@@ -1619,5 +1625,11 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
         summary,
         used: weather.used.clone(),
         lines: reporter.kept_lines(),
+        peak_bytes: out
+            .legs
+            .iter()
+            .map(|l| l.work.peak_bytes)
+            .max()
+            .unwrap_or(0),
     })
 }
