@@ -10,7 +10,7 @@ use isochrone::weather::Coverage;
 
 /// No two points of a route are farther apart in time than this, ms.
 const LONGEST_MS: i64 = 3_600_000;
-pub(crate) const SLICE_S: f64 = 300.0;
+const SLICE_S: f64 = 300.0;
 /// Legs in one call of the charts.
 const BATCH: usize = 10_000;
 /// No route has more legs than this.
@@ -110,6 +110,8 @@ pub(crate) struct Stuck {
     pub tackable: bool,
     /// Parts sailed before it.
     pub done: usize,
+    /// What refused it; `None`: the forecast ends, or it is too long.
+    pub why: Option<Refusal>,
 }
 
 /// Sail the leg `from → to` as [`prove`] does.
@@ -130,17 +132,22 @@ pub(crate) fn sail(
     let mut ahead = vec![to];
     while let Some(&to) = ahead.last() {
         let done = leg.parts.len();
-        let stuck = |at, tackable| Stuck { at, tackable, done };
+        let stuck = |at, tackable, why| Stuck {
+            at,
+            tackable,
+            done,
+            why,
+        };
         let time_ms = leg.time_ms;
         if done + ahead.len() > MOST_LEGS || motion.covers(time_ms) != Coverage::Covered {
-            return Err(stuck(from, false));
+            return Err(stuck(from, false, None));
         }
         let sailed = match motion.leg(from, to, time_ms, SLICE_S, leg.helm) {
             LegEnd::Done(sailed) => sailed,
-            LegEnd::Turned { at, .. } => return Err(stuck(at, true)),
+            LegEnd::Turned { at, .. } => return Err(stuck(at, true, None)),
             LegEnd::Refused(why) => {
                 let tackable = matches!(why, Refusal::OutsideRange | Refusal::NoSpeed);
-                return Err(stuck(from, tackable));
+                return Err(stuck(from, tackable, Some(why)));
             }
         };
         let took_ms = sailed.arrival_ms.saturating_sub(time_ms);
@@ -150,13 +157,13 @@ pub(crate) fn sail(
             let parts = (took_ms / LONGEST_MS + 1).min(MOST_LEGS as i64) as u32;
             let first = wrapped(gc_destination(from, bearing, distance / f64::from(parts)));
             if first == from || first == to {
-                return Err(stuck(from, false));
+                return Err(stuck(from, false, None));
             }
             ahead.push(first);
             continue;
         }
         if motion.covers(sailed.arrival_ms) != Coverage::Covered {
-            return Err(stuck(from, false));
+            return Err(stuck(from, false, None));
         }
         ahead.pop();
         let proved = ProvedLeg {

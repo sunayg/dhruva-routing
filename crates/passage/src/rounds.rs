@@ -1513,7 +1513,8 @@ fn run(
                 first_failure: None,
                 complete: true,
             });
-            written(&cfg, weather, &motion, &proved, &mut out);
+            // (`motion` would refuse to say how a leg over a limit is sailed)
+            written(&cfg, weather, &counted, &proved, &mut out);
             *limited = limits_of(&proved);
             seen.fraction = 1.0;
             seen.say(proved.arrival_ms());

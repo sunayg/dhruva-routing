@@ -10,10 +10,10 @@
 
 use crate::Stop;
 use crate::hint::{Hint, HintGrid};
-use crate::proof::SLICE_S;
+use crate::proof::sail;
 use isochrone::end_line::{End, LineGeom};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
-use isochrone::motion::{Helm, LegEnd, Made, Motion, Refusal, Sea};
+use isochrone::motion::{Helm, Made, Motion, Refusal, Sea};
 use isochrone::weather::Coverage;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -505,6 +505,8 @@ struct Reached {
     length_nm: f64,
     pen_s: f64,
     current_kn: f64,
+    /// How the boat is sailing at the end, where the step was sailed.
+    end: Option<Helm>,
 }
 
 enum Step {
@@ -664,6 +666,7 @@ impl Sailor<'_, '_> {
         // error there is another tide farther on, and a leg that cannot be
         // held. Where the trip meets such a current, every step is sailed so.
         let mut t_s = t_s;
+        let mut sailed_end = None;
         let strongest = self
             .current_kn
             .max(here.current_kn)
@@ -671,14 +674,18 @@ impl Sailor<'_, '_> {
             .max(end.current_kn);
         if order.strict && strongest >= STRONG_KN {
             let leave_ms = self.time_ms(before_s);
-            match self.motion.leg(from, to, leave_ms, SLICE_S, helm) {
-                LegEnd::Done(s) => {
-                    t_s = before_s + s.arrival_ms.saturating_sub(leave_ms) as f64 / 1000.0;
+            match sail(self.motion, from, to, leave_ms, helm) {
+                Ok(s) => {
+                    t_s = before_s + s.time_ms.saturating_sub(leave_ms) as f64 / 1000.0;
+                    sailed_end = Some(s.helm);
                 }
-                LegEnd::Turned { .. } => return Step::Turned,
-                LegEnd::Refused(Refusal::OutsideRange | Refusal::NoSpeed) => return Step::Turned,
-                LegEnd::Refused(e) => {
-                    self.refuse(e);
+                Err(stuck) if stuck.tackable => return Step::Turned,
+                // the wind, a limit or the forecast's end
+                Err(stuck) => {
+                    self.forecast_ended |= stuck.why.is_none();
+                    if let Some(e) = stuck.why {
+                        self.refuse(e);
+                    }
                     return Step::No;
                 }
             }
@@ -705,6 +712,7 @@ impl Sailor<'_, '_> {
             length_nm: length,
             pen_s: OVER_COST * (t_s - leave_s) * over as f64 / 3.0,
             current_kn: end.current_kn,
+            end: sailed_end,
         })
     }
 }
@@ -918,7 +926,9 @@ fn run(
     let mut sailor = Sailor {
         motion,
         depart_ms,
-        current_kn: 0.0,
+        // (from the first step on, or those before the tide is met would
+        // arrive there at another time than the proof's)
+        current_kn: cx.steps.current_kn,
         forecast_ended: false,
         until_s: (last_covered_ms(motion, depart_ms) - depart_ms) as f64 / 1000.0,
         refused: false,
@@ -1036,12 +1046,12 @@ fn run(
         let cut = point.step_nm < cx.step_nm(p) as f32;
 
         // one step from here, sailed and kept if it is the best for its cell
-        let sail = |sailor: &mut Sailor,
-                    store: &mut Store,
-                    order: Order,
-                    hop: bool,
-                    judge: &mut dyn Judge,
-                    watch: &mut dyn Watch|
+        let step_to = |sailor: &mut Sailor,
+                       store: &mut Store,
+                       order: Order,
+                       hop: bool,
+                       judge: &mut dyn Judge,
+                       watch: &mut dyn Watch|
          -> Result<(), Stop> {
             let first = match sailor.make(&here, order, helm) {
                 Ok(first) => first,
@@ -1176,9 +1186,14 @@ fn run(
                         step as f32
                     }
                 },
-                side,
-                polar: first
-                    .polar
+                side: match r.end.and_then(|h| h.twa_deg) {
+                    Some(a) if a > 0.0 => 1,
+                    Some(a) if a < 0.0 => -1,
+                    _ => side,
+                },
+                polar: r
+                    .end
+                    .map_or(first.polar, |h| h.polar)
                     .and_then(|p| u8::try_from(p).ok())
                     .unwrap_or(point.polar),
                 at_goal,
@@ -1221,7 +1236,7 @@ fn run(
                 look_nm: cx.steps.look_nm,
             };
             let hop = matches!(cx.aim, Aim::Point(_));
-            sail(&mut sailor, &mut store, order, hop, judge, watch)?;
+            step_to(&mut sailor, &mut store, order, hop, judge, watch)?;
         }
 
         headings.clear();
@@ -1249,7 +1264,7 @@ fn run(
                 strict,
                 look_nm: cx.steps.look_nm,
             };
-            sail(&mut sailor, &mut store, order, false, judge, watch)?;
+            step_to(&mut sailor, &mut store, order, false, judge, watch)?;
         }
     }
 
