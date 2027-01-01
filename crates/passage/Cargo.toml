@@ -11,3 +11,4 @@ libm = "0.2"
 
 [dev-dependencies]
 polar = { path = "../polar" }
+trip = { path = "../trip" }

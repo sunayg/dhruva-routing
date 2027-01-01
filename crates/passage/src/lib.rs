@@ -9,10 +9,14 @@
 mod hint;
 mod land;
 mod search;
+mod strip;
+mod water;
 
 pub use hint::{Hint, HintGrid, Strip};
 pub use land::{Land, Res};
 pub use search::{Found, HintClear, Judge, Steps, Track, Verdict, Watch, search};
+pub use strip::{BlockCache, Chart, KeptBlocks, LegSays};
+pub use water::follow;
 
 /// Why a search or a chart check gave up before it had an answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
