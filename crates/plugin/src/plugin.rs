@@ -12,13 +12,18 @@ use crate::fields::{FieldSource, all_winds, covers, wind_choices, winds_at};
 use crate::forecast::{GetError, Offer, Refused};
 use crate::fronts::{self, Front, Fronts};
 use crate::gps;
-use crate::job::{BatchSpec, Done, Failure, ForecastInfo, Host, JobIo, Pos, RunSpec, run_batch};
+use crate::job::{
+    BatchSpec, Done, Failure, ForecastInfo, Host, JobIo, Pos, RunSpec, WindSpec, run_batch,
+};
 use crate::keep::{self, Boats, Files};
 use crate::layers::{self as lay, limit_features, picture, place_features, routes_buttons};
 use crate::limits::{Limits, run_min_depth_m};
 use crate::offers;
+use crate::open_file::{self, Kept};
+use crate::opened::OpenedFiles;
 use crate::panel::{Effect, Env, Miss, Model, OwnWind, SavedPlan, fit};
 use crate::routes::{Found, Routes};
+use crate::share_files::{self, Publish, Report, Sharing};
 use crate::state::ResultState;
 use crate::text;
 use crate::verdict::{Checker, Verdict};
@@ -58,6 +63,10 @@ thread_local! {
     static KEPT_PLAN: RefCell<Option<SavedPlan>> = const { RefCell::new(None) };
     /// What the charts said of the places picked.
     static CHECKER: RefCell<Checker> = RefCell::new(Checker::default());
+    /// The opened files in the field store.
+    static SHARING: RefCell<Sharing> = RefCell::new(Sharing::new());
+    /// An opened file still waits to go into the field store.
+    static SHARE_PENDING: Cell<bool> = const { Cell::new(false) };
     /// The weather fields the host was last asked to draw.
     static SHOWN: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
     /// The panel as last drawn knew where the boat is.
@@ -91,6 +100,10 @@ impl Files for StorageFiles {
     }
     fn remove(&self, name: &str) -> Result<(), String> {
         storage::remove(name).map_err(|e| format!("{e:?}"))
+    }
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        let all = storage::list().map_err(|e| format!("{e:?}"))?;
+        Ok(all.into_iter().map(|f| (f.name, f.size_bytes)).collect())
     }
 }
 
@@ -135,6 +148,228 @@ impl FieldSource for LiveFields {
     }
 }
 
+/// The field store, for publishing. A refusal over the limit on calls is
+/// not waited out: the rest goes on a later call.
+struct HostPublish;
+
+impl Publish for HostPublish {
+    fn list(&self) -> Result<Vec<fields::FieldInfo>, HostError> {
+        LiveFields.list_fields()
+    }
+    fn publish(
+        &self,
+        meta: &fields::FieldMeta,
+        grids: &[fields::Grid],
+    ) -> Result<String, HostError> {
+        fields::publish(meta, grids)
+    }
+    fn replace(
+        &self,
+        id: &str,
+        meta: &fields::FieldMeta,
+        grids: &[fields::Grid],
+    ) -> Result<(), HostError> {
+        fields::replace(id, meta, grids)
+    }
+    fn remove(&self, id: &str) -> Result<(), HostError> {
+        patiently(|| fields::remove(id))
+    }
+}
+
+/// How long a call may spend putting opened files into the field store:
+/// `init` has 5 s, any other quick call 2 s, and one part is always done.
+const SHARE_INIT: Duration = Duration::from_millis(1500);
+const SHARE_QUICK: Duration = Duration::from_millis(500);
+
+/// What came of publishing or taking out: a route that read a field of a
+/// file no longer kept is out of date.
+fn shared(r: &Report) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        for id in &r.gone {
+            s.field_dropped(id);
+        }
+    });
+    SHARE_PENDING.set(r.pending);
+    for name in &r.damaged {
+        let line = text::file_copy_damaged(name);
+        MODEL.with(|m| m.borrow_mut().set_note(Level::Warning, &line));
+    }
+}
+
+/// Lets go of ended files and puts into the field store what is missing of
+/// the others, for as long as `budget` allows (`None`: all of it). Gives the
+/// kept files as the panel lists them.
+fn share(budget: Option<Duration>) -> Vec<Kept> {
+    let wanted = MODEL.with(|m| m.borrow().wanted_file());
+    let files = StorageFiles;
+    let mut opened = OpenedFiles::load(&files);
+    let first: Vec<String> = wanted.into_iter().collect();
+    let started = Instant::now();
+    // the real time: a simulator's clock must not end a sailor's file
+    let r = SHARING.with(|s| {
+        s.borrow_mut()
+            .sync(&mut opened, &HostPublish, &first, now_ms(), &mut || {
+                budget.is_none_or(|b| started.elapsed() < b)
+            })
+    });
+    shared(&r);
+    kept_files(&opened)
+}
+
+fn kept_files(opened: &OpenedFiles) -> Vec<Kept> {
+    SHARING.with(|s| open_file::kept(opened, &s.borrow()))
+}
+
+/// Takes an opened file out of the folder, the store and the chart.
+fn remove_file(id: &str) {
+    let files = StorageFiles;
+    let mut opened = OpenedFiles::load(&files);
+    let r = SHARING.with(|s| {
+        s.borrow_mut()
+            .remove(&mut opened, &HostPublish, id, now_ms())
+    });
+    shared(&r);
+}
+
+/// The `open-file` job's host: the file window, progress and cancel.
+struct HostFile(files::PickedFile);
+
+impl open_file::Picked for HostFile {
+    fn name(&self) -> String {
+        self.0.name()
+    }
+    fn size_bytes(&self) -> u64 {
+        self.0.size_bytes()
+    }
+    fn read(&self, offset: u64, len: u64) -> Option<Vec<u8>> {
+        self.0.read(offset, len).ok()
+    }
+}
+
+/// With the panel's view of things as the job began, to draw it again.
+struct OpenJob(u64, Env);
+
+impl open_file::Watch for OpenJob {
+    fn progress(&mut self, fraction: Option<f32>, line: &str) {
+        let _ = patiently(|| jobs::progress(self.0, fraction, line));
+        MODEL.with(|m| m.borrow_mut().open_report(fraction, line));
+        set_panel(&self.1);
+    }
+    fn cancelled(&mut self) -> bool {
+        jobs::is_cancelled(self.0)
+    }
+}
+
+/// Starts the job; a routing run in the way is said.
+fn start_open() {
+    match jobs::start(offers::JOB_OPEN, &[]) {
+        Ok(job) => MODEL.with(|m| m.borrow_mut().open_started(job)),
+        Err(e) => {
+            let busy = matches!(e, HostError::Busy);
+            if !busy {
+                warn(format!("Cannot start the job: {e:?}"));
+            }
+            MODEL.with(|m| m.borrow_mut().start_refused(busy));
+        }
+    }
+}
+
+/// Picks a file, keeps it, publishes it and makes it the plan's wind.
+///
+/// Presses are not taken while this goes: they wait for its end, so a route
+/// asked for meanwhile is found with the new file.
+fn open_picked(job: u64) -> open_file::Outcome {
+    use open_file::Outcome;
+    let exts: Vec<String> = open_file::EXTENSIONS
+        .iter()
+        .map(|e| (*e).to_string())
+        .collect();
+    let picked = match files::pick_file(text::PICK_GRIB, &exts) {
+        Ok(Some(f)) => HostFile(f),
+        Ok(None) => return Outcome::Cancelled,
+        Err(e) => {
+            warn(format!("Cannot pick: {e:?}"));
+            return Outcome::NoPicker;
+        }
+    };
+    let mut watch = OpenJob(job, env_now());
+    let folder = StorageFiles;
+    let mut opened = OpenedFiles::load(&folder);
+    let outcome = open_file::open(&mut opened, &picked, now_ms(), &mut watch);
+    // the host lets go of the picked file, and the folder's list is read anew
+    drop(picked);
+    drop(opened);
+    let Outcome::Opened(done) = outcome else {
+        return outcome;
+    };
+    open_file::Watch::progress(&mut watch, Some(0.9), text::DRAWING_FILE);
+    let wanted = MODEL.with(|m| m.borrow().wanted_file());
+    let mut opened = OpenedFiles::load(&folder);
+    let (outcome, reports) = SHARING.with(|s| {
+        let s = &mut s.borrow_mut();
+        open_file::publish(&mut opened, s, &HostPublish, done, wanted, now_ms())
+    });
+    drop(opened);
+    reports.iter().for_each(shared);
+    let Outcome::Opened(mut done) = outcome else {
+        return outcome;
+    };
+    if done.wind && done.not_shared.is_none() {
+        done.away = !use_file(&done.id);
+    }
+    Outcome::Opened(done)
+}
+
+/// The plan uses the file just opened, if its wind reaches the start (or no
+/// start is known). False if it does not.
+fn use_file(id: &str) -> bool {
+    let Ok(listed) = list_winds() else {
+        return true;
+    };
+    let env = env_now();
+    let start = MODEL.with(|m| m.borrow().plan().from).or(env.boat_fix);
+    let reaches = start.is_none_or(|p| {
+        let at = GeoLatLon {
+            lat_deg: p.lat_deg,
+            lon_deg: p.lon_deg,
+        };
+        listed
+            .iter()
+            .filter(|f| f.meta.dataset == id)
+            .filter(|f| f.meta.quantity == fields::FieldQuantity::WindMps)
+            .any(|f| covers(&f.area, at))
+    });
+    let wind = start
+        .and_then(|p| wind_over(&listed, id, p))
+        .or_else(|| share_files::wind_of(&listed, id))
+        .map(|f| f.id.clone())
+        .and_then(|field| all_winds(&listed).into_iter().find(|c| c.field_id == field));
+    if let Some(wind) = wind.filter(|_| reaches) {
+        MODEL.with(|m| m.borrow_mut().use_wind(&ForecastInfo::from(&wind)));
+        keep_plan(&env_now());
+    }
+    reaches
+}
+
+/// The wind field of an opened file over `at`: across 180° it has two.
+fn wind_over<'a>(
+    listed: &'a [fields::FieldInfo],
+    file: &str,
+    at: Pos,
+) -> Option<&'a fields::FieldInfo> {
+    let at = GeoLatLon {
+        lat_deg: at.lat_deg,
+        lon_deg: at.lon_deg,
+    };
+    listed.iter().find(|f| {
+        f.publisher == share_files::ME
+            && f.meta.dataset == file
+            && f.meta.quantity == fields::FieldQuantity::WindMps
+            && covers(&f.area, at)
+    })
+}
+
 /// The forecasts on this device: the field store's, and no others. One its
 /// publisher deleted is gone here too.
 fn list_winds() -> Result<Vec<fields::FieldInfo>, HostError> {
@@ -157,6 +392,16 @@ fn drop_wind_copies() {
 /// What the panel needs now: the boat, the boats kept and the forecasts
 /// that cover the start. Best effort: a refusal is "none".
 fn env() -> Env {
+    env_with(share(Some(SHARE_QUICK)))
+}
+
+/// The same with nothing put into the field store first: while a file is
+/// being opened, what goes into it is the open job's to say.
+fn env_now() -> Env {
+    env_with(kept_files(&OpenedFiles::load(&StorageFiles)))
+}
+
+fn env_with(opened: Vec<Kept>) -> Env {
     let fix = patiently(nav::latest_fix).ok().flatten().map(gps_fix);
     // An old fix is not the boat's position, and only a simulated fix
     // brings its own clock (the engine keeps the last fix after a loss).
@@ -208,6 +453,37 @@ fn env() -> Env {
             route_winds = winds_at(list, at).iter().map(ForecastInfo::from).collect();
         }
     }
+    let mut file_fields = Vec::new();
+    if let Ok(list) = &listed {
+        let own = |f: &&fields::FieldInfo| {
+            f.publisher == share_files::ME && f.meta.quantity == fields::FieldQuantity::WindMps
+        };
+        let ids = list.iter().filter(own);
+        file_fields = ids
+            .map(|f| (f.id.clone(), f.meta.dataset.clone()))
+            .collect();
+        // With no start yet nothing covers it: an opened file is listed all
+        // the same, as the person chose it.
+        if start.is_none() {
+            for c in all_winds(list).iter().map(ForecastInfo::from) {
+                let kept = opened.iter().any(|k| k.id == c.dataset);
+                if c.publisher != share_files::ME || !kept {
+                    continue;
+                }
+                let on_time = list.iter().any(|f| {
+                    let times = &f.meta.valid_times_ms;
+                    f.id == c.field_id
+                        && times.first().is_some_and(|t| *t <= leave)
+                        && times.last().is_some_and(|t| *t >= leave)
+                });
+                if on_time {
+                    forecasts.push(c);
+                } else {
+                    other_times.push(c);
+                }
+            }
+        }
+    }
     let has = |q: fields::FieldQuantity| {
         let at = start.filter(|_| listed.is_ok());
         at.is_some_and(|at| {
@@ -244,6 +520,8 @@ fn env() -> Env {
         routes: ROUTES.with(|r| r.borrow().clone()),
         store_fields,
         bad: bad_places(&limits),
+        opened,
+        file_fields,
     }
 }
 
@@ -810,8 +1088,16 @@ fn route_ended(
     }
     STATE.with(|s| s.borrow_mut().finished(done.used.clone()));
     let spec = spec?;
-    let found =
+    let mut found =
         BOATS.with(|b| Found::of(spec.clone(), done.summary.clone(), &b.borrow(), now_ms()));
+    let wind = &done.summary.wind;
+    if found.wind_run_ms.is_some() && wind.publisher == share_files::ME {
+        let folder = StorageFiles;
+        let opened = OpenedFiles::load(&folder);
+        if let Some(o) = opened.get(&wind.dataset) {
+            found.from_file(o.model(), &o.name);
+        }
+    }
     let letter = ROUTES.with(|r| {
         let mut r = r.borrow_mut();
         let picked = r.picked().map(|f| f.letter);
@@ -892,7 +1178,9 @@ fn press(panel: &str, node: &str, action: UiAction, late: bool) {
         match e {
             // a job cannot start a job, and a press that old is not worth
             // a word about it
-            Effect::Start(_) | Effect::Again(..) | Effect::GetForecast(..) if late => {}
+            Effect::Start(_) | Effect::Again(..) | Effect::GetForecast(..) | Effect::OpenFile
+                if late => {}
+            Effect::OpenFile => start_open(),
             Effect::GetForecast(ask, offer) => get_forecast(ask, &offer),
             Effect::CancelForecast(ask) => cancel_forecast(ask),
             Effect::Start(batch) => start_compute(&batch, &[]),
@@ -911,6 +1199,7 @@ fn press(panel: &str, node: &str, action: UiAction, late: bool) {
                 }
             }
             Effect::PickBoat => pick_boat(),
+            Effect::RemoveFile(id) => remove_file(&id),
             Effect::ChooseBoat(b) => {
                 let chosen = BOATS.with(|x| x.borrow_mut().choose_spec(&StorageFiles, b));
                 if let Err(e) = chosen {
@@ -951,6 +1240,41 @@ fn press(panel: &str, node: &str, action: UiAction, late: bool) {
     show_limits(&env);
 }
 
+/// The request with each opened file's wind under the field id it has now:
+/// the store may have dropped it and taken it back since the press.
+fn current_winds(json: &str) -> String {
+    let Ok(mut batch) = serde_json::from_str::<BatchSpec>(json) else {
+        return json.to_string();
+    };
+    let Ok(listed) = HostPublish.list() else {
+        return json.to_string();
+    };
+    let mut changed = false;
+    for run in &mut batch.runs {
+        let WindSpec::Field(id) = &mut run.wind else {
+            continue;
+        };
+        if listed.iter().any(|f| f.id == *id) {
+            continue;
+        }
+        let now = SHARING.with(|s| {
+            let s = s.borrow();
+            let file = s.file_of(id)?;
+            wind_over(&listed, file, run.start)
+                .or_else(|| share_files::wind_of(&listed, file))
+                .map(|f| f.id.clone())
+        });
+        if let Some(now) = now {
+            *id = now;
+            changed = true;
+        }
+    }
+    if !changed {
+        return json.to_string();
+    }
+    serde_json::to_string(&batch).unwrap_or_else(|_| json.to_string())
+}
+
 struct Routing;
 
 impl Guest for Routing {
@@ -974,7 +1298,13 @@ impl Guest for Routing {
             MODEL.with(|m| m.borrow_mut().show_routes());
         }
         // From, To and the stops are as they were left.
-        if let Some(saved) = keep::load_plan(&files) {
+        let saved = keep::load_plan(&files);
+        // what the plan uses goes into the field store first
+        if let Some(saved) = &saved {
+            MODEL.with(|m| m.borrow_mut().restore_plan(saved.clone(), &[]));
+        }
+        share(Some(SHARE_INIT));
+        if let Some(saved) = saved {
             let winds: Vec<ForecastInfo> = list_winds()
                 .map(|l| all_winds(&l).iter().map(ForecastInfo::from).collect())
                 .unwrap_or_default();
@@ -1015,6 +1345,8 @@ impl Guest for Routing {
             Event::Fix(_) if MODEL.with(|m| m.borrow_mut().forecast().pending()) => {
                 set_panel(&env());
             }
+            // the rest of the opened files, a bit at a time
+            Event::Fix(_) if SHARE_PENDING.get() => show_all(),
             _ => {}
         }
     }
@@ -1056,6 +1388,10 @@ impl Guest for Routing {
             offers::JOB_COMPUTE => {
                 let spec = text_arg(&args, "spec")?;
                 let host = WasmHost::new(job);
+                // again before a run, if the store dropped one
+                SHARING.with(|s| s.borrow_mut().retry());
+                share(None);
+                let spec = &current_winds(spec);
                 keep::mark_running(&StorageFiles);
                 MODEL.with(|m| m.borrow_mut().start_run(job));
                 let runs =
@@ -1161,6 +1497,26 @@ impl Guest for Routing {
                 }
                 answer.map(Value::Text).map_err(|f| f.to_string())
             }
+            offers::JOB_OPEN => {
+                // started by a command, not a press on the panel
+                if MODEL.with(|m| m.borrow().opening().is_none()) {
+                    MODEL.with(|m| m.borrow_mut().open_started(job));
+                }
+                set_panel(&env_now());
+                let outcome = open_picked(job);
+                let env = env_now();
+                let with_wind = MODEL.with(|m| m.borrow().has_wind(&env));
+                let words: Vec<String> =
+                    outcome.says(with_wind).iter().map(|s| s.words()).collect();
+                let refused = matches!(outcome, open_file::Outcome::Refused { .. });
+                MODEL.with(|m| m.borrow_mut().open_ended(outcome));
+                show_all();
+                if refused {
+                    Err(words.join(" "))
+                } else {
+                    Ok(Value::Text(words.join(" ")))
+                }
+            }
             #[cfg(feature = "test-probe")]
             offers::JOB_TEST_GOLDEN => test_golden(&args),
             other => {
@@ -1178,7 +1534,11 @@ impl TimeGuest for Routing {
     // and a gone one is said. Nothing re-runs by itself (`jobs.start` is
     // refused here anyway).
     fn on_time_event(e: TimeEvent) {
+        // A field of an opened file that is still kept: the same forecast
+        // goes back or is there under the same content, nothing is stale.
+        let kept = |id: &str| SHARING.with(|s| s.borrow().file_of(id).is_some());
         let changed = match e {
+            TimeEvent::FieldReplaced(id) | TimeEvent::FieldDropped(id) if kept(&id) => true,
             // drawn again either way: the chart's wind may have gone
             TimeEvent::FieldReplaced(id) => {
                 STATE.with(|s| s.borrow_mut().field_replaced(&id));

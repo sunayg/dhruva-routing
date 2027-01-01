@@ -188,7 +188,7 @@ pub fn mobile_data(size: &str) -> String {
     format!("{size} mobile data")
 }
 pub const DOWNLOAD: &str = "Download";
-pub const ADD_WEATHER: &str = "Add or switch on a weather plugin to download one.";
+pub const ADD_WEATHER: &str = "Open a GRIB file, or add a weather plugin to download one.";
 pub const WEATHER_BUSY: &str = "The weather plugin is busy. Try again soon.";
 pub const TRY_AGAIN: &str = "Try again";
 pub const CANCEL: &str = "Cancel";
@@ -230,6 +230,120 @@ pub const CANNOT_START: &str = "Cannot start";
 pub const PICK_POLAR: &str = "Boat polar";
 pub const POLAR_BAD: &str = "Not a polar file";
 pub const POLAR_NOT_KEPT: &str = "Boat not saved";
+
+// ---- opened GRIB files (GRIB files design §2)
+/// After a text of why, or after [`file_ended`] and its time.
+pub const NOT_OPENED: &str = "Not opened.";
+pub fn file_damaged(name: &str) -> String {
+    format!("{name} is damaged, or not a GRIB file. {NOT_OPENED}")
+}
+/// Before the time cell of the file's end; [`NOT_OPENED`] comes after it.
+pub fn file_ended(name: &str) -> String {
+    format!("{name} ended")
+}
+pub fn file_too_big(name: &str) -> String {
+    let mb = crate::opened::MAX_FILE_BYTES >> 20;
+    format!("{name} is too big. {mb} MB is the most.")
+}
+pub fn file_too_much(name: &str) -> String {
+    format!("{name} holds too much. Try a smaller area or fewer days. {NOT_OPENED}")
+}
+pub fn file_not_read(name: &str) -> String {
+    format!("{name} could not be read. {NOT_OPENED}")
+}
+/// Before the time cell of the file's end; [`BEFORE_YOU_ARRIVE`] comes after.
+pub fn file_ends(name: &str) -> String {
+    format!("{name} ends")
+}
+pub const BEFORE_YOU_ARRIVE: &str = ", before you arrive";
+/// After the time cell of [`file_ended`].
+pub const THEN_NOT_OPENED: &str = ". Not opened.";
+/// Kept, but the permission to publish is not given.
+pub fn file_not_allowed(name: &str) -> String {
+    format!("{name} is kept. Allow Routing to draw your files to use it.")
+}
+/// Kept, but the field store would not take it.
+pub fn file_not_usable(name: &str) -> String {
+    format!("{name} is kept, but cannot be used.")
+}
+pub const OPEN_FILE: &str = "Open file";
+pub const PICK_GRIB: &str = "Open GRIB file";
+pub const NO_FILE_WINDOW: &str = "Cannot show the file window";
+pub fn opening_file(name: &str) -> String {
+    format!("Opening {name}")
+}
+pub const READING_FILE: &str = "Reading the forecast";
+pub const DRAWING_FILE: &str = "Adding it to the chart";
+/// Why Open file is off.
+pub const OPEN_OFF_ROUTE: &str = "A route is being found";
+/// Why Find route waits.
+pub const ROUTE_OFF_OPEN: &str = "A file is being opened";
+pub fn file_not_saved(name: &str) -> String {
+    format!("{name} could not be saved. {NOT_OPENED}")
+}
+/// A file opened before, whose copy was found damaged.
+pub fn file_copy_damaged(name: &str) -> String {
+    format!("The kept copy of {name} is damaged. Open the file again.")
+}
+pub fn file_nothing_useful(name: &str) -> String {
+    format!("{name} has no wind at 10 m, waves or currents. {NOT_OPENED}")
+}
+pub fn file_no_room(name: &str) -> String {
+    format!("No room for {name}. Remove a file first.")
+}
+pub fn file_device_full(name: &str) -> String {
+    format!("No room on this device for {name}. {NOT_OPENED}")
+}
+pub fn file_parts_unread(bad: usize, total: usize, name: &str) -> String {
+    format!("{bad} of {total} parts of {name} can't be read.")
+}
+fn with_what(with_wind: bool) -> &'static str {
+    if with_wind {
+        "Used with the wind you picked."
+    } else {
+        "Open one with wind too."
+    }
+}
+fn file_only(name: &str, what: &str, with_wind: bool) -> String {
+    format!("{name} has only {what}. {}", with_what(with_wind))
+}
+pub fn file_waves_currents(name: &str, with_wind: bool) -> String {
+    let then = with_what(with_wind);
+    format!("{name} has waves and currents, but no wind. {then}")
+}
+pub fn file_only_waves(name: &str, with_wind: bool) -> String {
+    file_only(name, "waves", with_wind)
+}
+pub fn file_only_currents(name: &str, with_wind: bool) -> String {
+    file_only(name, "currents", with_wind)
+}
+pub fn file_not_at_start(name: &str) -> String {
+    format!("{name} does not cover your start")
+}
+pub const YOUR_FILES: &str = "Your files";
+pub const NO_FILES: &str = "No files opened";
+pub fn files_opened(n: usize) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("{n} file{s} opened here")
+}
+/// What is in a file.
+pub fn file_holds(wind: bool, waves: bool, currents: bool) -> &'static str {
+    match (wind, waves, currents) {
+        (true, true, true) => "Wind, waves and currents",
+        (true, true, false) => "Wind and waves",
+        (true, false, true) => "Wind and currents",
+        (false, true, true) => "Waves and currents",
+        (false, true, false) => "Waves",
+        (false, false, true) => "Currents",
+        _ => WIND,
+    }
+}
+pub const NOT_AT_YOUR_START: &str = "Does not cover your start";
+pub const NOT_IN_USE_NO_ROOM: &str = "Not in use: no room. Remove another file.";
+pub const NOT_IN_USE: &str = "Not in use";
+pub const REMOVE_KEEPS_YOURS: &str = "Remove takes it out of Routing. Your own file stays.";
+pub const ENDS_BEFORE_YOU_ARRIVE: &str = "Before you arrive";
+pub const ONLY_PART: &str = "Only part of this trip";
 
 // ---- run
 pub const LOADING_WEATHER: &str = "Loading weather…";
@@ -671,7 +785,9 @@ pub fn hours_min(h: i64, m: i64) -> String {
 /// The model's own name: a source may go on, after " · ", with who made it,
 /// its licence and who served it. A page that uses it says those in full.
 pub fn short_model(source: &str) -> &str {
-    source.split(" · ").next().unwrap_or(source)
+    let model = source.split(" · ").next().unwrap_or(source);
+    // a file names the centre too; sailors know the model
+    model.strip_prefix("NCEP ").unwrap_or(model)
 }
 /// "ICON 06Z": the model and the hour of the run.
 pub fn forecast_name(model: &str, hour: i64) -> String {
@@ -1048,5 +1164,56 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
             "forecast_name_day",
             forecast_name_day("GFS 0.25°", "Wed", 6),
         ),
+        c("NOT_OPENED", NOT_OPENED),
+        ("file_damaged", file_damaged("damaged.grb2")),
+        ("file_ended", file_ended("last-week.grb2")),
+        ("file_too_big", file_too_big("world.grb2")),
+        ("file_too_much", file_too_much("world.grb2")),
+        ("file_not_saved", file_not_saved("gfs.grb2")),
+        ("file_not_read", file_not_read("gfs.grb2")),
+        ("file_ends", file_ends("gfs.grb2")),
+        c("BEFORE_YOU_ARRIVE", BEFORE_YOU_ARRIVE),
+        c("THEN_NOT_OPENED", THEN_NOT_OPENED),
+        ("file_not_allowed", file_not_allowed("gfs.grb2")),
+        ("file_not_usable", file_not_usable("gfs.grb2")),
+        c("OPEN_FILE", OPEN_FILE),
+        c("PICK_GRIB", PICK_GRIB),
+        c("NO_FILE_WINDOW", NO_FILE_WINDOW),
+        ("opening_file", opening_file("gfs.grb2")),
+        c("READING_FILE", READING_FILE),
+        c("DRAWING_FILE", DRAWING_FILE),
+        c("OPEN_OFF_ROUTE", OPEN_OFF_ROUTE),
+        c("ROUTE_OFF_OPEN", ROUTE_OFF_OPEN),
+        ("file_copy_damaged", file_copy_damaged("gfs.grb2")),
+        (
+            "file_waves_currents",
+            file_waves_currents("sea.grb2", false),
+        ),
+        (
+            "file_waves_currents_wind",
+            file_waves_currents("sea.grb2", true),
+        ),
+        ("file_nothing_useful", file_nothing_useful("rain.grb2")),
+        ("file_no_room", file_no_room("gfs.grb2")),
+        ("file_device_full", file_device_full("gfs.grb2")),
+        ("file_parts_unread", file_parts_unread(3, 40, "gfs.grb2")),
+        ("file_only_waves", file_only_waves("waves.grb2", false)),
+        ("file_only_waves_wind", file_only_waves("waves.grb2", true)),
+        ("file_only_currents", file_only_currents("tide.grb2", false)),
+        (
+            "file_only_currents_wind",
+            file_only_currents("tide.grb2", true),
+        ),
+        ("file_not_at_start", file_not_at_start("biscay.grb2")),
+        c("YOUR_FILES", YOUR_FILES),
+        c("NO_FILES", NO_FILES),
+        ("files_opened", files_opened(2)),
+        ("file_holds", file_holds(true, true, true).to_string()),
+        c("NOT_AT_YOUR_START", NOT_AT_YOUR_START),
+        c("NOT_IN_USE_NO_ROOM", NOT_IN_USE_NO_ROOM),
+        c("NOT_IN_USE", NOT_IN_USE),
+        c("REMOVE_KEEPS_YOURS", REMOVE_KEEPS_YOURS),
+        c("ENDS_BEFORE_YOU_ARRIVE", ENDS_BEFORE_YOU_ARRIVE),
+        c("ONLY_PART", ONLY_PART),
     ]
 }

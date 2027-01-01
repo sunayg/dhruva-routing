@@ -454,6 +454,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dhruva-grib"
+version = "0.2.0"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
+dependencies = [
+ "bzip2",
+ "fieldglass-aec",
+ "flate2",
+ "hayro-jpeg2000",
+ "serde",
+]
+
+[[package]]
 name = "dhruva-plugin-protocol"
 version = "0.1.0"
 source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
@@ -627,6 +639,15 @@ name = "fiat-crypto"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
+
+[[package]]
+name = "fieldglass-aec"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d80c8b03ac90eb721d78fc2d6a667756c27685fa61f2bdf1e9e128959bd310d4"
+dependencies = [
+ "thiserror",
+]
 
 [[package]]
 name = "find-msvc-tools"
@@ -826,6 +847,12 @@ checksum = "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae"
 dependencies = [
  "hashbrown 0.17.2",
 ]
+
+[[package]]
+name = "hayro-jpeg2000"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a290bb5f51468fc428edf8099674e85ce10fdf5257d9b3cc144a3b7eb94f1776"
 
 [[package]]
 name = "heapless"
@@ -1438,6 +1465,7 @@ checksum = "4e27ee8bb91ca0adcf0ecb116293afa12d393f9c2b9b9cd54d33e8078fe19839"
 name = "routing-plugin"
 version = "0.1.0"
 dependencies = [
+ "dhruva-grib",
  "dhruva-plugin-sdk",
  "isochrone",
  "libm",

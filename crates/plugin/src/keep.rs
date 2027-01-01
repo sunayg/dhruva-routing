@@ -20,6 +20,8 @@ pub trait Files {
     fn read(&self, name: &str) -> Result<Vec<u8>, String>;
     fn write(&self, name: &str, data: &[u8]) -> Result<(), String>;
     fn remove(&self, name: &str) -> Result<(), String>;
+    /// Every file's name and size.
+    fn list(&self) -> Result<Vec<(String, u64)>, String>;
     fn exists(&self, name: &str) -> bool {
         self.read(name).is_ok()
     }
@@ -54,6 +56,13 @@ impl Files for MemFiles {
     fn remove(&self, name: &str) -> Result<(), String> {
         self.0.borrow_mut().remove(name);
         Ok(())
+    }
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        let all = self.0.borrow();
+        Ok(all
+            .iter()
+            .map(|(n, d)| (n.clone(), d.len() as u64))
+            .collect())
     }
 }
 

@@ -55,7 +55,7 @@ impl Model {
         }
         let block = self.forecast_block(env);
         // with no wind at all, the block says what the Wind row would
-        let no_wind = !block.is_empty() && matches!(wind_of(plan, env), Wind::Needs);
+        let no_wind = self.lack(env).is_some() && matches!(wind_of(plan, env), Wind::Needs);
         c.extend(block);
         let from_name = match plan.from {
             None => Some(text::THE_BOAT),
@@ -101,7 +101,10 @@ impl Model {
         c.push(self.settings_rows(env, no_wind));
         // Find route is greyed out with its reason, not warned about after
         // a press.
-        let why = why_off(plan, env);
+        let why = match self.opening {
+            Some(_) => Some(text::ROUTE_OFF_OPEN.to_string()),
+            None => why_off(plan, env),
+        };
         let label = if kept {
             text::FIND_AND_COMPARE
         } else {

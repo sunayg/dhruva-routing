@@ -10,6 +10,8 @@
 # commit as the SDK dependency in crates/plugin/Cargo.toml, so the package
 # format always matches the API the plugin was built for. For a local copy of
 # dhruva-nav, set DHRUVA_NAV=<path to the checkout>.
+# ROUTING_ID=test.routing, set for both scripts, makes a test build that can be
+# installed beside the real one.
 # -k signs with a minisign secret key (minisign asks for its password on
 # standard input). The key is never read or copied by this script. With -k
 # and no -p, the package carries dhruva-nav's project public key
@@ -54,7 +56,10 @@ fi
 # plugin.toml has no [files] table here; the packer adds it.
 stage="$pack_dir/stage"
 rm -rf "$stage"; mkdir -p "$stage"
-cp plugin.toml "$stage/plugin.toml"
+id="${ROUTING_ID:-org.dhruva.routing}"
+sed "s/^id = .*/id = \"$id\"/" plugin.toml > "$stage/plugin.toml"
+# the wasm knows its own files in the store by this id
+grep -aqF "$id" "$wasm" || { echo "$wasm was not built for $id; run ROUTING_ID=$id scripts/build-plugin.sh" >&2; exit 1; }
 cp "$wasm" "$stage/plugin.wasm"
 
 # The packer writes <id>-<version>.dhruvaplugin in the current folder.

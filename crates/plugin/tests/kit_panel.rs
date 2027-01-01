@@ -1220,6 +1220,9 @@ fn each_result_is_kept_as_a_route_of_the_trip_and_clear_takes_them_all() {
 struct Folder<'a>(&'a std::path::Path);
 
 impl routing_plugin::keep::Files for Folder<'_> {
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        Ok(Vec::new())
+    }
     fn read(&self, name: &str) -> Result<Vec<u8>, String> {
         std::fs::read(self.0.join(name)).map_err(|e| e.to_string())
     }
@@ -2072,7 +2075,8 @@ fn a_busy_supplier_is_asked_again_when_the_fields_change() {
     assert_eq!(kit.supply_asks().len(), 2);
     kit.supply_offers(false, &[]).unwrap();
     assert!(
-        texts(&kit).contains(&"Add or switch on a weather plugin to download one.".to_string())
+        texts(&kit)
+            .contains(&"Open a GRIB file, or add a weather plugin to download one.".to_string())
     );
 }
 

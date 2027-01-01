@@ -46,6 +46,32 @@ fn from_the_design(name: &str) -> bool {
             "end_bad",
             // the approved clickable version of the route list
             "all_share",
+            // the table of the GRIB files design (§2)
+            "NOT_OPENED",
+            "file_damaged",
+            "file_too_big",
+            "file_nothing_useful",
+            "file_too_much",
+            "file_not_saved",
+            "file_not_read",
+            "file_not_allowed",
+            "file_not_usable",
+            // the ends of lines around a time cell
+            "BEFORE_YOU_ARRIVE",
+            "THEN_NOT_OPENED",
+            "file_copy_damaged",
+            "file_waves_currents",
+            "file_waves_currents_wind",
+            "file_no_room",
+            "file_device_full",
+            "file_parts_unread",
+            "file_only_waves",
+            "file_only_waves_wind",
+            "file_only_currents",
+            "file_only_currents_wind",
+            // the approved clickable version of the opened files
+            "NOT_IN_USE_NO_ROOM",
+            "REMOVE_KEEPS_YOURS",
         ]
         .contains(&name)
 }
@@ -100,7 +126,7 @@ fn the_approved_wording() {
     assert_eq!(t::covers_part("GFS"), "GFS covers only part of this trip");
     assert_eq!(
         t::ADD_WEATHER,
-        "Add or switch on a weather plugin to download one."
+        "Open a GRIB file, or add a weather plugin to download one."
     );
     assert_eq!(
         t::WEATHER_BUSY,
@@ -196,10 +222,75 @@ fn text_names_no_plugin_and_no_utc() {
     }
 }
 
+/// The table of the GRIB files design (§2). A time is a cell of its own, so
+/// "ended" is the text before it and the text after it.
+#[test]
+fn the_wording_of_opened_files() {
+    use routing_plugin::text as t;
+    for (got, want) in [
+        (
+            t::file_damaged("damaged.grb2"),
+            "damaged.grb2 is damaged, or not a GRIB file. Not opened.",
+        ),
+        (t::file_ended("last-week.grb2"), "last-week.grb2 ended"),
+        (t::NOT_OPENED.to_string(), "Not opened."),
+        (
+            t::file_too_big("world.grb2"),
+            "world.grb2 is too big. 48 MB is the most.",
+        ),
+        (
+            t::file_nothing_useful("rain.grb2"),
+            "rain.grb2 has no wind at 10 m, waves or currents. Not opened.",
+        ),
+        (
+            t::file_no_room("gfs.grb2"),
+            "No room for gfs.grb2. Remove a file first.",
+        ),
+        (
+            t::file_device_full("gfs.grb2"),
+            "No room on this device for gfs.grb2. Not opened.",
+        ),
+        (
+            t::file_parts_unread(3, 40, "gfs.grb2"),
+            "3 of 40 parts of gfs.grb2 can't be read.",
+        ),
+        (
+            t::file_only_waves("waves.grb2", false),
+            "waves.grb2 has only waves. Open one with wind too.",
+        ),
+        (
+            t::file_only_waves("waves.grb2", true),
+            "waves.grb2 has only waves. Used with the wind you picked.",
+        ),
+        (
+            t::file_only_currents("tide.grb2", false),
+            "tide.grb2 has only currents. Open one with wind too.",
+        ),
+        (
+            t::file_only_currents("tide.grb2", true),
+            "tide.grb2 has only currents. Used with the wind you picked.",
+        ),
+        (
+            t::file_not_at_start("biscay.grb2"),
+            "biscay.grb2 does not cover your start",
+        ),
+    ] {
+        assert_eq!(got, want);
+    }
+}
+
 #[test]
 fn no_way_with_no_distance_off_names_none() {
     assert_eq!(
         routing_plugin::text::no_way_to("Roscoff", 0.0),
         "No way found to Roscoff. The routes tried crossed land or shallow water."
     );
+}
+
+#[test]
+fn a_files_model_is_named_as_the_others_are() {
+    use routing_plugin::text::short_model;
+    assert_eq!(short_model("NCEP GFS"), "GFS");
+    assert_eq!(short_model("NCEP"), "NCEP");
+    assert_eq!(short_model("ICON · DWD"), "ICON");
 }

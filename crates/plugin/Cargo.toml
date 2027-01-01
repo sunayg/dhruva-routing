@@ -19,6 +19,8 @@ test-probe = []
 [dependencies]
 # The SDK, test kit and host are pinned by git rev to nav main (plugin API 0.2.0 with supply, the time bar hints and `fields` = `mine`).
 dhruva-plugin-sdk = { git = "https://github.com/sunayg/dhruva-nav", rev = "9086d692b6d02afc796560e08c6cde72667e65b9" }
+# The GRIB reader, a library built into the plugin.
+dhruva-grib = { git = "https://github.com/sunayg/dhruva-nav", rev = "9086d692b6d02afc796560e08c6cde72667e65b9" }
 isochrone = { path = "../isochrone" }
 passage = { path = "../passage" }
 polar = { path = "../polar" }
@@ -33,3 +35,4 @@ dhruva-plugin-host = { git = "https://github.com/sunayg/dhruva-nav", rev = "9086
 golden = { path = "../golden" }
 routing-plugin = { path = ".", features = ["test-probe"] }
 toml = "0.8"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

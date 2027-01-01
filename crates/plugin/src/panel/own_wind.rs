@@ -72,7 +72,11 @@ pub fn of_route(f: &Found, fields: Option<&[FieldInfo]>) -> Option<OwnWind> {
     let found = same_run
         .iter()
         .find(|w| w.dataset == used.dataset)
-        .or_else(|| same_run.iter().find(|w| has_all_of(f, w, fields)));
+        .or_else(|| {
+            // another opened file of the same model and run is another file
+            let mut others = same_run.iter().filter(|w| w.publisher != ME);
+            others.find(|w| has_all_of(f, w, fields))
+        });
     Some(found.map_or(OwnWind::Gone, |w| OwnWind::Only(Some(w.field_id.clone()))))
 }
 
@@ -117,7 +121,9 @@ impl Model {
             Wind::Forecast(f) => by_id(fields, &f.field_id),
             Wind::Hand => OwnWind::Only(None),
             // a plan with no wind of its own has nothing to hide another for
-            Wind::Calm | Wind::Gone | Wind::NotThen | Wind::Needs => OwnWind::AsItIs,
+            Wind::Calm | Wind::Gone | Wind::Away(_) | Wind::NotThen | Wind::Needs => {
+                OwnWind::AsItIs
+            }
         })
     }
 

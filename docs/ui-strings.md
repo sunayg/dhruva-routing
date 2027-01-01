@@ -23,12 +23,12 @@
 | 8 | LIMITS_UNREADABLE | Limits could not be read. Using the defaults. |
 | 2 | MOST_WIND | Most wind |
 | 2 | HIGHEST_WAVES | Highest waves |
-| 2 | TACK_TIME | Time for a tack |
-| 2 | GYBE_TIME | Time for a gybe |
-| 2 | DOWNWIND_LIMIT | Downwind limit |
+| 4 | TACK_TIME | Time for a tack |
+| 4 | GYBE_TIME | Time for a gybe |
 | 2 | USE_MOTOR | Use motor |
 | 4 | MOTOR_BELOW | Motor when slower than |
 | 3 | MOTOR_SPEED | Speed under motor |
+| 2 | DOWNWIND_LIMIT | Downwind limit |
 | 2 | USE_ANCHOR | Use anchor |
 | 3 | ANCHOR_DEPTH | Deepest to anchor |
 | 3 | OVER_SHORT | Over your limits |
@@ -93,8 +93,22 @@
 | 3 | mark_on_land | To: on land |
 | 3 | mark_too_shallow | To: too shallow |
 | 5 | mark_too_close | To: too close to land |
-| 10 | NO_WIND_HERE | No wind forecast here. Get one from a weather plugin. |
-| 2 | SET_BY_HAND | Set wind |
+| 6 | NO_FORECAST | No wind forecast for this trip |
+| 2 | forecast_ends | GFS ends |
+| 3 | BEFORE_LEAVE | before you leave |
+| 3 | BEFORE_ARRIVE | before you arrive |
+| 7 | covers_part | GFS covers only part of this trip |
+| 1 | ENDS_FIRST | Ends |
+| 4 | mobile_data | 2.9 MB mobile data |
+| 1 | DOWNLOAD | Download |
+| 12 | ADD_WEATHER | Open a GRIB file, or add a weather plugin to download one. |
+| 8 | WEATHER_BUSY | The weather plugin is busy. Try again soon. |
+| 2 | TRY_AGAIN | Try again |
+| 1 | CANCEL | Cancel |
+| 2 | downloading | Downloading GFS |
+| 1 | FORECAST_PAGE | Forecast |
+| 4 | from_plugin | From the Example plugin |
+| 2 | GET_FORECAST | Get forecast |
 | 3 | WIND_BY_HAND | Set by hand |
 | 4 | hand_wind | 12 kn from 225° |
 | 1 | ENDS | ends |
@@ -181,7 +195,6 @@
 | 7 | only_by_motor | No way to Roscoff under sail alone |
 | 9 | ONLY_BY_MOTOR_HOW | Turn on Use motor, or change the Downwind limit. |
 | 3 | anchor_mark | Anchor 4 h |
-| 3 | motor_for | Motor 2 h |
 | 3 | DEPTH_NOT_KNOWN | Depth not known |
 | 2 | FINDING_ROUTE | Finding route |
 | 3 | PICK_ANOTHER | Pick another place |
@@ -306,3 +319,45 @@
 | 3 | routes_found | 4 routes found |
 | 5 | area_to | GFS 06Z, north to 42°N |
 | 4 | forecast_name_day | GFS 0.25° Wed 06Z |
+| 2 | NOT_OPENED | Not opened. |
+| 10 | file_damaged | damaged.grb2 is damaged, or not a GRIB file. Not opened. |
+| 2 | file_ended | last-week.grb2 ended |
+| 9 | file_too_big | world.grb2 is too big. 48 MB is the most. |
+| 13 | file_too_much | world.grb2 holds too much. Try a smaller area or fewer days. Not opened. |
+| 7 | file_not_saved | gfs.grb2 could not be saved. Not opened. |
+| 7 | file_not_read | gfs.grb2 could not be read. Not opened. |
+| 2 | file_ends | gfs.grb2 ends |
+| 4 | BEFORE_YOU_ARRIVE | , before you arrive |
+| 3 | THEN_NOT_OPENED | . Not opened. |
+| 12 | file_not_allowed | gfs.grb2 is kept. Allow Routing to draw your files to use it. |
+| 7 | file_not_usable | gfs.grb2 is kept, but cannot be used. |
+| 2 | OPEN_FILE | Open file |
+| 3 | PICK_GRIB | Open GRIB file |
+| 5 | NO_FILE_WINDOW | Cannot show the file window |
+| 2 | opening_file | Opening gfs.grb2 |
+| 3 | READING_FILE | Reading the forecast |
+| 5 | DRAWING_FILE | Adding it to the chart |
+| 5 | OPEN_OFF_ROUTE | A route is being found |
+| 5 | ROUTE_OFF_OPEN | A file is being opened |
+| 11 | file_copy_damaged | The kept copy of gfs.grb2 is damaged. Open the file again. |
+| 13 | file_waves_currents | sea.grb2 has waves and currents, but no wind. Open one with wind too. |
+| 14 | file_waves_currents_wind | sea.grb2 has waves and currents, but no wind. Used with the wind you picked. |
+| 12 | file_nothing_useful | rain.grb2 has no wind at 10 m, waves or currents. Not opened. |
+| 8 | file_no_room | No room for gfs.grb2. Remove a file first. |
+| 9 | file_device_full | No room on this device for gfs.grb2. Not opened. |
+| 9 | file_parts_unread | 3 of 40 parts of gfs.grb2 can't be read. |
+| 9 | file_only_waves | waves.grb2 has only waves. Open one with wind too. |
+| 10 | file_only_waves_wind | waves.grb2 has only waves. Used with the wind you picked. |
+| 9 | file_only_currents | tide.grb2 has only currents. Open one with wind too. |
+| 10 | file_only_currents_wind | tide.grb2 has only currents. Used with the wind you picked. |
+| 6 | file_not_at_start | biscay.grb2 does not cover your start |
+| 2 | YOUR_FILES | Your files |
+| 3 | NO_FILES | No files opened |
+| 4 | files_opened | 2 files opened here |
+| 4 | file_holds | Wind, waves and currents |
+| 5 | NOT_AT_YOUR_START | Does not cover your start |
+| 8 | NOT_IN_USE_NO_ROOM | Not in use: no room. Remove another file. |
+| 3 | NOT_IN_USE | Not in use |
+| 10 | REMOVE_KEEPS_YOURS | Remove takes it out of Routing. Your own file stays. |
+| 3 | ENDS_BEFORE_YOU_ARRIVE | Before you arrive |
+| 5 | ONLY_PART | Only part of this trip |

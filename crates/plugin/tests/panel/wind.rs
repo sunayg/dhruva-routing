@@ -50,7 +50,7 @@ fn the_forecasts_have_their_age_and_end_and_hand_comes_last() {
     let env = env_fc(vec![fc("gfs", "GFS", 3), fc("icon", "ICON", 6)]);
     let m = on_the_page(&env);
     let t = m.drawn(&env);
-    assert_eq!(ids(&t), ["back", "winds", "note_saved"]);
+    assert_eq!(ids(&t), ["back", "winds", "openfile", "note_saved"]);
     let l = list(&t, "winds");
     // the back line names the page, so the list does not
     assert_eq!(button(&t, "back").label, "‹ Wind");
@@ -139,7 +139,14 @@ fn wind_by_hand_has_a_speed_and_a_direction() {
     let t = m.drawn(&env);
     assert_eq!(
         ids(&t),
-        ["back", "winds", "hand_kn", "hand_from", "note_saved"]
+        [
+            "back",
+            "winds",
+            "hand_kn",
+            "hand_from",
+            "openfile",
+            "note_saved"
+        ]
     );
     m.act(&env, "hand_kn", UiAction::SetNumber(15.0));
     m.act(&env, "hand_from", UiAction::SetNumber(360.0));

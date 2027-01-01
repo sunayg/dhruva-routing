@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- **Open file** on the plan and the Wind page: open a GRIB file you already
+  have and find routes with it, with or without a weather plugin. **Your
+  files** lists them, with **Remove**.
 - A sailing boat can be set to wait at anchor: **Use anchor** on Your boat.
   A route with a wait says how long it is at anchor, and marks where.
 - A missing wind forecast is offered at the top of the plan: **Download** it

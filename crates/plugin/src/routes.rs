@@ -26,6 +26,10 @@ pub struct Found {
     /// The boat's and the wind's names, as the person saw them.
     pub boat: String,
     pub wind: String,
+    /// The opened file that wind was from, when it names a model: `wind`
+    /// has the model's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind_file: Option<String>,
     /// The forecast's run, when a forecast was used.
     pub wind_run_ms: Option<i64>,
     pub found_ms: i64,
@@ -57,10 +61,25 @@ impl Found {
             spec,
             summary,
             wind,
+            wind_file: None,
             wind_run_ms,
             found_ms: now_ms,
             draft: None,
             saved: false,
+        }
+    }
+}
+
+impl Found {
+    /// The wind was an opened file's: named as the file and its model are,
+    /// also once the file is gone.
+    pub fn from_file(&mut self, model: Option<&str>, name: &str) {
+        match model {
+            Some(m) => {
+                self.wind = text::short_model(m).to_string();
+                self.wind_file = Some(name.to_string());
+            }
+            None => self.wind = name.to_string(),
         }
     }
 }
