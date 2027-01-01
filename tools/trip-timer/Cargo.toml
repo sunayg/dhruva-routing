@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Times real trips. Its own workspace: not in the plugin's build, not in CI.
+[package]
+name = "trip-timer"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[dependencies]
+isochrone = { path = "../../crates/isochrone" }
+polar = { path = "../../crates/polar" }
+routing-plugin = { path = "../../crates/plugin" }
+# the same revision as the plugin's SDK
+dhruva-plugin-sdk = { git = "https://github.com/sunayg/dhruva-nav", rev = "888b60431723919229043fd851a514607e2cfdd4" }
+dhruva-plugin-protocol = { git = "https://github.com/sunayg/dhruva-nav", rev = "888b60431723919229043fd851a514607e2cfdd4" }
+dhruva-engine = { git = "https://github.com/sunayg/dhruva-nav", rev = "888b60431723919229043fd851a514607e2cfdd4" }
+dhruva-charts = { git = "https://github.com/sunayg/dhruva-nav", rev = "888b60431723919229043fd851a514607e2cfdd4" }
+dhruva-core = { git = "https://github.com/sunayg/dhruva-nav", rev = "888b60431723919229043fd851a514607e2cfdd4" }
+dhruva-s57 = { git = "https://github.com/sunayg/dhruva-nav", rev = "888b60431723919229043fd851a514607e2cfdd4" }
+dhruva-cm93 = { git = "https://github.com/sunayg/dhruva-nav", rev = "888b60431723919229043fd851a514607e2cfdd4" }
+serde_json = "1"
+
+# the same optimisation for all, debug assertions off, as the plugin ships
+[profile.release]
+debug = false
