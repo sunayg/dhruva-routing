@@ -1742,6 +1742,7 @@ fn written(
             sail_plan_changed: into
                 .is_some_and(|l| l.helm.polar.is_some() && l.sailed.end.polar != l.helm.polar),
             depth_unchecked: into.is_some_and(|l| l.depth_unchecked),
+            anchored: false,
             data_mask: data.0,
         });
     }

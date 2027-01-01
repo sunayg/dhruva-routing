@@ -172,6 +172,9 @@ pub struct Config {
     pub use_motor: bool,
     pub motor_speed_threshold_kn: f64,
     pub motor_speed_kn: f64,
+    /// A sailing boat may wait at anchor where the charts show no more than
+    /// this, m; `None`: it never anchors. Only `passage` reads it.
+    pub anchor_deepest_m: Option<f64>,
     /// What the safety check is asked for (design §6.2). Only used when a
     /// [`Hazards`](crate::hazards::Hazards) other than `NoHazards` is given.
     pub hazard: HazardSettings,
@@ -258,6 +261,7 @@ impl Config {
             use_motor: false,
             motor_speed_threshold_kn: 2.0,
             motor_speed_kn: 5.0,
+            anchor_deepest_m: None,
             hazard: HazardSettings::default(),
         }
     }

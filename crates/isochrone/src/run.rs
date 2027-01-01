@@ -1927,6 +1927,7 @@ fn best_route(
             jibed: node.jibed,
             sail_plan_changed: node.sail_plan_changed,
             depth_unchecked: node.depth_unchecked,
+            anchored: false,
             data_mask: node.data_mask.0,
         });
     }
