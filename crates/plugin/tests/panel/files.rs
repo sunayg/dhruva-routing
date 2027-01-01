@@ -620,3 +620,25 @@ fn a_model_named_with_its_centre_alone_has_no_source_line() {
     let texts = all_texts(&t);
     assert!(!texts.iter().any(|x| x.contains("NCEP")), "{texts:?}");
 }
+
+#[test]
+fn a_gone_choice_does_not_hide_that_another_file_does_the_trip() {
+    let (a, b) = (
+        kept("file-a", "a.grb2", None),
+        kept("file-b", "b.grb2", None),
+    );
+    let mut env = with_files(vec![a, b]);
+    let mut m = going(&env);
+    open(&mut m, &env, "wind");
+    pick(&mut m, &env, "winds", "field:fld-file-a");
+    press(&mut m, &env, "back");
+    assert!(find(&m.drawn(&env), "fclack").is_none());
+    env = with_files(vec![kept("file-b", "b.grb2", None)]);
+    let t = m.drawn(&env);
+    assert!(find(&t, "fclack").is_none(), "{:?}", all_texts(&t));
+    assert_eq!(detail(&t, "settings", "wind"), "Forecast gone");
+    // with no other, it is asked for as before
+    env = with_files(vec![]);
+    let t = m.drawn(&env);
+    assert_eq!(status_text(&t, "fclack"), "No wind forecast for this trip");
+}

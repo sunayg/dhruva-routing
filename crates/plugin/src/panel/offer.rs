@@ -185,6 +185,8 @@ impl Model {
         match wind {
             Wind::Hand => None,
             Wind::Calm if !self.wanted => None,
+            // another here does the trip: the plan asks to choose again
+            Wind::Gone if !self.wanted && !self.no_forecast_does(env) => None,
             Wind::Calm | Wind::Needs | Wind::Gone => Some(Lack::NoWind),
             Wind::Away(k) => Some(Lack::Away(k)),
             Wind::Forecast(f) => judge(f, &plan, env),
