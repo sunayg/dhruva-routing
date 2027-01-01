@@ -2,7 +2,7 @@
 //! Task A12 (design §7.4): the engine crates must give the same bits on the
 //! host and in wasm, and must not read a clock or start a thread (the host
 //! sets the clock and the cancel flag). This scans `crates/{polar,isochrone,
-//! trip}/src` for what breaks that:
+//! trip,passage}/src` for what breaks that:
 //!
 //! - `std::time`, `std::thread`, `Instant`, `SystemTime`;
 //! - `mul_add` (fused multiply-add differs between targets);
@@ -70,7 +70,7 @@ fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 #[test]
 fn engine_sources_have_nothing_host_only() {
     let mut files = Vec::new();
-    for c in ["polar", "isochrone", "trip"] {
+    for c in ["polar", "isochrone", "trip", "passage"] {
         walk(&repo_root().join("crates").join(c).join("src"), &mut files);
     }
     assert!(files.len() > 10, "the scan found too few files");

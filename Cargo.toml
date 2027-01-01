@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/polar", "crates/isochrone", "crates/trip", "crates/golden", "crates/plugin", "tools/make-wgrid"]
+members = ["crates/polar", "crates/isochrone", "crates/trip", "crates/golden", "crates/plugin", "crates/passage", "tools/make-wgrid", "tools/make-landmap"]
 
 [workspace.package]
 edition = "2024"
@@ -16,4 +16,8 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.libm]
+opt-level = 2
+
+# The world-map tests walk millions of grid cells.
+[profile.dev.package.passage]
 opt-level = 2
