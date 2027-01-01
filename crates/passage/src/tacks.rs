@@ -8,7 +8,7 @@ use crate::search::last_covered_ms;
 use crate::{Chart, LegSays, Stop, Track};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use isochrone::hazards::{Segment, SegmentClass};
-use isochrone::motion::{Helm, Motion, Refusal};
+use isochrone::motion::{Helm, Made, Motion, Refusal};
 use libm::{cos, sin};
 
 /// The equal boards tried; `None`: each goes on until the chart or the other
@@ -16,8 +16,11 @@ use libm::{cos, sin};
 const SCHEMES: [Option<u32>; 5] = [Some(2), Some(4), Some(8), Some(16), None];
 /// No set has more boards than this.
 const MOST_BOARDS: usize = 150;
-/// The shortest of equal boards, nm.
-const LEAST_NM: f64 = 0.005;
+/// No board is shorter than this, nm: about four lengths of a 35 ft boat.
+pub(crate) const LEAST_NM: f64 = 0.025;
+/// ... nor than the boat sails in this part of the time a turn takes: it
+/// gets its speed back before it turns again.
+const TURN_PART: f64 = 0.5;
 /// The shortest board where the chart ends them, and how far short of
 /// closed it stops, nm.
 const LEAST_REACH_NM: f64 = 0.05;
@@ -28,6 +31,12 @@ const THERE_NM: f64 = 0.02;
 const SLIVER_NM: f64 = 0.05;
 /// Candidates in the first call of the exact check.
 const FIRST_ASKED: usize = 3;
+
+/// The least a boat sails between two tacks or gybes, nm.
+pub(crate) fn least_board_nm(motion: &Motion, made: &Made) -> f64 {
+    let turn_s = motion.turn_s(made.twa_deg);
+    LEAST_NM.max(TURN_PART * made.stw_kn * turn_s / 3600.0)
+}
 
 /// A route made sailable, or the stretch that cannot be.
 #[derive(Clone, Debug, PartialEq)]
@@ -157,10 +166,13 @@ fn boards(
         let motored = motion
             .hold(&sea, bearing, way.out.helm)
             .is_ok_and(|m| m.motor);
+        let mut least_nm = LEAST_NM;
         let (u, x) = if motored {
             (bearing, distance)
         } else {
-            let u = motion.best_vmg(&sea, toward, starboard)?.cog_deg;
+            let made = motion.best_vmg(&sea, toward, starboard)?;
+            least_nm = least_board_nm(motion, &made);
+            let u = made.cog_deg;
             let v = motion.best_vmg(&sea, toward, !starboard)?.cog_deg;
             // the way left is x along this board and y along the other
             let (b, ur, vr) = (bearing.to_radians(), u.to_radians(), v.to_radians());
@@ -171,10 +183,10 @@ fn boards(
             (u, distance * (sin(b) * cos(vr) - sin(vr) * cos(b)) / det)
         };
         let (len, least) = match equal {
-            _ if motored => (x, LEAST_NM),
-            Some(_) => (x / f64::from(left.div_ceil(2).max(1)), LEAST_NM),
-            None if x >= LEAST_REACH_NM => (way.reach(u, x), LEAST_REACH_NM),
-            None => (x, LEAST_REACH_NM),
+            _ if motored => (x, least_nm),
+            Some(_) => (x / f64::from(left.div_ceil(2).max(1)), least_nm),
+            None if x >= LEAST_REACH_NM => (way.reach(u, x), least_nm.max(LEAST_REACH_NM)),
+            None => (x, least_nm.max(LEAST_REACH_NM)),
         };
         if len.is_nan() || len < least {
             // nothing to gain on this tack: take the other
@@ -191,7 +203,7 @@ fn boards(
                     break;
                 };
                 // the wind moved: the board ends where it can't be held
-                if !stuck.tackable || gc_distance_nm(way.at, stuck.at) < LEAST_NM {
+                if !stuck.tackable || gc_distance_nm(way.at, stuck.at) < least_nm {
                     return None;
                 }
                 end = just_short(way.at, stuck.at);
