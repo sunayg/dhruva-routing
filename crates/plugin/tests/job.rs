@@ -375,24 +375,18 @@ fn a_final_check_that_finds_land_gives_no_route_even_when_the_mask_lied() {
     );
     h.lying_mask = true;
     let s = run(&h, &uniform_w_spec("")).unwrap();
-    assert_eq!(s.status, "route-unsafe", "{}", s.message);
+    // the search proves every leg on the charts, so it gives up before the
+    // job's own last look (`land_found_by_the_second_look_is_no_route`)
+    assert!(
+        matches!(s.status.as_str(), "blocked" | "no-way" | "route-unsafe"),
+        "{}: {}",
+        s.status,
+        s.message
+    );
     assert!(s.route.is_empty(), "a route through land is never offered");
-    assert!(s.arrival_ms.is_none());
-    assert!(
-        s.message.starts_with("Land or shallows near ")
-            && s.message.split_whitespace().count() <= 6,
-        "{}",
-        s.message
-    );
-    // the place is named, as degrees
-    assert!(
-        s.message.contains("°N") && s.message.contains("°W"),
-        "{}",
-        s.message
-    );
-    assert!(codes(&s).contains(&"route-hits-hazard"), "{:?}", s.warnings);
+    assert!(s.draft.points.is_empty() && s.arrival_ms.is_none());
     // a run that is not a result leaves the panel as it was
-    assert!(!s.is_result());
+    assert!(!s.is_result() && !s.is_offered());
 }
 
 #[test]
@@ -838,15 +832,35 @@ fn no_runs_or_seven_are_refused() {
 }
 
 #[test]
-fn every_route_of_a_comparison_asks_the_same_mask_blocks() {
+fn the_routes_of_a_comparison_do_not_ask_for_a_mask_block_twice() {
     let mut h = FakeHost::uniform_w();
     h.charts = Some(island_charts());
     let (d, _) = run_many(&h, &batch(&hourly(3)));
     assert_eq!(places(&d), [0, 1, 2]);
     let asked = h.mask_asked.borrow();
-    assert!(!asked.is_empty() && asked.len() % 3 == 0, "{}", asked.len());
-    let each: Vec<_> = asked.chunks(asked.len() / 3).collect();
-    assert!(each[0] == each[1] && each[0] == each[2]);
+    let once: std::collections::HashSet<_> = asked.iter().collect();
+    assert!(!asked.is_empty());
+    assert_eq!(once.len(), asked.len());
+}
+
+/// A cancel at any moment, early, late or on a later leg, never gives a
+/// route.
+#[test]
+fn a_cancel_at_any_chart_call_gives_no_route() {
+    let via = r#","via":[{"lat_deg":50.2,"lon_deg":-4.3}]"#;
+    let spec = uniform_w_spec(via);
+    let mut quiet = FakeHost::uniform_w();
+    quiet.charts = Some(island_charts());
+    assert_eq!(run(&quiet, &spec).unwrap().status, "reached");
+    for n in 1..=quiet.chart_calls.get() {
+        let mut h = FakeHost::uniform_w();
+        h.charts = Some(island_charts());
+        h.cancel_after_calls.set(Some(n));
+        let s = run(&h, &spec).unwrap();
+        assert_eq!(s.status, "cancelled", "call {n}: {}", s.message);
+        assert!(s.route.is_empty() && s.draft.points.is_empty(), "call {n}");
+        assert!(!s.is_offered(), "call {n}");
+    }
 }
 
 // ------------------------------------------------------- wind by hand, and none

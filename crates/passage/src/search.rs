@@ -147,6 +147,9 @@ pub trait Watch {
     /// After [`Watch::taken`]: `way(m)` is the way to the point numbered
     /// `m`, this one (`n`) or one given before in the same search.
     fn way(&mut self, _n: u32, _way: &dyn Fn(u32) -> Vec<LatLon>) {}
+    /// The search found no way: did the wind or a limit stop the boat
+    /// anywhere on it?
+    fn refused(&mut self, _by_the_boat: bool) {}
 }
 
 /// The sketch's [`Judge`]: a leg is open if it crosses no land and no closed
@@ -511,6 +514,16 @@ struct Sailor<'a, 'm> {
     /// The fastest current met, kn.
     current_kn: f64,
     forecast_ended: bool,
+    /// No wind, or over a limit, somewhere.
+    refused: bool,
+}
+
+/// Is this the wind, the sea or the boat's limits, not how it is steered?
+fn of_the_boat(why: Refusal) -> bool {
+    matches!(
+        why,
+        Refusal::NoWind | Refusal::OverLimit | Refusal::PowerLimit
+    )
 }
 
 impl Sailor<'_, '_> {
@@ -533,6 +546,7 @@ impl Sailor<'_, '_> {
             Err(e) => {
                 // no wind where it leaves from
                 self.forecast_ended |= e == Refusal::NoWind && t_s == 0.0;
+                self.refused |= of_the_boat(e);
                 None
             }
         }
@@ -578,7 +592,10 @@ impl Sailor<'_, '_> {
             Err(Refusal::OutsideRange | Refusal::NoSpeed) if order.strict => return Step::Turned,
             // the wind moved a little: keep the speed of the start
             Err(Refusal::OutsideRange) => first,
-            Err(_) => return Step::No,
+            Err(e) => {
+                self.refused |= of_the_boat(e);
+                return Step::No;
+            }
         };
         if !order.whole {
             length = length.min((LONGEST_STEP_H * made.sog_kn).max(0.75 * length));
@@ -826,6 +843,7 @@ fn run(
         depart_ms,
         current_kn: 0.0,
         forecast_ended: false,
+        refused: false,
     };
     // the hint cells of the points taken, one bit each
     let words = (cx.hint.cells() as usize).div_ceil(64);
@@ -937,8 +955,12 @@ fn run(
                     judge: &mut dyn Judge,
                     watch: &mut dyn Watch|
          -> Result<(), Stop> {
-            let Ok(first) = sailor.make(&here, order, helm) else {
-                return Ok(());
+            let first = match sailor.make(&here, order, helm) {
+                Ok(first) => first,
+                Err(e) => {
+                    sailor.refused |= of_the_boat(e);
+                    return Ok(());
+                }
             };
             // a change of side costs time
             let mut side = point.side;
@@ -1145,6 +1167,7 @@ fn run(
             }
         }
     }
+    watch.refused(sailor.refused);
     Ok(Found::None {
         nearest_nm,
         reached,

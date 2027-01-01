@@ -176,7 +176,8 @@ impl Control for Reporter<'_> {
         self.show_layer();
         let now = self.io.elapsed_s();
         let new_leg = self.said_leg != Some(self.leg);
-        if !new_leg && now - self.last_said_s < MIN_GAP_S {
+        // the end of a leg is always said, so the bar gets there
+        if !new_leg && p.fraction < 1.0 && now - self.last_said_s < MIN_GAP_S {
             return;
         }
         self.said_leg = Some(self.leg);

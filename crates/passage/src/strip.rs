@@ -300,6 +300,8 @@ pub struct Chart<'a> {
     options: CheckOptions,
     avoid_unknown: bool,
     ends: Option<(LatLon, LatLon)>,
+    /// Some leg was refused, by the charts or a shape.
+    refused: bool,
     index: HashMap<Id, u32>,
     blocks: Vec<Box<[u8]>>,
     /// The block last looked in.
@@ -445,6 +447,7 @@ impl<'a> Chart<'a> {
             options,
             avoid_unknown,
             ends: None,
+            refused: false,
             index: HashMap::new(),
             blocks: Vec::new(),
             last: None,
@@ -468,10 +471,17 @@ impl<'a> Chart<'a> {
     /// charts are not called: the answer is from the blocks held, else
     /// [`LegSays::NotAsked`].
     pub fn leg(&mut self, from: LatLon, to: LatLon, ask: bool) -> LegSays {
-        self.try_leg(from, to, ask).unwrap_or(LegSays::Shut {
+        let says = self.try_leg(from, to, ask).unwrap_or(LegSays::Shut {
             at: from,
             land: false,
-        })
+        });
+        self.refused |= matches!(says, LegSays::Shut { .. });
+        says
+    }
+
+    /// Has any leg been refused?
+    pub(crate) fn refused(&self) -> bool {
+        self.refused
     }
 
     fn try_leg(&mut self, from: LatLon, to: LatLon, ask: bool) -> Result<LegSays, Stop> {

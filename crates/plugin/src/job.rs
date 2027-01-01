@@ -1505,7 +1505,8 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
     if let Some(why) = hazards.failure() {
         status = "charts-failed";
         message = text::charts_unchecked(&why);
-    } else if hazards.was_cancelled() && status != "cancelled" {
+    } else if (hazards.was_cancelled() || host.cancelled()) && status != "cancelled" {
+        // a cancel that came after the search: still no route
         status = "cancelled";
         message = text::CANCELLED.to_string();
     }
