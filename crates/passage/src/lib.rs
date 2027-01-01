@@ -11,7 +11,9 @@ mod land;
 mod proof;
 mod rounds;
 mod search;
+mod straighten;
 mod strip;
+mod tacks;
 mod water;
 
 pub use hint::{Hint, HintGrid, Strip};
@@ -19,7 +21,9 @@ pub use land::{Land, Res};
 pub use proof::{Proved, ProvedLeg, Unproved, prove};
 pub use rounds::{Tally, route, route_counted, route_with};
 pub use search::{Found, HintClear, Judge, Steps, Track, Verdict, Watch, search};
+pub use straighten::straighten;
 pub use strip::{BlockCache, Chart, KeptBlocks, LegSays};
+pub use tacks::{Mended, mend, tack};
 pub use water::follow;
 
 /// Why a search or a chart check gave up before it had an answer.

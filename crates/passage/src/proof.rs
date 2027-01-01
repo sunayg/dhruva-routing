@@ -5,7 +5,7 @@
 use crate::{Chart, Stop};
 use isochrone::geo::{LatLon, gc_destination, gc_inverse};
 use isochrone::hazards::{Segment, SegmentClass};
-use isochrone::motion::{Helm, LegEnd, Motion, Sailed};
+use isochrone::motion::{Helm, LegEnd, Motion, Refusal, Sailed};
 use isochrone::weather::Coverage;
 
 /// No two points of a route are farther apart in time than this, ms.
@@ -58,7 +58,7 @@ impl Proved {
 }
 
 /// Why a route is not [`Proved`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Unproved {
     /// The charts do not call the leg `from → to` clear.
     Chart {
@@ -67,6 +67,8 @@ pub enum Unproved {
         leg: usize,
         from: LatLon,
         to: LatLon,
+        /// Where every other leg the charts refuse fails.
+        others: Vec<LatLon>,
     },
     /// The boat cannot sail it: the wind, a limit or the forecast.
     NotSailable {
@@ -76,7 +78,7 @@ pub enum Unproved {
     Stop(Stop),
 }
 
-fn wrapped(p: LatLon) -> LatLon {
+pub(crate) fn wrapped(p: LatLon) -> LatLon {
     let mut lon = p.lon_deg;
     if !(-180.0..=180.0).contains(&lon) {
         lon = (lon + 180.0).rem_euclid(360.0) - 180.0;
@@ -85,6 +87,99 @@ fn wrapped(p: LatLon) -> LatLon {
         lat_deg: p.lat_deg,
         lon_deg: lon,
     }
+}
+
+pub(crate) const NO_HELM: Helm = Helm {
+    twa_deg: None,
+    polar: None,
+};
+
+/// One drawn leg as it is sailed: in parts of an hour at most.
+pub(crate) struct Leg {
+    /// Where each part ends, and how it is sailed.
+    pub parts: Vec<(LatLon, ProvedLeg)>,
+    pub time_ms: i64,
+    pub helm: Helm,
+}
+
+/// A drawn leg that cannot be sailed.
+pub(crate) struct Stuck {
+    /// From here on.
+    pub at: LatLon,
+    /// The wind is on the nose or dead astern: tacks or gybes may do it.
+    pub tackable: bool,
+    /// Parts sailed before it.
+    pub done: usize,
+}
+
+/// Sail the leg `from → to` as [`prove`] does.
+pub(crate) fn sail(
+    motion: &Motion,
+    from: LatLon,
+    to: LatLon,
+    depart_ms: i64,
+    helm: Helm,
+) -> Result<Leg, Stuck> {
+    let mut leg = Leg {
+        parts: Vec::new(),
+        time_ms: depart_ms,
+        helm,
+    };
+    let mut from = from;
+    // the points still to sail to, the next one last
+    let mut ahead = vec![to];
+    while let Some(&to) = ahead.last() {
+        let done = leg.parts.len();
+        let stuck = |at, tackable| Stuck { at, tackable, done };
+        let time_ms = leg.time_ms;
+        if done + ahead.len() > MOST_LEGS || motion.covers(time_ms) != Coverage::Covered {
+            return Err(stuck(from, false));
+        }
+        let sailed = match motion.leg(from, to, time_ms, SLICE_S, leg.helm) {
+            LegEnd::Done(sailed) => sailed,
+            LegEnd::Turned { at, .. } => return Err(stuck(at, true)),
+            LegEnd::Refused(why) => {
+                let tackable = matches!(why, Refusal::OutsideRange | Refusal::NoSpeed);
+                return Err(stuck(from, tackable));
+            }
+        };
+        let took_ms = sailed.arrival_ms.saturating_sub(time_ms);
+        if took_ms > LONGEST_MS {
+            // equal parts of the same great circle, sailed afresh
+            let (bearing, distance) = gc_inverse(from, to);
+            let parts = (took_ms / LONGEST_MS + 1).min(MOST_LEGS as i64) as u32;
+            let first = wrapped(gc_destination(from, bearing, distance / f64::from(parts)));
+            if first == from || first == to {
+                return Err(stuck(from, false));
+            }
+            ahead.push(first);
+            continue;
+        }
+        if motion.covers(sailed.arrival_ms) != Coverage::Covered {
+            return Err(stuck(from, false));
+        }
+        ahead.pop();
+        let proved = ProvedLeg {
+            depart_ms: time_ms,
+            sailed,
+            helm: leg.helm,
+            depth_unchecked: false,
+        };
+        leg.parts.push((to, proved));
+        (leg.time_ms, leg.helm) = (sailed.arrival_ms, sailed.end);
+        from = to;
+    }
+    Ok(leg)
+}
+
+/// When `route` arrives, sailed as the proof sails it; `None` if it can't.
+pub(crate) fn arrival(motion: &Motion, route: &[LatLon], depart_ms: i64) -> Option<i64> {
+    let (mut time_ms, mut helm) = (depart_ms, NO_HELM);
+    for w in route.windows(2) {
+        let leg = sail(motion, wrapped(w[0]), wrapped(w[1]), time_ms, helm).ok()?;
+        (time_ms, helm) = (leg.time_ms, leg.helm);
+    }
+    Some(time_ms)
 }
 
 /// Sail `points` leaving at `depart_ms`, cutting legs longer than an hour,
@@ -110,48 +205,19 @@ pub fn prove(
     let mut out = vec![wrapped(points[0])];
     let mut legs: Vec<ProvedLeg> = Vec::new();
     let mut time_ms = depart_ms;
-    let mut helm = Helm {
-        twa_deg: None,
-        polar: None,
-    };
-    // the points still to sail to, the next one last
-    let mut ahead: Vec<LatLon> = points[1..].iter().rev().map(|&p| wrapped(p)).collect();
-    while let Some(&to) = ahead.last() {
-        let leg = legs.len();
-        let from = out[leg];
-        if leg + ahead.len() > MOST_LEGS || motion.covers(time_ms) != Coverage::Covered {
-            return Err(bad(from, leg));
+    let mut helm = NO_HELM;
+    for &to in &points[1..] {
+        let from = out[out.len() - 1];
+        let sailed = sail(motion, from, wrapped(to), time_ms, helm)
+            .map_err(|stuck| bad(stuck.at, legs.len() + stuck.done))?;
+        if legs.len() + sailed.parts.len() > MOST_LEGS {
+            return Err(bad(from, legs.len()));
         }
-        let sailed = match motion.leg(from, to, time_ms, SLICE_S, helm) {
-            LegEnd::Done(sailed) => sailed,
-            LegEnd::Turned { at, .. } => return Err(bad(at, leg)),
-            LegEnd::Refused(_) => return Err(bad(from, leg)),
-        };
-        let took_ms = sailed.arrival_ms.saturating_sub(time_ms);
-        if took_ms > LONGEST_MS {
-            // equal parts of the same great circle, sailed afresh
-            let (bearing, distance) = gc_inverse(from, to);
-            let parts = (took_ms / LONGEST_MS + 1).min(MOST_LEGS as i64) as u32;
-            let first = wrapped(gc_destination(from, bearing, distance / f64::from(parts)));
-            if first == from || first == to {
-                return Err(bad(from, leg));
-            }
-            ahead.push(first);
-            continue;
+        for (end, leg) in sailed.parts {
+            out.push(end);
+            legs.push(leg);
         }
-        if motion.covers(sailed.arrival_ms) != Coverage::Covered {
-            return Err(bad(from, leg));
-        }
-        ahead.pop();
-        out.push(to);
-        legs.push(ProvedLeg {
-            depart_ms: time_ms,
-            sailed,
-            helm,
-            depth_unchecked: false,
-        });
-        time_ms = sailed.arrival_ms;
-        helm = sailed.end;
+        (time_ms, helm) = (sailed.time_ms, sailed.helm);
     }
 
     let checked = chart.active();
@@ -163,6 +229,7 @@ pub fn prove(
                 to: w[1],
             })
             .collect();
+        let mut failed: Option<Unproved> = None;
         for (n, batch) in segments.chunks(BATCH).enumerate() {
             let answers = chart.exact(batch).map_err(Unproved::Stop)?;
             for (k, (answer, segment)) in answers.iter().zip(batch).enumerate() {
@@ -173,16 +240,26 @@ pub fn prove(
                         legs[leg].depth_unchecked = true;
                     }
                     class => {
-                        return Err(Unproved::Chart {
-                            at: answer.first_failure.unwrap_or(segment.from),
-                            class,
-                            leg,
-                            from: segment.from,
-                            to: segment.to,
-                        });
+                        let at = answer.first_failure.unwrap_or(segment.from);
+                        match &mut failed {
+                            Some(Unproved::Chart { others, .. }) => others.push(at),
+                            _ => {
+                                failed = Some(Unproved::Chart {
+                                    at,
+                                    class,
+                                    leg,
+                                    from: segment.from,
+                                    to: segment.to,
+                                    others: Vec::new(),
+                                });
+                            }
+                        }
                     }
                 }
             }
+        }
+        if let Some(failed) = failed {
+            return Err(failed);
         }
     }
     Ok(Proved {

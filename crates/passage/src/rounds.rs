@@ -6,12 +6,16 @@
 
 use crate::{
     BlockCache, Chart, Found, HintClear, HintGrid, Judge, KeptBlocks, LegSays, Steps, Stop, Strip,
-    Track, Unproved, Verdict, Watch, follow, proof::Proved, prove, search,
+    Track, Unproved, Verdict, Watch, follow,
+    proof::{Proved, arrival},
+    prove, search,
+    straighten::straighten_watched,
+    tacks::{Mended, mend_watched},
 };
 use isochrone::budget::Budget;
 use isochrone::config::{BoatModel, Config};
 use isochrone::end_line::{End, LineGeom};
-use isochrone::geo::{LatLon, gc_distance_nm, gc_inverse};
+use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use isochrone::hazards::{CheckOptions, Hazards};
 use isochrone::motion::{Helm, Limits, Motion};
 use isochrone::position::DataMask;
@@ -35,6 +39,8 @@ const HARBOUR_NM: [f64; 2] = [3.0, 10.0];
 const LEAST_WIDTH_NM: f64 = 5.0;
 /// A place the proof refused is kept this clear of, nm.
 const SHUT_NM: f64 = 0.05;
+/// The most first shut in the middle of a stretch, nm.
+const MOST_MIDDLE_NM: f64 = 0.5;
 /// The deepest a route can ask for, as `isochrone::run` holds it, m.
 const MAX_DEPTH_M: f64 = 10_000.0;
 
@@ -47,6 +53,8 @@ pub struct Tally {
     pub chart_failures: u32,
     /// The proof found a leg the boat cannot sail.
     pub not_sailable: u32,
+    /// A stretch where no tacks fit was shut.
+    pub unheld: u32,
     pub widened: u32,
 }
 
@@ -120,15 +128,27 @@ fn off_nm(p: LatLon, a: LatLon, b: LatLon) -> f64 {
     hypot(ax + t * dx, ay + t * dy)
 }
 
-/// Shut a place. Near one already shut it is shut wider, so that a long
+/// The radius first shut in the middle of a stretch of this length, nm.
+fn middle_nm(length_nm: f64) -> f64 {
+    (length_nm / 8.0).clamp(SHUT_NM, MOST_MIDDLE_NM)
+}
+
+/// Shut the middle of a stretch that cannot be held and where no tacks fit.
+fn shut_middle(shut: &mut Vec<Shut>, from: LatLon, to: LatLon, ends: [LatLon; 2]) {
+    let (bearing, length) = gc_inverse(from, to);
+    let middle = gc_destination(from, bearing, length / 2.0);
+    shut_at(shut, middle, middle_nm(length), ends);
+}
+
+/// Shut a place, `least` nm round. Near one already shut it is shut wider, so that a long
 /// danger does not take a round for every few metres of it; never so wide
 /// that it swallows the start or the end.
-fn shut_at(shut: &mut Vec<Shut>, at: LatLon, ends: [LatLon; 2]) {
+fn shut_at(shut: &mut Vec<Shut>, at: LatLon, least: f64, ends: [LatLon; 2]) {
     let wider = shut
         .iter()
         .filter(|s| gc_distance_nm(s.at, at) < 4.0 * s.nm)
         .map(|s| 2.0 * s.nm)
-        .fold(SHUT_NM, f64::max);
+        .fold(least, f64::max);
     let room = ends
         .iter()
         .map(|&e| 0.5 * gc_distance_nm(at, e))
@@ -383,6 +403,42 @@ impl Job<'_, '_> {
         }
     }
 
+    /// The found track made ready for the proof: corners cut, and what
+    /// can't be held tacked. The straightened route, unless it arrives later.
+    fn shape(
+        &self,
+        track: &[LatLon],
+        hint: &HintGrid,
+        shut: &[Shut],
+        chart: &mut Chart,
+        seen: &mut Seen,
+    ) -> Result<Mended, Stop> {
+        let (motion, leave) = (self.motion, self.departure_ms);
+        let mut go_on = || seen.cancelled();
+        let plain = mend_watched(track, leave, motion, chart, &mut go_on)?;
+        let mut open = |chart: &mut Chart, a: LatLon, b: LatLon| {
+            shut.iter().all(|s| off_nm(s.at, a, b) > s.nm) && {
+                let ask = chart.wants(hint, a, b);
+                !matches!(chart.leg(a, b, ask), LegSays::Shut { .. })
+            }
+        };
+        let cut = straighten_watched(track, leave, motion, chart, &mut open, &mut go_on)?;
+        if cut == track {
+            return Ok(plain);
+        }
+        Ok(
+            match (mend_watched(&cut, leave, motion, chart, &mut go_on)?, plain) {
+                (Mended::Route(cut), Mended::Route(plain))
+                    if arrival(motion, &plain, leave) < arrival(motion, &cut, leave) =>
+                {
+                    Mended::Route(plain)
+                }
+                (Mended::Route(cut), _) => Mended::Route(cut),
+                (_, plain) => plain,
+            },
+        )
+    }
+
     fn rounds(&self, chart: &mut Chart, seen: &mut Seen, tally: &mut Tally) -> Result<End_, Stop> {
         let kept = seen.kept;
         let held = seen.chart;
@@ -493,28 +549,39 @@ impl Job<'_, '_> {
                 continue;
             }
 
-            // Task 6: straighten and mend `track.points` here, before the proof
-            let points = track.points;
+            let shaped = self.shape(&track.points, &hint, &shut, chart, seen)?;
+            held.set(chart.bytes());
+            let points = match shaped {
+                Mended::Route(points) => points,
+                Mended::Shut { from, to } => {
+                    tally.unheld += 1;
+                    shut_middle(&mut shut, from, to, [self.start, self.target]);
+                    strict = true;
+                    last = NONE;
+                    continue;
+                }
+            };
 
             seen.cancelled()?;
             match prove(&points, self.departure_ms, self.motion, chart) {
                 Ok(proved) => return Ok(End_::Proved(Box::new(proved))),
                 Err(Unproved::Stop(stop)) => return Err(stop),
-                Err(Unproved::Chart { at, .. }) => {
+                Err(Unproved::Chart { at, others, .. }) => {
                     tally.chart_failures += 1;
-                    chart.forget_near(at);
-                    kept.forget_near(at);
-                    shut_at(&mut shut, at, [self.start, self.target]);
+                    // every place at once: a round each would soon be all
+                    for at in core::iter::once(at).chain(others) {
+                        chart.forget_near(at);
+                        kept.forget_near(at);
+                        shut_at(&mut shut, at, SHUT_NM, [self.start, self.target]);
+                    }
                     // sketch again: the charts there are read now, and may
                     // say that water does not pass
                     sketch = None;
                     narrower = None;
                 }
-                Err(Unproved::NotSailable { .. }) => {
+                Err(Unproved::NotSailable { at, .. }) => {
                     tally.not_sailable += 1;
-                    if strict {
-                        return Ok(NONE);
-                    }
+                    shut_at(&mut shut, at, SHUT_NM, [self.start, self.target]);
                     strict = true;
                 }
             }
@@ -828,5 +895,30 @@ fn written(
     if unchecked > 0 {
         out.warnings
             .push(Warning::DepthNotChecked { legs: unchecked });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shut_stretch_is_shut_in_the_middle_and_wider_again() {
+        let ll = |lon_deg| LatLon {
+            lat_deg: 15.0,
+            lon_deg,
+        };
+        let (a, b) = (ll(65.0), ll(65.5));
+        let mut shut = Vec::new();
+        for _ in 0..6 {
+            shut_middle(&mut shut, ll(65.2), ll(65.24), [a, b]);
+        }
+        let radii: Vec<f64> = shut.iter().map(|s| s.nm).collect();
+        assert!(radii[0] < 0.4 && radii.windows(2).all(|w| w[1] >= w[0]));
+        assert!(radii[5] > 2.0 * radii[0]);
+        // the ends stay free
+        for s in &shut {
+            assert!(gc_distance_nm(s.at, a) > s.nm && gc_distance_nm(s.at, b) > s.nm);
+        }
     }
 }
