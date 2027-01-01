@@ -471,7 +471,8 @@ impl<'a> Motion<'a> {
             if slice > 0 {
                 at = gc_destination(from, bearing, done_nm);
                 let (c, left_nm) = gc_inverse(at, to);
-                if left_nm > 1e-4 {
+                // nearer than this the course to `to` is mostly rounding
+                if left_nm > 0.1 {
                     course = c;
                 }
             }

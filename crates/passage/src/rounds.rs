@@ -1,0 +1,832 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The rounds (design `2026-12-31-routing-method-design.md` §4): sketch the
+//! trip on the land map, see that water follows it, search finely in a strip
+//! round it, and prove the result. What the proof refuses is shut, and a new
+//! round starts.
+
+use crate::{
+    BlockCache, Chart, Found, HintClear, HintGrid, Judge, KeptBlocks, LegSays, Steps, Stop, Strip,
+    Track, Unproved, Verdict, Watch, follow, proof::Proved, prove, search,
+};
+use isochrone::budget::Budget;
+use isochrone::config::{BoatModel, Config};
+use isochrone::end_line::{End, LineGeom};
+use isochrone::geo::{LatLon, gc_distance_nm, gc_inverse};
+use isochrone::hazards::{CheckOptions, Hazards};
+use isochrone::motion::{Helm, Limits, Motion};
+use isochrone::position::DataMask;
+use isochrone::propagate::Counts;
+use isochrone::result::{
+    BlockReason, Control, Error, Finish, Outcome, Partial, Progress, RouteCheck, RoutePoint,
+    Warning, Work,
+};
+use isochrone::run::{Request, fuel_input_warnings, fuel_warning, leg_data, leg_fuel};
+use isochrone::weather::{Coverage, Weather};
+use libm::{cos, hypot};
+use std::cell::Cell;
+
+const MOST_ROUNDS: u32 = 8;
+const MOST_SKETCHES: u32 = 6;
+/// The margin of the hint grid, and the one tried if that holds no way.
+const GROW: [f64; 2] = [1.0, 3.0];
+/// A harbour the land map calls land is opened this far round, nm.
+const HARBOUR_NM: [f64; 2] = [3.0, 10.0];
+/// The narrowest strip: a short trip may have a long way round, nm.
+const LEAST_WIDTH_NM: f64 = 5.0;
+/// A place the proof refused is kept this clear of, nm.
+const SHUT_NM: f64 = 0.05;
+/// The deepest a route can ask for, as `isochrone::run` holds it, m.
+const MAX_DEPTH_M: f64 = 10_000.0;
+
+/// What the rounds did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub sketches: u32,
+    pub fine: u32,
+    /// The proof found a leg the charts refuse.
+    pub chart_failures: u32,
+    /// The proof found a leg the boat cannot sail.
+    pub not_sailable: u32,
+    pub widened: u32,
+}
+
+/// [`route_with`] with blocks of its own.
+pub fn route(
+    req: &Request,
+    weather: &dyn Weather,
+    hazards: &dyn Hazards,
+    ctl: &mut dyn Control,
+) -> Result<Outcome, Error> {
+    let kept = BlockCache::new();
+    let hazards = KeptBlocks {
+        inner: hazards,
+        kept: &kept,
+    };
+    route_with(req, weather, &hazards, &kept, ctl)
+}
+
+/// A route from the request's start to its end, every leg of it proved.
+///
+/// To share blocks between leaving times, the caller keeps one `kept`, puts
+/// [`KeptBlocks`] over the charts **under** any wrapper (a mark's circles),
+/// and gives both here: a block found wrong is dropped from `kept`.
+pub fn route_with(
+    req: &Request,
+    weather: &dyn Weather,
+    hazards: &dyn Hazards,
+    kept: &BlockCache,
+    ctl: &mut dyn Control,
+) -> Result<Outcome, Error> {
+    route_counted(req, weather, hazards, kept, ctl).0
+}
+
+/// [`route_with`], and what it took.
+pub fn route_counted(
+    req: &Request,
+    weather: &dyn Weather,
+    hazards: &dyn Hazards,
+    kept: &BlockCache,
+    ctl: &mut dyn Control,
+) -> (Result<Outcome, Error>, Tally) {
+    let mut tally = Tally::default();
+    let out = run(req, weather, hazards, kept, ctl, &mut tally);
+    (out, tally)
+}
+
+// ------------------------------------------------------- what is shut ----
+
+/// A place the proof refused.
+#[derive(Clone, Copy)]
+struct Shut {
+    at: LatLon,
+    nm: f64,
+}
+
+/// The distance from `p` to the leg `a → b`, nm; flat, for short legs.
+fn off_nm(p: LatLon, a: LatLon, b: LatLon) -> f64 {
+    let wide = cos(p.lat_deg.to_radians());
+    let flat = |q: LatLon| {
+        let east = (q.lon_deg - p.lon_deg + 180.0).rem_euclid(360.0) - 180.0;
+        (east * wide * 60.0, (q.lat_deg - p.lat_deg) * 60.0)
+    };
+    let ((ax, ay), (bx, by)) = (flat(a), flat(b));
+    let (dx, dy) = (bx - ax, by - ay);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        (-(ax * dx + ay * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    hypot(ax + t * dx, ay + t * dy)
+}
+
+/// Shut a place. Near one already shut it is shut wider, so that a long
+/// danger does not take a round for every few metres of it; never so wide
+/// that it swallows the start or the end.
+fn shut_at(shut: &mut Vec<Shut>, at: LatLon, ends: [LatLon; 2]) {
+    let wider = shut
+        .iter()
+        .filter(|s| gc_distance_nm(s.at, at) < 4.0 * s.nm)
+        .map(|s| 2.0 * s.nm)
+        .fold(SHUT_NM, f64::max);
+    let room = ends
+        .iter()
+        .map(|&e| 0.5 * gc_distance_nm(at, e))
+        .fold(wider, f64::min);
+    shut.push(Shut {
+        at,
+        nm: room.max(0.005),
+    });
+}
+
+/// The fine search's judge: the strip, what is shut, and the chart blocks.
+struct Blocks<'a, 'c> {
+    chart: &'a mut Chart<'c>,
+    hint: &'a HintGrid,
+    strip: &'a Strip,
+    shut: &'a [Shut],
+    held: &'a Cell<u64>,
+}
+
+impl Judge for Blocks<'_, '_> {
+    fn maybe(&mut self, from: LatLon, to: LatLon) -> bool {
+        self.strip.holds(to)
+            && self.shut.iter().all(|s| off_nm(s.at, from, to) > s.nm)
+            && !matches!(self.chart.leg(from, to, false), LegSays::Shut { .. })
+    }
+
+    fn sure(&mut self, from: LatLon, to: LatLon) -> Verdict {
+        if !self.shut.iter().all(|s| off_nm(s.at, from, to) > s.nm) {
+            return Verdict::Shut {
+                at: from,
+                land: false,
+            };
+        }
+        let ask = self.chart.wants(self.hint, from, to);
+        let says = self.chart.leg(from, to, ask);
+        self.held.set(self.chart.bytes());
+        match says {
+            // not asked: far from land, and the proof looks at every leg
+            LegSays::Open | LegSays::NotAsked => Verdict::Open,
+            LegSays::Shut { at, land } => Verdict::Shut { at, land },
+        }
+    }
+}
+
+// ------------------------------------------------- what the caller sees ----
+
+struct Seen<'a> {
+    ctl: &'a mut dyn Control,
+    kept: &'a BlockCache,
+    /// Bytes of the hint grid and the strip.
+    fixed: u64,
+    chart: &'a Cell<u64>,
+    limit: u64,
+    trip_nm: f64,
+    departure_ms: i64,
+    taken: u64,
+    peak: u64,
+    fraction: f64,
+    nm_to_go: f64,
+    /// Why the watch stopped a search.
+    stopped: Option<Stop>,
+}
+
+impl Seen<'_> {
+    fn total(&mut self, search: u64) -> u64 {
+        let total = search + self.fixed + self.chart.get() + self.kept.bytes();
+        self.peak = self.peak.max(total);
+        total
+    }
+
+    fn cancelled(&mut self) -> Result<(), Stop> {
+        if self.ctl.cancelled() {
+            Err(Stop::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn room(&mut self, more: u64) -> Result<(), Stop> {
+        let needed = self.total(more);
+        if needed > self.limit {
+            Err(Stop::TooBig {
+                needed_bytes: needed,
+                limit_bytes: self.limit,
+            })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Watch for Seen<'_> {
+    fn taken(&mut self, _at: LatLon, time_ms: i64, to_go_nm: f64) -> bool {
+        self.taken += 1;
+        self.nm_to_go = self.nm_to_go.min(to_go_nm);
+        if !self.taken.is_multiple_of(256) {
+            return false;
+        }
+        if let Err(stop) = self.room(0).and_then(|()| self.cancelled()) {
+            self.stopped = Some(stop);
+            return true;
+        }
+        if self.trip_nm > 0.0 {
+            let done = (1.0 - self.nm_to_go / self.trip_nm).clamp(0.0, 1.0);
+            self.fraction = self.fraction.max(done);
+        }
+        self.ctl.progress(&Progress {
+            step: 0,
+            time_ms: time_ms.max(self.departure_ms),
+            fraction: self.fraction,
+            nm_to_go: self.nm_to_go,
+            candidates: self.taken,
+        });
+        false
+    }
+
+    fn bytes(&mut self, held: u64) -> Option<u64> {
+        (self.total(held) > self.limit).then_some(self.limit)
+    }
+}
+
+// ------------------------------------------------------------ the rounds ----
+
+/// How the rounds ended.
+enum End_ {
+    Proved(Box<Proved>),
+    No {
+        nearest_nm: f64,
+        forecast_ended: bool,
+        no_answer: bool,
+    },
+}
+
+const NONE: End_ = End_::No {
+    nearest_nm: f64::INFINITY,
+    forecast_ended: false,
+    no_answer: false,
+};
+
+/// What stays the same through the rounds.
+struct Job<'a, 'm> {
+    motion: &'a Motion<'m>,
+    goal: End,
+    start: LatLon,
+    /// The end point, or the nearest point of the end line.
+    target: LatLon,
+    departure_ms: i64,
+    trip_nm: f64,
+    strong_current: bool,
+}
+
+const NO_HELM: Helm = Helm {
+    twa_deg: None,
+    polar: None,
+};
+
+impl Job<'_, '_> {
+    fn search(
+        &self,
+        hint: &HintGrid,
+        steps: &Steps,
+        strict: bool,
+        judge: &mut dyn Judge,
+        seen: &mut Seen,
+    ) -> Result<Found, Stop> {
+        seen.cancelled()?;
+        seen.nm_to_go = f64::INFINITY;
+        match search(
+            self.motion,
+            hint,
+            &self.goal,
+            self.start,
+            self.departure_ms,
+            NO_HELM,
+            steps,
+            strict,
+            judge,
+            seen,
+        ) {
+            // the watch says only "stop": it kept why
+            Found::Stopped(stop) => Err(seen.stopped.take().unwrap_or(stop)),
+            found => Ok(found),
+        }
+    }
+
+    /// A way on the land map that water can follow, as far as can be seen.
+    /// Cells the charts say water cannot pass are closed on the way; if that
+    /// leaves no way, they open again and the fine search decides.
+    fn sketch(
+        &self,
+        hint: &mut HintGrid,
+        chart: &mut Chart,
+        seen: &mut Seen,
+        follows: bool,
+        tally: &mut Tally,
+    ) -> Result<Result<Track, End_>, Stop> {
+        let mut closed = false;
+        let mut follows = follows;
+        let mut harbours = HARBOUR_NM.iter();
+        let mut sketches = 0;
+        loop {
+            hint.measure(self.start, self.target);
+            let steps = Steps::sketch(self.trip_nm, hint.cell_nm(), self.strong_current);
+            tally.sketches += 1;
+            sketches += 1;
+            let found = {
+                let mut judge = HintClear {
+                    hint,
+                    start: self.start,
+                    end: self.target,
+                };
+                self.search(hint, &steps, false, &mut judge, seen)?
+            };
+            match found {
+                Found::Track(track) => {
+                    if !follows || sketches >= MOST_SKETCHES {
+                        return Ok(Ok(track));
+                    }
+                    seen.cancelled()?;
+                    let cells = follow(hint, chart, &track.points, 0)?;
+                    seen.chart.set(chart.bytes());
+                    if cells.is_empty() {
+                        return Ok(Ok(track));
+                    }
+                    closed = true;
+                    for c in cells {
+                        hint.close(c);
+                    }
+                }
+                Found::None {
+                    nearest_nm,
+                    forecast_ended,
+                    ..
+                } => {
+                    if closed {
+                        hint.reopen_all();
+                        closed = false;
+                        follows = false;
+                    } else if let Some(&nm) = harbours.next().filter(|_| !forecast_ended) {
+                        hint.open_round(self.start, nm);
+                        hint.open_round(self.target, nm);
+                    } else {
+                        return Ok(Err(End_::No {
+                            nearest_nm,
+                            forecast_ended,
+                            no_answer: false,
+                        }));
+                    }
+                }
+                Found::Stopped(stop) => return Err(stop),
+            }
+        }
+    }
+
+    fn rounds(&self, chart: &mut Chart, seen: &mut Seen, tally: &mut Tally) -> Result<End_, Stop> {
+        let kept = seen.kept;
+        let held = seen.chart;
+        let mut grows = GROW.iter();
+        let mut grow = *grows.next().unwrap_or(&1.0);
+        let mut hint = HintGrid::over(self.start, self.target, grow);
+        let mut sketch: Option<Track> = None;
+        let mut shut: Vec<Shut> = Vec::new();
+        let mut strict = false;
+        let mut follows = true;
+        let mut width = 1.0;
+        // the arrival in the narrower strip
+        let mut narrower: Option<i64> = None;
+        let mut last = NONE;
+        for round in 0..MOST_ROUNDS {
+            seen.fixed = hint.bytes();
+            seen.room(0)?;
+            let line = match &sketch {
+                Some(line) => line,
+                None => match self.sketch(&mut hint, chart, seen, follows, tally)? {
+                    Ok(track) => sketch.insert(track),
+                    Err(end) => match grows.next() {
+                        // no way on this grid: look wider
+                        Some(&g)
+                            if !matches!(
+                                end,
+                                End_::No {
+                                    forecast_ended: true,
+                                    ..
+                                }
+                            ) =>
+                        {
+                            grow = g;
+                            hint = HintGrid::over(self.start, self.target, grow);
+                            continue;
+                        }
+                        _ => return Ok(end),
+                    },
+                },
+            };
+            let strip = hint.within(
+                &line.points,
+                width * (self.trip_nm / 20.0).max(LEAST_WIDTH_NM),
+            );
+            seen.fixed = hint.bytes() + strip.bytes();
+            seen.room(0)?;
+            let mut steps = Steps::fine(self.trip_nm, self.strong_current);
+            steps.longest_nm = steps.longest_nm.max(0.2);
+            tally.fine += 1;
+            let found = {
+                let mut judge = Blocks {
+                    chart: &mut *chart,
+                    hint: &hint,
+                    strip: &strip,
+                    shut: &shut,
+                    held,
+                };
+                self.search(&hint, &steps, strict, &mut judge, seen)?
+            };
+            let track = match found {
+                Found::Track(track) => track,
+                Found::Stopped(stop) => return Err(stop),
+                Found::None {
+                    nearest_nm,
+                    forecast_ended,
+                    ..
+                } => {
+                    last = End_::No {
+                        nearest_nm,
+                        forecast_ended,
+                        no_answer: false,
+                    };
+                    if forecast_ended {
+                        return Ok(last);
+                    }
+                    // more room, then without what was closed, so that a
+                    // coarse cell hides nothing; each with a fresh sketch
+                    if width < 4.0 {
+                        width *= 2.0;
+                        tally.widened += 1;
+                    } else if follows {
+                        hint.reopen_all();
+                        follows = false;
+                    } else {
+                        return Ok(last);
+                    }
+                    sketch = None;
+                    narrower = None;
+                    continue;
+                }
+            };
+
+            // hemmed in by the strip?
+            let late = (track.arrival_ms - self.departure_ms) as f64
+                > 1.03 * (line.arrival_ms - self.departure_ms) as f64;
+            let helped = narrower.is_none_or(|was| {
+                (was - track.arrival_ms) as f64
+                    > 0.01 * (track.arrival_ms - self.departure_ms) as f64
+            });
+            if width < 4.0
+                && helped
+                && round + 2 < MOST_ROUNDS
+                && (late || along_edge(&strip, &track.points) > 0.1)
+            {
+                narrower = Some(track.arrival_ms);
+                width *= 2.0;
+                tally.widened += 1;
+                continue;
+            }
+
+            // Task 6: straighten and mend `track.points` here, before the proof
+            let points = track.points;
+
+            seen.cancelled()?;
+            match prove(&points, self.departure_ms, self.motion, chart) {
+                Ok(proved) => return Ok(End_::Proved(Box::new(proved))),
+                Err(Unproved::Stop(stop)) => return Err(stop),
+                Err(Unproved::Chart { at, .. }) => {
+                    tally.chart_failures += 1;
+                    chart.forget_near(at);
+                    kept.forget_near(at);
+                    shut_at(&mut shut, at, [self.start, self.target]);
+                    // sketch again: the charts there are read now, and may
+                    // say that water does not pass
+                    sketch = None;
+                    narrower = None;
+                }
+                Err(Unproved::NotSailable { .. }) => {
+                    tally.not_sailable += 1;
+                    if strict {
+                        return Ok(NONE);
+                    }
+                    strict = true;
+                }
+            }
+            last = NONE;
+        }
+        Ok(last)
+    }
+}
+
+/// The share of a route's length in the outer 15 % of the strip.
+fn along_edge(strip: &Strip, points: &[LatLon]) -> f64 {
+    let (mut edge, mut all) = (0.0, 0.0);
+    for w in points.windows(2) {
+        let length = gc_distance_nm(w[0], w[1]);
+        all += length;
+        if strip.edge(w[1]) > 0.85 {
+            edge += length;
+        }
+    }
+    if all > 0.0 { edge / all } else { 0.0 }
+}
+
+/// Is the current 1 kn or more anywhere near the trip while it lasts?
+fn strong_current(motion: &Motion, a: LatLon, b: LatLon, depart_ms: i64) -> bool {
+    let east = (b.lon_deg - a.lon_deg + 180.0).rem_euclid(360.0) - 180.0;
+    let margin = (0.2 * (b.lat_deg - a.lat_deg).abs().max(east.abs())).max(0.1);
+    let span = |from: f64, to: f64, k: u32| {
+        let (lo, hi) = (from.min(to) - margin, from.max(to) + margin);
+        lo + (hi - lo) * f64::from(k) / 5.0
+    };
+    // twice as long as at half the top speed, hours
+    let hours = (4.0 * gc_distance_nm(a, b) / motion.top_speed_kn().max(1.0)).clamp(12.0, 480.0);
+    (0..12u32).any(|t| {
+        let t_ms = depart_ms.saturating_add((hours * f64::from(t) / 11.0 * 3.6e6) as i64);
+        (0..36u32).any(|k| {
+            let p = LatLon {
+                lat_deg: span(a.lat_deg, b.lat_deg, k / 6).clamp(-89.0, 89.0),
+                lon_deg: (span(a.lon_deg, a.lon_deg + east, k % 6) + 180.0).rem_euclid(360.0)
+                    - 180.0,
+            };
+            motion.look(p, t_ms).is_ok_and(|s| s.current_kn >= 1.0)
+        })
+    })
+}
+
+/// The first time from `from_ms` on with no forecast, to the quarter hour.
+fn forecast_end(motion: &Motion, from_ms: i64) -> i64 {
+    let mut t = from_ms;
+    for _ in 0..4 * 24 * 60 {
+        if motion.covers(t) != Coverage::Covered {
+            break;
+        }
+        t = t.saturating_add(900_000);
+    }
+    t
+}
+
+fn run(
+    req: &Request,
+    weather: &dyn Weather,
+    hazards: &dyn Hazards,
+    kept: &BlockCache,
+    ctl: &mut dyn Control,
+    tally: &mut Tally,
+) -> Result<Outcome, Error> {
+    let place = |p: LatLon| p.lat_deg.abs() <= 90.0 && p.lon_deg.abs() <= 360.0;
+    let wrap = |p: LatLon| LatLon {
+        lat_deg: p.lat_deg,
+        lon_deg: if p.lon_deg.abs() <= 180.0 {
+            p.lon_deg
+        } else {
+            (p.lon_deg + 180.0).rem_euclid(360.0) - 180.0
+        },
+    };
+    let bad = |what: &str| Err(Error::Unsupported(what.to_string()));
+    if !place(req.start) {
+        return bad("the start point is not a place");
+    }
+    let start = wrap(req.start);
+    let (goal, target) = match req.end {
+        End::Point(p) if place(p) => (End::Point(wrap(p)), wrap(p)),
+        End::Point(_) => return bad("the end point is not a place"),
+        End::Line { a, b, forward_deg } => match LineGeom::new(a, b, forward_deg) {
+            Some(line) if place(a) && place(b) => (req.end, wrap(line.nearest_point(start))),
+            _ => return bad("the end line is not a line"),
+        },
+    };
+    let mut cfg: Config = req.config.clone();
+    cfg.set_route(start, target);
+    // the depth the route needs, as `isochrone::run` has it
+    if hazards.active() {
+        let chart = hazards
+            .safety_depth_m()
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .unwrap_or(0.0);
+        let set = if cfg.hazard.min_depth_m.is_nan() {
+            MAX_DEPTH_M
+        } else {
+            cfg.hazard.min_depth_m.min(MAX_DEPTH_M)
+        };
+        cfg.hazard.min_depth_m = chart.max(set).min(MAX_DEPTH_M);
+    }
+    let options = CheckOptions {
+        min_depth_m: cfg.hazard.min_depth_m,
+        clearance_m: cfg.hazard.clearance_m,
+    };
+    let motion = Motion::new(&cfg, weather, Limits::Walls);
+    let trip_nm = gc_distance_nm(start, target);
+
+    let mut chart = Chart::new(hazards, options, cfg.hazard.avoid_unknown);
+    chart.ends(start, target);
+    let held = Cell::new(0);
+    let mut seen = Seen {
+        ctl,
+        kept,
+        fixed: 0,
+        chart: &held,
+        limit: Budget::new(req.budget_bytes).limit(),
+        trip_nm,
+        departure_ms: req.departure_ms,
+        taken: 0,
+        peak: 0,
+        fraction: 0.0,
+        nm_to_go: trip_nm,
+        stopped: None,
+    };
+    let coverage = motion.covers(req.departure_ms);
+    let end = if coverage == Coverage::Covered {
+        let job = Job {
+            motion: &motion,
+            goal,
+            start,
+            target,
+            departure_ms: req.departure_ms,
+            trip_nm,
+            strong_current: strong_current(&motion, start, target, req.departure_ms),
+        };
+        job.rounds(&mut chart, &mut seen, tally)
+    } else {
+        Ok(NONE)
+    };
+    let mut work = Work {
+        candidates: seen.taken,
+        peak_bytes: seen.peak,
+        ..Work::default()
+    };
+    let end = match end {
+        Ok(end) => end,
+        // the charts did not answer: no route, and say so
+        Err(Stop::NoAnswer) => End_::No {
+            nearest_nm: trip_nm,
+            forecast_ended: false,
+            no_answer: true,
+        },
+        Err(Stop::Cancelled) => {
+            return Err(Error::Cancelled(Box::new(Partial {
+                isochrones: Vec::new(),
+                work,
+            })));
+        }
+        Err(Stop::TooBig {
+            needed_bytes,
+            limit_bytes,
+        }) => {
+            return Err(Error::TooBig {
+                step: 0,
+                needed_bytes,
+                limit_bytes,
+                partial: Box::new(Partial {
+                    isochrones: Vec::new(),
+                    work,
+                }),
+            });
+        }
+    };
+
+    let mut out = Outcome {
+        finish: Finish::Reached,
+        isochrones: Vec::new(),
+        route: Vec::new(),
+        arrival_ms: None,
+        warnings: Vec::new(),
+        counts: Counts::default(),
+        work,
+        route_check: None,
+    };
+    match end {
+        End_::Proved(proved) => {
+            let legs = proved.legs().len() as u32;
+            work.segments_asked = if proved.checked() { u64::from(legs) } else { 0 };
+            out.work = work;
+            out.arrival_ms = Some(proved.arrival_ms());
+            out.route_check = proved.checked().then(|| RouteCheck {
+                min_depth_m: options.min_depth_m,
+                legs,
+                unchecked_legs: proved.legs().iter().filter(|l| l.depth_unchecked).count() as u32,
+                first_failure: None,
+                complete: true,
+            });
+            written(&cfg, weather, &motion, &proved, &mut out);
+        }
+        End_::No {
+            nearest_nm,
+            forecast_ended,
+            no_answer,
+        } => {
+            let silent = no_answer || (chart.asked > 0 && chart.answered == 0);
+            if silent {
+                out.warnings
+                    .push(Warning::HazardAnswerWrongLength { step: 0 });
+            }
+            out.finish = if forecast_ended && !silent {
+                Finish::ForecastEnded {
+                    short_by_nm: nearest_nm.min(trip_nm),
+                    at_ms: forecast_end(&motion, req.departure_ms),
+                }
+            } else {
+                Finish::Blocked {
+                    step: 0,
+                    reasons: Counts::default(),
+                    reason: if coverage == Coverage::Before {
+                        BlockReason::DepartureBeforeForecast
+                    } else {
+                        BlockReason::NoPointCouldMove
+                    },
+                }
+            };
+        }
+    }
+    Ok(out)
+}
+
+/// The route points of a proved route, with what `isochrone::run` says of
+/// each.
+fn written(
+    cfg: &Config,
+    weather: &dyn Weather,
+    motion: &Motion,
+    proved: &Proved,
+    out: &mut Outcome,
+) {
+    let points = proved.points();
+    let legs = proved.legs();
+    let burns =
+        matches!(&cfg.boat, BoatModel::Power(p) if p.burn_l_h.is_finite() && p.burn_l_h >= 0.0);
+    let mut fuel = 0.0;
+    let mut estimated = Vec::new();
+    let mut waves_missing = false;
+    for (j, &at) in points.iter().enumerate() {
+        let into = j.checked_sub(1).map(|i| &legs[i]);
+        let time_ms = into.map_or_else(|| legs[0].depart_ms, |l| l.sailed.arrival_ms);
+        // what the boat makes as the leg starts
+        let made = |i: usize| {
+            let sea = motion.look(points[i], legs[i].depart_ms).ok()?;
+            let (course, _) = gc_inverse(points[i], points[i + 1]);
+            motion.hold(&sea, course, legs[i].helm).ok()
+        };
+        let mut leg = None;
+        let mut data = DataMask::NONE;
+        let fuel_here = fuel;
+        if let Some(next) = legs.get(j) {
+            let dt_s = (next.sailed.arrival_ms - next.depart_ms) as f64 / 1000.0;
+            let heading = made(j).map(|m| m.heading_deg);
+            leg = leg_data(
+                cfg,
+                weather,
+                at,
+                points[j + 1],
+                next.depart_ms,
+                dt_s,
+                heading,
+            );
+            if let Some((litres, guess)) = leg_fuel(cfg, leg.as_ref(), dt_s) {
+                fuel += litres;
+                if guess {
+                    estimated.push(j as u32);
+                }
+            }
+            waves_missing |= next.sailed.max_hs_m.is_none();
+        }
+        let turned = into.is_some_and(|l| l.sailed.turns > 0);
+        let upwind = into.is_some_and(|l| l.sailed.end.twa_deg.is_some_and(|a| a.abs() < 90.0));
+        if into.is_some_and(|l| l.sailed.motor_s > 0.0) {
+            data = DataMask::MOTOR_USED;
+        }
+        out.route.push(RoutePoint {
+            node: None,
+            depth: j as u32,
+            time_ms,
+            at,
+            leg,
+            fuel_used_l: burns.then_some(fuel_here),
+            tacked: turned && upwind,
+            jibed: turned && !upwind,
+            sail_plan_changed: into
+                .is_some_and(|l| l.helm.polar.is_some() && l.sailed.end.polar != l.helm.polar),
+            depth_unchecked: into.is_some_and(|l| l.depth_unchecked),
+            data_mask: data.0,
+        });
+    }
+    if let BoatModel::Power(p) = &cfg.boat {
+        if p.uses_waves() && waves_missing {
+            out.warnings.push(Warning::WavesMissing);
+        }
+        out.warnings.extend(fuel_input_warnings(p));
+        out.warnings.extend(fuel_warning(p, &out.route));
+        out.warnings
+            .extend(estimated.iter().map(|&leg| Warning::FuelEstimated { leg }));
+    }
+    let unchecked = out.route.iter().filter(|p| p.depth_unchecked).count() as u32;
+    if unchecked > 0 {
+        out.warnings
+            .push(Warning::DepthNotChecked { legs: unchecked });
+    }
+}

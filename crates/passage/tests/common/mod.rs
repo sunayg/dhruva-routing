@@ -2,3 +2,4 @@
 //! Support for passage's tests.
 
 pub mod charts;
+pub mod sky;

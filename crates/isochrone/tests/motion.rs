@@ -425,3 +425,17 @@ fn top_speed_and_turn_time() {
     assert_eq!(motion.top_speed_kn(), 8.0);
     assert_eq!(motion.turn_s(), 90.0);
 }
+
+/// The last slice of a leg may be a few metres long. The course from there
+/// to the end is too rough to steer by, and must not end the leg.
+#[test]
+fn a_short_last_slice_keeps_the_course() {
+    let cfg = sail("cruiser-35ft.pol");
+    let w = wind(63.0, 18.0);
+    let motion = Motion::new(&cfg, &w, Limits::Walls);
+    for k in 0..3000 {
+        let to = gc_destination(MIDDLE, 116.0, 0.3 + 0.001 * f64::from(k));
+        let end = motion.leg(MIDDLE, to, T0, 300.0, NO_HELM);
+        assert!(matches!(end, LegEnd::Done(_)), "{k}: {end:?}");
+    }
+}

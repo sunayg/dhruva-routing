@@ -2014,7 +2014,7 @@ pub fn fuel_input_warnings(p: &polar::PowerProfile) -> Vec<Warning> {
 /// the leg's own figure, or, when the leg could not be read again (`leg`
 /// is `None`), the step length times the burn. `None` for a sail boat or a
 /// burn that cannot be used.
-fn leg_fuel(cfg: &Config, leg: Option<&Leg>, dt_s: f64) -> Option<(f64, bool)> {
+pub fn leg_fuel(cfg: &Config, leg: Option<&Leg>, dt_s: f64) -> Option<(f64, bool)> {
     let BoatModel::Power(p) = &cfg.boat else {
         return None;
     };
@@ -2029,7 +2029,7 @@ fn leg_fuel(cfg: &Config, leg: Option<&Leg>, dt_s: f64) -> Option<(f64, bool)> {
 
 /// `RoutePoint::GetPlotData` for the leg from `at` to `next`: the weather at
 /// the point, and what the boat makes good over the leg.
-fn leg_data(
+pub fn leg_data(
     cfg: &Config,
     weather: &dyn Weather,
     at: LatLon,

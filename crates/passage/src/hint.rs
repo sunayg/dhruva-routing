@@ -315,6 +315,16 @@ impl HintGrid {
         }
     }
 
+    /// Take the land round a place for water: a harbour the land map has
+    /// filled in. The charts decide there, as everywhere.
+    pub(crate) fn open_round(&mut self, p: LatLon, nm: f64) {
+        for i in 0..self.cells.len() {
+            if self.cells[i] & LAND != 0 && gc_distance_nm(p, self.frame.centre(i)) <= nm {
+                self.cells[i] &= !LAND;
+            }
+        }
+    }
+
     /// Open every closed cell again. Land stays land.
     pub fn reopen_all(&mut self) {
         for v in &mut self.cells {
