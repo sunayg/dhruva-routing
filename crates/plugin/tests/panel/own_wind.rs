@@ -89,9 +89,8 @@ fn the_picked_route_says_which_wind_and_not_the_newest_or_the_first() {
 }
 
 #[test]
-fn a_newer_run_or_another_dataset_is_not_the_routes_wind() {
+fn a_newer_run_or_another_model_is_not_the_routes_wind() {
     let newer = field("w1", "gfs-00", "GFS 0.25°", T0 + 3 * H);
-    let other_dataset = field("w1", "gfs-06", "GFS 0.25°", T0 - 3 * H);
     let other_model = field("w1", "gfs-00", "ICON", T0 - 3 * H);
     let mut other_publisher = gfs("w1");
     other_publisher.publisher = "org.example.weather".into();
@@ -99,17 +98,36 @@ fn a_newer_run_or_another_dataset_is_not_the_routes_wind() {
     other_part.meta.part = 1;
     let mut gusts = gfs("w1");
     gusts.meta.level = FieldLevel::Surface;
-    for f in [
-        newer,
-        other_dataset,
-        other_model,
-        other_publisher,
-        other_part,
-        gusts,
-    ] {
+    for f in [newer, other_model, other_publisher, other_part, gusts] {
         let env = with_store(env_of(1), vec![f.clone()]);
         assert_eq!(shown().chart_wind(&env), OwnWind::Gone, "{f:?}");
     }
+}
+
+#[test]
+fn the_same_run_got_again_is_the_routes_wind_if_it_has_the_whole_route() {
+    let m = shown();
+    let again = field("w2", "gfs-wide", "GFS 0.25°", T0 - 3 * H);
+    let env = with_store(env_of(1), vec![again.clone()]);
+    assert_eq!(m.chart_wind(&env), only("w2"));
+    // its own dataset goes first
+    let env = with_store(env, vec![again.clone(), gfs("w1")]);
+    assert_eq!(m.chart_wind(&env), only("w1"));
+    let mut elsewhere = again.clone();
+    elsewhere.area.north_deg = 46.0;
+    let mut too_short = again.clone();
+    too_short.meta.valid_times_ms = vec![T0 - 6 * H, T0 + H];
+    for f in [elsewhere, too_short] {
+        let env = with_store(env_of(1), vec![f]);
+        assert_eq!(m.chart_wind(&env), OwnWind::Gone);
+    }
+    // files that do not say their run may be of any
+    let mut env = ready_env();
+    let mut f = found(result_summary(), T0, 7);
+    f.summary.wind.run_time_ms = 0;
+    env.routes.add(f).unwrap();
+    let env = with_store(env, vec![field("w2", "other", "GFS 0.25°", 0)]);
+    assert_eq!(m.chart_wind(&env), OwnWind::Gone);
 }
 
 #[test]
@@ -233,7 +251,13 @@ fn a_plan_with_no_wind_to_use_says_nothing_of_the_chart() {
     );
     let mut not_then = needs.clone();
     not_then.other_times = vec![forecast("w1")];
-    for env in [needs, not_then] {
+    // a motor boat needs none
+    let mut motor = needs.clone();
+    motor
+        .boats
+        .choose_spec(&MemFiles::new(), BoatSpec::Motor { cruise_kn: 6.0 })
+        .unwrap();
+    for env in [needs, not_then, motor] {
         let m = Model::new();
         assert_eq!(m.chart_wind(&env), OwnWind::AsItIs);
         assert!(!mine(&m, &env));

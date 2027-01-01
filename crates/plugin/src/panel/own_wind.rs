@@ -5,7 +5,7 @@
 //! drawn.
 
 use super::*;
-use crate::fields::{all_winds, wind_choices};
+use crate::fields::{Choice, all_winds, wind_choices};
 use dhruva_plugin_sdk::dhruva::plugin::fields::FieldInfo;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -51,20 +51,46 @@ pub fn of_run(spec: &RunSpec, fields: &[FieldInfo]) -> OwnWind {
 
 /// The wind route `f` was found with. It is looked for by what it is, never
 /// by its field id: ids start again with the app, and a field keeps its id
-/// when a newer run replaces it. None: the list of fields is not known.
+/// when a newer run replaces it. The same run got again, for a wider area or
+/// more days, is the same forecast if it has the whole route. None: the list
+/// of fields is not known.
 pub fn of_route(f: &Found, fields: Option<&[FieldInfo]>) -> Option<OwnWind> {
     let forecast = matches!(f.spec.wind, WindSpec::Field(_) | WindSpec::Best);
     if !forecast || !f.summary.wind_looked_at {
         return Some(OwnWind::Only(None));
     }
     let used = &f.summary.wind;
-    let found = all_winds(fields?).into_iter().find(|w| {
-        w.publisher == used.publisher
-            && w.dataset == used.dataset
-            && w.source == used.model
-            && w.run_time_ms == used.run_time_ms
-    });
-    Some(found.map_or(OwnWind::Gone, |w| OwnWind::Only(Some(w.field_id))))
+    let fields = fields?;
+    let same_run: Vec<Choice> = all_winds(fields)
+        .into_iter()
+        .filter(|w| {
+            w.publisher == used.publisher
+                && w.source == used.model
+                && w.run_time_ms == used.run_time_ms
+        })
+        .collect();
+    let found = same_run
+        .iter()
+        .find(|w| w.dataset == used.dataset)
+        .or_else(|| same_run.iter().find(|w| has_all_of(f, w, fields)));
+    Some(found.map_or(OwnWind::Gone, |w| OwnWind::Only(Some(w.field_id.clone()))))
+}
+
+/// Does this wind have every place of the route, at its time? A file that
+/// does not say its run is never taken for another.
+fn has_all_of(f: &Found, w: &Choice, fields: &[FieldInfo]) -> bool {
+    let Some(at) = fields.iter().find(|x| x.id == w.field_id) else {
+        return false;
+    };
+    w.run_time_ms > 0
+        && !f.summary.route.is_empty()
+        && f.summary.route.iter().all(|p| {
+            let place = GeoLatLon {
+                lat_deg: p.lat_deg,
+                lon_deg: p.lon_deg,
+            };
+            (w.first_valid_ms..=w.last_valid_ms).contains(&p.time_ms) && covers(&at.area, place)
+        })
 }
 
 impl Model {
@@ -89,8 +115,9 @@ impl Model {
         let fields = fields?;
         Some(match wind_of(&self.plan, env) {
             Wind::Forecast(f) => by_id(fields, &f.field_id),
-            Wind::Hand | Wind::Calm => OwnWind::Only(None),
-            Wind::Gone | Wind::NotThen | Wind::Needs => OwnWind::AsItIs,
+            Wind::Hand => OwnWind::Only(None),
+            // a plan with no wind of its own has nothing to hide another for
+            Wind::Calm | Wind::Gone | Wind::NotThen | Wind::Needs => OwnWind::AsItIs,
         })
     }
 
