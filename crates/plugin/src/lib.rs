@@ -28,7 +28,6 @@ pub mod text;
 pub mod typical;
 pub mod verdict;
 pub mod way;
-pub mod wind_store;
 
 #[cfg(target_arch = "wasm32")]
 mod plugin;
