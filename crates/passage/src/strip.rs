@@ -490,6 +490,11 @@ impl<'a> Chart<'a> {
         self.refused
     }
 
+    /// What is said of refused legs goes back to what it was.
+    pub(crate) fn set_refused(&mut self, refused: bool) {
+        self.refused = refused;
+    }
+
     fn try_leg(&mut self, from: LatLon, to: LatLon, ask: bool) -> Result<LegSays, Stop> {
         if self.keeps_out(from, to) {
             return Ok(LegSays::Shut {

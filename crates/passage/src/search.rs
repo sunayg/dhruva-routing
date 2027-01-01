@@ -330,18 +330,25 @@ struct Point {
     /// The sail plan, [`NO_POLAR`] if none.
     polar: u8,
     at_goal: bool,
-    /// The current here is [`STRONG_KN`] or more.
-    strong: bool,
-    /// This point is a wait at anchor at its parent's place.
-    wait: bool,
-    /// It, or a point before it, waited.
-    waited: bool,
+    /// [`STRONG`], [`WAIT`] and [`WAITED`]: one byte, as there are many points.
+    marks: u8,
+}
+
+/// The current here is [`STRONG_KN`] or more.
+const STRONG: u8 = 1;
+/// This point is a wait at anchor at its parent's place.
+const WAIT: u8 = 2;
+/// It, or a point before it, waited.
+const WAITED: u8 = 4;
+
+fn strong(current_kn: f64) -> u8 {
+    if current_kn >= STRONG_KN { STRONG } else { 0 }
 }
 
 const NO_POLAR: u8 = u8::MAX;
 const NO_PARENT: u32 = u32::MAX;
 const POINT_BYTES: u64 = size_of::<Point>() as u64;
-const _: () = assert!(size_of::<Point>() <= 40);
+const _: () = assert!(size_of::<Point>() <= 28);
 
 impl Point {
     fn at(&self) -> LatLon {
@@ -349,6 +356,10 @@ impl Point {
             lat_deg: f64::from(self.lat),
             lon_deg: f64::from(self.lon),
         }
+    }
+
+    fn is(&self, marks: u8) -> bool {
+        self.marks & marks != 0
     }
 
     fn helm(&self) -> Helm {
@@ -841,7 +852,7 @@ impl Search<'_> {
         let col = (f64::from(p.lon) * 60.0 * wide / side_nm).floor();
         // where the water hardly moves, sooner is better there too; not so
         // for a boat that waited, which is there to be later
-        let hour = if p.strong || p.waited {
+        let hour = if p.is(STRONG | WAITED) {
             1 + (p.t_s / BUCKET_S) as u64
         } else {
             0
@@ -1028,9 +1039,7 @@ fn run(
             .and_then(|p| u8::try_from(p).ok())
             .unwrap_or(NO_POLAR),
         at_goal: false,
-        strong: false,
-        wait: false,
-        waited: false,
+        marks: 0,
     };
     store.claim(cx.key(&first), 0.0, watch)?;
     store.push(first, 0.0, watch)?;
@@ -1044,7 +1053,7 @@ fn run(
         if slot.is_some_and(|s| s.best == TAKEN) {
             continue;
         }
-        if point.parent != NO_PARENT && !point.wait {
+        if point.parent != NO_PARENT && !point.is(WAIT) {
             let from = cx.place(&store.points, point.parent);
             match judge.sure(from, p) {
                 Verdict::Open => {}
@@ -1088,7 +1097,7 @@ fn run(
         if let Some(c) = cx.hint.cell(p) {
             taken_cells[c as usize / 64] |= 1 << (c % 64);
         }
-        if point.parent != NO_PARENT && !point.wait {
+        if point.parent != NO_PARENT && !point.is(WAIT) {
             let from = cx.place(&store.points, point.parent);
             let left_ms = sailor.time_ms(f64::from(store.points[point.parent as usize].t_s));
             watch.leg(from, left_ms, p, time_ms);
@@ -1107,8 +1116,7 @@ fn run(
                 parent: n,
                 side: 0,
                 polar: NO_POLAR,
-                wait: true,
-                waited: true,
+                marks: point.marks | WAIT | WAITED,
                 ..point
             };
             if f.is_finite()
@@ -1168,7 +1176,7 @@ fn run(
                     } else {
                         cx.step_nm(guess)
                     } as f32,
-                    strong: here.current_kn >= STRONG_KN,
+                    marks: (point.marks & WAITED) | strong(here.current_kn),
                     ..point
                 };
                 if cx.crosses(p, guess).is_none()
@@ -1279,9 +1287,7 @@ fn run(
                     .and_then(|p| u8::try_from(p).ok())
                     .unwrap_or(point.polar),
                 at_goal,
-                strong: r.current_kn >= STRONG_KN,
-                wait: false,
-                waited: point.waited,
+                marks: (point.marks & WAITED) | if r.current_kn >= STRONG_KN { STRONG } else { 0 },
             };
             if !at_goal {
                 let key = cx.key(&next);
@@ -1408,7 +1414,7 @@ fn trace(cx: &Search, store: &Store, n: u32, depart_ms: i64) -> Track {
     let mut waits: Vec<Wait> = Vec::new();
     for &i in way.iter().rev() {
         let point = store.points[i as usize];
-        if !point.wait {
+        if !point.is(WAIT) {
             points.push(cx.place(&store.points, i));
             continue;
         }

@@ -102,13 +102,9 @@ fn anchor_ms(s: &Summary) -> i64 {
     waits.iter().map(|w| w.to_ms - w.from_ms).sum()
 }
 
-/// Each wait at anchor, from when to when, and once what to check. The depth
-/// is the one the route was found with.
+/// Each wait at anchor, from when to when, and once what to check. No depth:
+/// the charts say only where a depth area begins (10 to 20 m reads as 10).
 fn wait_rows(f: &Found) -> Vec<Node> {
-    let title = f
-        .spec
-        .anchor
-        .map_or_else(|| text::ANCHOR.to_string(), text::anchor_under);
     let list: Vec<UiRow> = job::waits(&f.summary.route)
         .iter()
         .enumerate()
@@ -118,7 +114,7 @@ fn wait_rows(f: &Found) -> Vec<Node> {
                 words(text::ANCHOR_TO),
                 Cell::Time(round_5_min(w.to_ms)),
             ];
-            pick_row(&format!("w{i}"), &title, detail, false)
+            pick_row(&format!("w{i}"), text::ANCHOR, detail, false)
         })
         .collect();
     if list.is_empty() {

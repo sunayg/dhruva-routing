@@ -41,6 +41,11 @@ const MOST_ROUNDS: u32 = 8;
 const MOST_TAKEN: u64 = 200_000;
 const BYTES_A_TAKEN_POINT: u64 = 700;
 const MOST_COARSER: u32 = 3;
+/// A boat that may wait has every hour at every place to try. All searches
+/// with waits together take no more points than this many times those
+/// without, or than this where that is more; then the first way stands.
+const WAITS_TAKE: u64 = 2;
+const WAITS_TAKE_LEAST: u64 = 100_000;
 const MOST_SKETCHES: u32 = 6;
 /// The margin of the hint grid, and the one tried if that holds no way.
 const GROW: [f64; 2] = [1.0, 3.0];
@@ -244,15 +249,15 @@ fn shut_middle(shut: &mut Vec<Shut>, from: LatLon, to: LatLon, ends: [LatLon; 2]
 /// Shut a place, `least` nm round. Near one already shut it is shut wider, so that a long
 /// danger does not take a round for every few metres of it; never so wide
 /// that it swallows the start or the end.
-fn shut_at(shut: &mut Vec<Shut>, at: LatLon, least: f64, ends: [LatLon; 2]) {
+fn shut_at(shut: &mut Vec<Shut>, at: LatLon, least: f64, ends: impl IntoIterator<Item = LatLon>) {
     let wider = shut
         .iter()
         .filter(|s| gc_distance_nm(s.at, at) < 4.0 * s.nm)
         .map(|s| 2.0 * s.nm)
         .fold(least, f64::max);
     let room = ends
-        .iter()
-        .map(|&e| 0.5 * gc_distance_nm(at, e))
+        .into_iter()
+        .map(|e| 0.5 * gc_distance_nm(at, e))
         .fold(wider, f64::min);
     shut.push(Shut {
         at,
@@ -434,12 +439,18 @@ struct Seen<'a, 'c, 'd> {
     /// This search may still take so many points; `over` once it wants more.
     left: u64,
     over: bool,
+    /// So many points may still be taken in this run of the rounds.
+    purse: u64,
     /// Why no way may have been found: the wind or a limit refused the boat,
     /// and land (as the world map has it) walls an end in.
     boat_refused: bool,
     walled_in: bool,
     /// A wind or wave limit refused the boat in a search that found no way.
     limit_refused: bool,
+    /// How wide the last way sketched had to look: the grid, and how far
+    /// round the ends harbours were opened, nm.
+    grow: f64,
+    harbours_nm: f64,
 }
 
 impl Seen<'_, '_, '_> {
@@ -539,7 +550,15 @@ impl Watch for Seen<'_, '_, '_> {
             self.over = true;
             return true;
         }
+        if self.purse == 0 {
+            self.stopped = Some(Stop::TooBig {
+                needed_bytes: self.peak,
+                limit_bytes: self.limit,
+            });
+            return true;
+        }
         self.left -= 1;
+        self.purse -= 1;
         self.taken += 1;
         self.water_nm.get_or_insert(to_go_nm.max(self.trip_nm));
         let first = *self.first_nm.get_or_insert(to_go_nm);
@@ -718,7 +737,10 @@ impl Job<'_, '_> {
         judge: &mut dyn Judge,
         seen: &mut Seen,
     ) -> Result<Found, Stop> {
-        let most = MOST_TAKEN.min(seen.limit / BYTES_A_TAKEN_POINT);
+        // half the purse at most: coarser steps may still do it
+        let most = MOST_TAKEN
+            .min(seen.limit / BYTES_A_TAKEN_POINT)
+            .min(seen.purse / 2);
         // in strong tide every step is sailed as the proof will sail it: steps
         // twice as long take a quarter of the time, and arrive within 1 to 2 %
         let mut coarser = u32::from(strict && last && steps.current_kn >= STRONG_KN);
@@ -793,6 +815,12 @@ impl Job<'_, '_> {
                 seen.room(bytes)
             })?;
         }
+        // a run with waits costs far more a sketch: it looks as wide as the
+        // one before it did, at once, and no wider
+        if anchoring.is_some() && !sought && seen.harbours_nm > 0.0 {
+            hint.open_round(self.start, seen.harbours_nm);
+            hint.open_round(self.target, seen.harbours_nm);
+        }
         hint.sought = true;
         seen.chart.set(chart.bytes());
         loop {
@@ -866,7 +894,11 @@ impl Job<'_, '_> {
                         hint.reopen_all();
                         closed = false;
                         follows = false;
-                    } else if let Some(&nm) = harbours.next().filter(|_| !forecast_ended) {
+                    } else if let Some(&nm) = harbours
+                        .next()
+                        .filter(|_| !forecast_ended && anchoring.is_none())
+                    {
+                        seen.harbours_nm = nm;
                         hint.open_round(self.start, nm);
                         hint.open_round(self.target, nm);
                     } else {
@@ -1149,6 +1181,7 @@ impl Job<'_, '_> {
     /// The rounds; and if that way is slow or short for the wind, once more
     /// with waits at anchor. The better of the two.
     fn rounds(&self, chart: &mut Chart, seen: &mut Seen, tally: &mut Tally) -> Result<End_, Stop> {
+        let before = seen.taken;
         let mut spare = None;
         let end = self.rounds_with(chart, seen, tally, &mut spare, None);
         let first = settled(end, spare)?;
@@ -1164,17 +1197,21 @@ impl Job<'_, '_> {
             _ => f64::INFINITY,
         };
         let said = (seen.boat_refused, seen.walled_in, seen.limit_refused);
+        let refused = chart.refused();
         let mut spare = None;
         let anchoring = Anchoring {
             deepest_m,
             before_s,
         };
+        seen.purse = WAITS_TAKE_LEAST.max(WAITS_TAKE * (seen.taken - before));
         let end = self.rounds_with(chart, seen, tally, &mut spare, Some(anchoring));
+        seen.purse = u64::MAX;
         match settled(end, spare) {
             Ok(second) if second.beats(&first) => Ok(second),
             // what is said of the first answer stays as it was
             end => {
                 (seen.boat_refused, seen.walled_in, seen.limit_refused) = said;
+                chart.set_refused(refused);
                 settled(end, Some(first))
             }
         }
@@ -1198,6 +1235,11 @@ impl Job<'_, '_> {
         let held = seen.chart;
         let mut grows = GROW.iter();
         let mut grow = *grows.next().unwrap_or(&1.0);
+        if anchoring.is_some() {
+            grow = seen.grow;
+        } else {
+            seen.harbours_nm = 0.0;
+        }
         seen.cancelled()?;
         let mut hint = HintGrid::over(self.start, self.target, grow);
         let mut sketch: Option<Track> = None;
@@ -1228,12 +1270,13 @@ impl Job<'_, '_> {
                 )? {
                     Ok(track) => {
                         seen.draw(&hint, Some(&track));
+                        seen.grow = grow;
                         sketch.insert(track)
                     }
                     Err(end) => match grows.next() {
                         // no way on this grid: look wider
                         Some(&g)
-                            if !only_sooner
+                            if anchoring.is_none()
                                 && !matches!(
                                     end,
                                     End_::No {
@@ -1497,7 +1540,8 @@ impl Job<'_, '_> {
                     sketch = None;
                 }
                 Err(Unproved::NoAnchor { at }) => {
-                    shut_at(&mut no_anchor, at, NO_ANCHOR_NM, [self.start, self.target]);
+                    // the whole of it, near an end too: no way is shut by it
+                    shut_at(&mut no_anchor, at, NO_ANCHOR_NM, []);
                 }
                 Err(Unproved::NotSailable { at, .. }) => {
                     tally.not_sailable += 1;
@@ -1758,10 +1802,13 @@ fn run(
         lines: Vec::new(),
         stopped: None,
         left: u64::MAX,
+        purse: u64::MAX,
         over: false,
         boat_refused: false,
         walled_in: false,
         limit_refused: false,
+        grow: GROW[0],
+        harbours_nm: 0.0,
     };
     let coverage = motion.covers(req.departure_ms);
     let counted = Motion::new(&cfg, weather, Limits::Counted);

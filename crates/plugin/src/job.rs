@@ -887,8 +887,8 @@ pub fn draft_of(out: &trip::TripOutcome) -> DraftOut {
                     time_ms: p.time_ms,
                     kind: kind_text(p.kind).to_string(),
                     name: p.name.clone(),
-                    // a stop of the trip keeps its own stay
-                    stay_s: stop_s.or(p.anchor_s),
+                    // a wait at a stop of the trip has the stop's stay in it
+                    stay_s: p.anchor_s.or(stop_s),
                     anchor: stop_s.is_none() && p.anchor_s.is_some(),
                 }
             })

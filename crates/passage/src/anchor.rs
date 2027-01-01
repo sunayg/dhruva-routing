@@ -67,7 +67,7 @@ impl Chart<'_> {
         }
     }
 
-    /// The mask of water no deeper than `deepest_m`, in blocks of its own.
+    /// The mask of depth areas that begin shallower than `deepest_m`, in blocks of its own.
     fn deep(&mut self, deepest_m: f64) -> &mut Self {
         let options = CheckOptions {
             min_depth_m: deepest_m,
@@ -80,8 +80,10 @@ impl Chart<'_> {
     }
 
     /// May the boat lie at anchor here? Charted and clear at the safe depth
-    /// all round the swing, no shape in it, and no deeper than `deepest_m`
-    /// at the place and round it (a wreck in deep water is no anchorage).
+    /// all round the swing, no shape in it, and in a depth area that
+    /// begins shallower than `deepest_m`, at the place and round it (a wreck
+    /// in deep water is no anchorage). The area may end deeper: the charts
+    /// give no more than where it begins, so the sailor checks the depth.
     pub fn anchorage(&mut self, at: LatLon, deepest_m: f64) -> Result<bool, Stop> {
         let safe = self.options;
         if !self.active() || !deeper(deepest_m, safe.min_depth_m) {

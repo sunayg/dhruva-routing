@@ -365,7 +365,7 @@ fn nothing_is_sailed_into_the_leaving_end_of_a_wait() {
 }
 
 #[test]
-fn a_trips_own_stop_keeps_its_stay_and_a_wait_is_marked() {
+fn a_wait_at_a_trips_own_stop_is_in_its_stay() {
     let at = |lon_deg| LatLon {
         lat_deg: 50.0,
         lon_deg,
@@ -414,7 +414,7 @@ fn a_trips_own_stop_keeps_its_stay_and_a_wait_is_marked() {
         said,
         [
             ("start".to_string(), Some(1800), true),
-            ("stop".to_string(), Some(3600), false),
+            ("stop".to_string(), Some(7200), false),
             ("stop".to_string(), Some(7200), true),
             ("end".to_string(), None, false),
         ]

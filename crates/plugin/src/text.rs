@@ -352,16 +352,9 @@ pub const MOTORED: &str = "Motor";
 pub const AT_ANCHOR: &str = "At anchor";
 pub const ANCHOR: &str = "Anchor";
 pub const ANCHOR_TO: &str = "to";
-pub const ANCHOR_CHECK: &str = "Check the bottom and no-anchoring areas on the chart.";
-pub fn anchor_under(deepest_m: f64) -> String {
-    format!("Anchor, under {deepest_m} m deep")
-}
+pub const ANCHOR_CHECK: &str = "Check the depth, the bottom and no-anchoring areas on the chart.";
 pub fn anchor_mark(min: i64) -> String {
-    if min < 60 {
-        format!("Anchor {min} min")
-    } else {
-        format!("Anchor {} h", (min + 30) / 60)
-    }
+    format!("Anchor {}", trip::thin::format_stay(min * 60))
 }
 pub const DEPTH_NOT_KNOWN: &str = "Depth not known";
 pub const FINDING_ROUTE: &str = "Finding route";
@@ -856,7 +849,6 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("ANCHOR", ANCHOR),
         c("ANCHOR_TO", ANCHOR_TO),
         c("ANCHOR_CHECK", ANCHOR_CHECK),
-        ("anchor_under", anchor_under(15.0)),
         ("anchor_mark", anchor_mark(240)),
         c("DEPTH_NOT_KNOWN", DEPTH_NOT_KNOWN),
         c("FINDING_ROUTE", FINDING_ROUTE),

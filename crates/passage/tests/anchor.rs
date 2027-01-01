@@ -420,3 +420,46 @@ fn points_and_legs_match_after_a_wait() {
     let first = out.route.iter().position(|p| p.anchored).expect("a wait");
     assert!(over.legs.iter().any(|&i| i as usize >= first));
 }
+
+/// A good wind, and a gale right across that never ends.
+struct Wall;
+
+impl Weather for Wall {
+    fn wind(&self, at: LatLon, t_ms: i64) -> Option<(f64, f64)> {
+        let u = if at.lon_deg > 65.5 { -25.0 } else { -7.0 };
+        (self.covers(t_ms, false) == Coverage::Covered).then_some((u, 0.0))
+    }
+    fn current(&self, _: LatLon, _: i64) -> Option<(f64, f64)> {
+        None
+    }
+    fn waves(&self, _: LatLon, _: i64) -> Option<Waves> {
+        None
+    }
+    fn covers(&self, t_ms: i64, _: bool) -> Coverage {
+        if t_ms <= T0 + 15 * HOUR_MS {
+            Coverage::Covered
+        } else {
+            Coverage::After
+        }
+    }
+}
+
+/// The sketch may wait anywhere, so each one costs far more than without.
+#[test]
+fn a_way_that_no_wait_opens_is_soon_given_up() {
+    let run = |anchor| {
+        let mut req = trip(anchor);
+        req.end = isochrone::run::End::Point(ll(15.0, 65.8));
+        req.config.max_true_wind_kn = 30.0;
+        let (out, tally, s) = go(&req, &Wall, &bank(8.0));
+        println!("{s:.1} s {tally:?}");
+        assert_ne!(out.finish, Finish::Reached);
+        (tally.sketches, out.work.candidates)
+    };
+    let (without, with) = (run(false), run(true));
+    assert!(with.0 <= without.0 + 2, "{without:?}, then {with:?}");
+    assert!(
+        with.1 <= (3 * without.1).max(without.1 + 100_000),
+        "{without:?}, then {with:?}"
+    );
+}

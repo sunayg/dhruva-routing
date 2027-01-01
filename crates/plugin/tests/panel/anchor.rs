@@ -159,8 +159,8 @@ fn a_route_says_how_long_at_anchor_and_each_wait() {
 
     let waits = &list(&t, "waits").rows;
     assert_eq!(waits.len(), 2);
-    // the depth it was found with, not the boat's today
-    assert_eq!(waits[0].title, "Anchor, under 12 m deep");
+    // no depth: the charts say only where a depth area begins
+    assert_eq!(waits[0].title, "Anchor");
     assert!(
         matches!(
             waits[0].detail.as_slice(),
@@ -171,7 +171,7 @@ fn a_route_says_how_long_at_anchor_and_each_wait() {
         waits[0].detail
     );
     let said = all_texts(&t);
-    let check = "Check the bottom and no-anchoring areas on the chart.";
+    let check = "Check the depth, the bottom and no-anchoring areas on the chart.";
     assert_eq!(said.iter().filter(|s| *s == check).count(), 1, "{said:?}");
     let all = ids(&t);
     let at = all.iter().position(|i| i == "waits").unwrap();
@@ -212,7 +212,7 @@ fn the_chart_marks_each_anchorage_as_it_marks_a_stop() {
         .filter(|p| p.id.starts_with("anchor"))
         .collect();
     let labels: Vec<_> = marks.iter().map(|p| p.label.as_str()).collect();
-    assert_eq!(labels, ["Anchor 4 h", "Anchor 30 min"]);
+    assert_eq!(labels, ["Anchor 4 h 10 min", "Anchor 30 min"]);
     for p in marks {
         assert_eq!(p.symbol, PluginSymbol::Dot);
         assert!(!p.bad);

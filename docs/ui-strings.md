@@ -175,8 +175,7 @@
 | 2 | AT_ANCHOR | At anchor |
 | 1 | ANCHOR | Anchor |
 | 1 | ANCHOR_TO | to |
-| 9 | ANCHOR_CHECK | Check the bottom and no-anchoring areas on the chart. |
-| 5 | anchor_under | Anchor, under 15 m deep |
+| 11 | ANCHOR_CHECK | Check the depth, the bottom and no-anchoring areas on the chart. |
 | 3 | anchor_mark | Anchor 4 h |
 | 3 | DEPTH_NOT_KNOWN | Depth not known |
 | 2 | FINDING_ROUTE | Finding route |
