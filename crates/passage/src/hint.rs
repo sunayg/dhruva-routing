@@ -5,7 +5,7 @@
 use crate::land::{Land, Res};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeSet, BinaryHeap};
 
 /// What the grid says of a cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,6 +188,10 @@ pub struct HintGrid {
     to_end: Vec<f32>,
     /// Distance to the nearest land or closed cell, nm.
     to_closed: Vec<f32>,
+    /// Cells the charts have shown a way through: never closed.
+    way: BTreeSet<u32>,
+    /// The ways out from the ends have been looked for.
+    pub(crate) sought: bool,
 }
 
 /// `lon` as a number of degrees east of `from`, −180…180.
@@ -229,6 +233,8 @@ impl HintGrid {
             cells,
             to_end: Vec::new(),
             to_closed: Vec::new(),
+            way: BTreeSet::new(),
+            sought: false,
         }
     }
 
@@ -309,10 +315,54 @@ impl HintGrid {
         }
     }
 
+    /// Close a cell. One on a way the charts have shown stays open.
     pub fn close(&mut self, c: u32) {
+        if self.is_way(c) {
+            return;
+        }
         if let Some(v) = self.cells.get_mut(c as usize) {
             *v |= CLOSED;
         }
+    }
+
+    /// The charts show water through this cell, whatever the map says.
+    pub(crate) fn open_way(&mut self, c: u32) {
+        if let Some(v) = self.cells.get_mut(c as usize) {
+            *v = 0;
+            self.way.insert(c);
+        }
+    }
+
+    pub(crate) fn is_way(&self, c: u32) -> bool {
+        self.way.contains(&c)
+    }
+
+    /// Is `c` water joined to at least `most` cells of water: the sea, and
+    /// not a pond or a creek the map has cut off? The cells of a smaller
+    /// water are added to `small`, and not looked at again.
+    pub(crate) fn open_sea(&self, c: u32, most: usize, small: &mut BTreeSet<u32>) -> bool {
+        let water = |i: usize| self.cells.get(i) == Some(&0);
+        if !water(c as usize) || small.contains(&c) {
+            return false;
+        }
+        let mut seen = BTreeSet::from([c]);
+        let mut todo = vec![c as usize];
+        while let Some(i) = todo.pop() {
+            let (r, col) = self.frame.row_col(i);
+            for &(dr, dc) in NEAR.iter().take(4) {
+                let Some(j) = self.frame.index(r + i64::from(dr), col + i64::from(dc)) else {
+                    continue;
+                };
+                if water(j) && seen.insert(j as u32) {
+                    if seen.len() >= most {
+                        return true;
+                    }
+                    todo.push(j);
+                }
+            }
+        }
+        small.append(&mut seen);
+        false
     }
 
     /// Take the land round a place for water: a harbour the land map has
@@ -484,7 +534,9 @@ impl HintGrid {
 
     /// The memory the grid holds.
     pub fn bytes(&self) -> u64 {
-        (self.cells.capacity() + 4 * (self.to_end.capacity() + self.to_closed.capacity())) as u64
+        (self.cells.capacity()
+            + 4 * (self.to_end.capacity() + self.to_closed.capacity())
+            + 16 * self.way.len()) as u64
     }
 }
 

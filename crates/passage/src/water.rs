@@ -9,7 +9,7 @@ use crate::{Hint, HintGrid, Stop};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use libm::{ceil, floor};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 
 /// The sketch is looked at this often, nm.
 const SAMPLE_NM: f64 = 0.2;
@@ -97,13 +97,38 @@ fn node(chart: &mut Chart, lat: f64, lon: f64) -> Node {
     }
 }
 
+/// What a flood takes for water.
+#[derive(Clone, Copy)]
+enum Rule<'a> {
+    /// As [`open`], and in doubt near an end.
+    Usual,
+    /// All the charts do not call land, for fine cells.
+    Loose,
+    /// Only what the charts show to be water: see [`way_out`].
+    Shown(&'a HintGrid),
+}
+
+/// Do the charts show this node to be water? Not where they did not answer,
+/// and not where nothing is charted on the map's land: many charts call all
+/// the country behind a coast open and uncharted.
+fn shown(chart: &Chart, hint: &HintGrid, n: Node, v: u8) -> bool {
+    v == OPEN
+        || (v == UNCHARTED
+            && !chart.avoid_unknown()
+            && hint
+                .cell(n.middle())
+                .is_some_and(|c| hint.hint(c) == Hint::Water))
+}
+
 /// The cells next to `n` that hold water.
-fn neighbours(chart: &mut Chart, bounds: Bounds, n: Node, loose: bool, out: &mut Vec<Node>) {
-    let fine = |chart: &mut Chart, x, y| {
-        if loose {
-            chart.cell(FINE, x, y, true).unwrap_or(CHECK) != LAND
-        } else {
-            fine(chart, x, y)
+fn neighbours(chart: &mut Chart, bounds: Bounds, n: Node, rule: Rule, out: &mut Vec<Node>) {
+    let fine = |chart: &mut Chart, x, y| match rule {
+        Rule::Usual => fine(chart, x, y),
+        Rule::Loose => chart.cell(FINE, x, y, true).unwrap_or(CHECK) != LAND,
+        Rule::Shown(hint) => {
+            let v = chart.cell(FINE, x, y, true).unwrap_or(CHECK);
+            shown(chart, hint, Node { fine: true, x, y }, v)
+                || (v == CHECK && chart.near_end(FINE, x, y))
         }
     };
     out.clear();
@@ -122,12 +147,17 @@ fn neighbours(chart: &mut Chart, bounds: Bounds, n: Node, loose: bool, out: &mut
                 continue;
             }
             let v = coarse(chart, px, py);
-            if open(chart, v) {
-                out.push(Node {
-                    fine: false,
-                    x: px,
-                    y: py,
-                });
+            let whole = Node {
+                fine: false,
+                x: px,
+                y: py,
+            };
+            let water = match rule {
+                Rule::Shown(hint) => shown(chart, hint, whole, v),
+                _ => open(chart, v),
+            };
+            if water {
+                out.push(whole);
             } else if v != CHECK {
                 continue;
             } else if n.fine {
@@ -183,7 +213,7 @@ fn flood(chart: &mut Chart, bounds: Bounds, seeds: &[Node], goal: Option<Node>) 
     let mut near = Vec::new();
     let mut met = goal.is_some_and(|g| seen.contains(&g));
     while !met && let Some(Reverse((_, n))) = queue.pop() {
-        neighbours(chart, bounds, n, false, &mut near);
+        neighbours(chart, bounds, n, Rule::Usual, &mut near);
         for &m in &near {
             if seen.insert(m) {
                 queue.push(Reverse((far(m), m)));
@@ -283,7 +313,7 @@ pub(crate) fn enclosed(chart: &mut Chart, at: LatLon, other: LatLon) -> bool {
         if out || n == goal || seen.len() > MOST_NODES {
             return false;
         }
-        neighbours(chart, bounds, n, true, &mut near);
+        neighbours(chart, bounds, n, Rule::Loose, &mut near);
         for &m in &near {
             if seen.insert(m) {
                 todo.push(m);
@@ -291,6 +321,143 @@ pub(crate) fn enclosed(chart: &mut Chart, at: LatLon, other: LatLon) -> bool {
         }
     }
     true
+}
+
+/// A water of this many cells of the hint grid is the sea.
+const SEA_CELLS: usize = 200;
+/// How far round an end the way out is looked for, degrees of latitude.
+const WAY_HALF_DEG: f64 = 0.75;
+/// The most blocks of the charts read to find one way out.
+const MOST_WAY_READS: u64 = 300;
+/// What one cell of that flood takes, bytes.
+const BYTES_A_WAY_NODE: u64 = 100;
+
+/// Do the charts agree with the map that the water here is open: no land of
+/// theirs at the middle of the hint cell at `p` or of those round it? A
+/// river's mouth can reach past where the map's sea begins.
+fn clear_round(hint: &HintGrid, chart: &mut Chart, p: LatLon) -> bool {
+    let Some(c) = hint.cell(p) else { return false };
+    let here = hint.centre(c);
+    let apart = hint.cell_nm() / 60.0;
+    let per = COARSE.per as f64;
+    (-1..=1).all(|r| {
+        (-1..=1).all(|k| {
+            let v = coarse(
+                chart,
+                floor((here.lon_deg + f64::from(k) * apart) * per) as i64,
+                floor((here.lat_deg + f64::from(r) * apart) * per) as i64,
+            );
+            v != LAND && v != NOT_KNOWN
+        })
+    })
+}
+
+/// An end the map cuts off from the sea, up a river or a long inlet: flood
+/// the water the charts show from it to the sea, or to `other`, and open
+/// the hint cells the shortest such way goes through. Where the charts show
+/// none, the hint is left as it is. `go_on` is told the bytes held.
+pub(crate) fn way_out(
+    hint: &mut HintGrid,
+    chart: &mut Chart,
+    at: LatLon,
+    other: LatLon,
+    go_on: &mut dyn FnMut(u64) -> Result<(), Stop>,
+) -> Result<(), Stop> {
+    if !chart.active() || !(at.lat_deg.abs() <= 80.0 && other.lat_deg.abs() <= 80.0) {
+        return Ok(());
+    }
+    let mut small = BTreeSet::new();
+    let sea = |hint: &HintGrid, p, small: &mut BTreeSet<u32>| {
+        hint.cell(p)
+            .is_some_and(|c| hint.open_sea(c, SEA_CELLS, small))
+    };
+    if sea(hint, at, &mut small) {
+        return Ok(());
+    }
+    let (lat, lon) = (at.lat_deg, at.lon_deg);
+    let wide = WAY_HALF_DEG / libm::cos(lat.to_radians()).max(0.2);
+    let cell = |v: f64| floor(v * COARSE.per as f64) as i64;
+    let bounds = Bounds {
+        x: (cell(lon - wide), cell(lon + wide)),
+        y: (cell(lat - WAY_HALF_DEG), cell(lat + WAY_HALF_DEG)),
+    };
+    let first = node(chart, lat, lon);
+    let east = (other.lon_deg - lon + 180.0).rem_euclid(360.0) - 180.0;
+    let goal = node(chart, other.lat_deg, lon + east);
+    // each node with the one it was reached from, and how far it is
+    let mut nodes: Vec<(Node, usize, i64)> = vec![(first, 0, 0)];
+    let mut index = HashMap::from([(first, 0usize)]);
+    let mut queue = BinaryHeap::from([Reverse((0i64, 0usize))]);
+    let reads = chart.reads();
+    let mut near = Vec::new();
+    let mut taken = 0u64;
+    let mut found = None;
+    while let Some(Reverse((far, i))) = queue.pop() {
+        let (n, _, best) = nodes[i];
+        if far > best {
+            continue;
+        }
+        if n == goal || (sea(hint, n.middle(), &mut small) && clear_round(hint, chart, n.middle()))
+        {
+            found = Some(i);
+            break;
+        }
+        taken += 1;
+        if taken.is_multiple_of(256) {
+            go_on(BYTES_A_WAY_NODE * nodes.len() as u64)?;
+        }
+        if nodes.len() > MOST_NODES || chart.reads() - reads > MOST_WAY_READS {
+            break;
+        }
+        neighbours(chart, bounds, n, Rule::Shown(hint), &mut near);
+        for &m in &near {
+            let (a, b) = (n.at(), m.at());
+            let (dx, dy) = ((a.0 - b.0).abs(), (a.1 - b.1).abs());
+            // near enough the length, in whole numbers
+            let there = far + 2 * dx.max(dy) + dx.min(dy);
+            match index.get(&m) {
+                Some(&j) if nodes[j].2 <= there => {}
+                Some(&j) => {
+                    nodes[j] = (m, i, there);
+                    queue.push(Reverse((there, j)));
+                }
+                None => {
+                    index.insert(m, nodes.len());
+                    queue.push(Reverse((there, nodes.len())));
+                    nodes.push((m, i, there));
+                }
+            }
+        }
+    }
+    go_on(BYTES_A_WAY_NODE * nodes.len() as u64)?;
+    let Some(mut i) = found else { return Ok(()) };
+    // every cell the way crosses, looked at each eighth of a cell
+    let step_nm = hint.cell_nm() / 8.0;
+    let mut to = nodes[i].0.middle();
+    loop {
+        let from = if i == 0 {
+            at
+        } else {
+            nodes[nodes[i].1].0.middle()
+        };
+        let dlon = (to.lon_deg - from.lon_deg + 180.0).rem_euclid(360.0) - 180.0;
+        let parts = ceil(gc_distance_nm(from, to) / step_nm).clamp(1.0, 1000.0) as u32;
+        for k in 0..=parts {
+            let f = f64::from(k) / f64::from(parts);
+            let p = LatLon {
+                lat_deg: from.lat_deg + (to.lat_deg - from.lat_deg) * f,
+                lon_deg: (from.lon_deg + dlon * f + 180.0).rem_euclid(360.0) - 180.0,
+            };
+            if let Some(c) = hint.cell(p) {
+                hint.open_way(c);
+            }
+        }
+        if i == 0 {
+            return Ok(());
+        }
+        i = nodes[i].1;
+        to = from;
+    }
 }
 
 /// Places along the sketch, longitudes running on past ±180.

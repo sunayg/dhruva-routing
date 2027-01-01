@@ -307,6 +307,8 @@ pub struct Chart<'a> {
     /// The block last looked in.
     last: Option<(Id, u32)>,
     held_bytes: u64,
+    /// Blocks asked for so far.
+    reads: u64,
     /// Coarse blocks to read however far from land: something failed there.
     must_read: BTreeSet<(i64, i64)>,
 }
@@ -452,6 +454,7 @@ impl<'a> Chart<'a> {
             blocks: Vec::new(),
             last: None,
             held_bytes: 0,
+            reads: 0,
             must_read: BTreeSet::new(),
         }
     }
@@ -703,6 +706,7 @@ impl<'a> Chart<'a> {
     }
 
     fn read(&mut self, level: Level, id: Id) -> u32 {
+        self.reads += 1;
         // a line is the same number every time: whole cells over cells a degree
         let line = |k: i64| (k * level.side) as f64 / level.per as f64;
         let (south, west) = (line(id.2), line(id.1));
@@ -813,6 +817,10 @@ impl<'a> Chart<'a> {
             }
         }
         self.last = None;
+    }
+
+    pub(crate) fn reads(&self) -> u64 {
+        self.reads
     }
 
     pub(crate) fn avoid_unknown(&self) -> bool {

@@ -12,7 +12,7 @@ use crate::{
     prove, search,
     straighten::straighten_watched,
     tacks::{Mended, mend_watched},
-    water::{enclosed, follow_wider},
+    water::{enclosed, follow_wider, way_out},
 };
 use isochrone::budget::Budget;
 use isochrone::config::{BoatModel, Config};
@@ -656,6 +656,18 @@ impl Job<'_, '_> {
         let mut follows = follows;
         let mut harbours = HARBOUR_NM.iter();
         let mut sketches = 0;
+        // ends up a river the map has filled in: the charts show the way out
+        let ends = [(self.start, self.target), (self.target, self.start)];
+        let sought = hint.sought;
+        for (at, other) in ends.into_iter().filter(|_| !sought) {
+            seen.fixed = hint.bytes();
+            way_out(hint, chart, at, other, &mut |bytes| {
+                seen.cancelled()?;
+                seen.room(bytes)
+            })?;
+        }
+        hint.sought = true;
+        seen.chart.set(chart.bytes());
         loop {
             seen.cancelled()?;
             hint.measure(self.start, self.target);
@@ -701,7 +713,8 @@ impl Job<'_, '_> {
                         return Ok(Ok(track));
                     }
                     seen.cancelled()?;
-                    let cells = follow_wider(hint, chart, &track.points, 0, closings)?;
+                    let mut cells = follow_wider(hint, chart, &track.points, 0, closings)?;
+                    cells.retain(|&c| !hint.is_way(c));
                     seen.chart.set(chart.bytes());
                     if cells.is_empty() {
                         return Ok(Ok(track));
