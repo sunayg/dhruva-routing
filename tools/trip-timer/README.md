@@ -25,7 +25,8 @@ DHRUVA_TEST_CM93=/path/to/cm93 cargo run --release -- cm93 all --out cm93.jsonl
 your own CM93 set; no chart files belong in this repository.
 
 Options: `--leaving N` (leaving times 6 h apart, 1 to 6, default 3),
-`--boat sail|motor`, `--time-limit S` (for each trip, all its leaving times,
+`--boat sail|motor|both`, `--anchor M` (a sailing boat may anchor in water no
+deeper than M metres), `--time-limit S` (for each trip, all its leaving times,
 default 900), `--out FILE` (one JSON line a trip), `--tile-ms MS` (how long
 a `synth` chart tile takes to load, default 6.5), `--where`.
 

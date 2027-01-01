@@ -2,7 +2,7 @@
 //! One route: when it arrives, whether the way was checked, and the rest.
 
 use super::*;
-use crate::job::{Over, WarningOut};
+use crate::job::{self, Over, WarningOut};
 use crate::routes::Found;
 use crate::way::Way;
 
@@ -88,10 +88,44 @@ fn figure(id: &str, title: &str, value: Cell) -> UiRow {
 }
 
 /// How long the legs with the motor on take. (A stay is no leg: the next
-/// one starts again at its place.)
+/// one starts again at its place. Nor is a wait at anchor.)
 fn motor_ms(s: &Summary) -> i64 {
-    let legs = s.route.windows(2).filter(|w| w[1].motor);
-    legs.map(|w| w[1].time_ms - w[0].time_ms).sum()
+    let legs = job::legs(&s.route).filter(|(_, _, b)| b.motor);
+    legs.map(|(_, a, b)| b.time_ms - a.time_ms).sum()
+}
+
+/// How long the route lies at anchor, all its waits together.
+fn anchor_ms(s: &Summary) -> i64 {
+    let waits = job::waits(&s.route);
+    waits.iter().map(|w| w.to_ms - w.from_ms).sum()
+}
+
+/// Each wait at anchor, from when to when, and once what to check. The depth
+/// is the one the route was found with.
+fn wait_rows(f: &Found) -> Vec<Node> {
+    let title = f
+        .spec
+        .anchor
+        .map_or_else(|| text::ANCHOR.to_string(), text::anchor_under);
+    let list: Vec<UiRow> = job::waits(&f.summary.route)
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let detail = vec![
+                Cell::Time(round_5_min(w.from_ms)),
+                words(text::ANCHOR_TO),
+                Cell::Time(round_5_min(w.to_ms)),
+            ];
+            pick_row(&format!("w{i}"), &title, detail, false)
+        })
+        .collect();
+    if list.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        facts("waits", "", list),
+        caption("anchorCheck", text::ANCHOR_CHECK),
+    ]
 }
 
 /// `leave`: say when it leaves too. The id is new for each route found, so
@@ -122,6 +156,11 @@ fn figures(f: &Found, leave: bool) -> Node {
     if motored > 0 {
         let min = words(&text::duration(trip_min(0, motored)));
         list.push(figure("motor", text::UNDER_MOTOR, min));
+    }
+    let anchored = anchor_ms(s);
+    if anchored > 0 {
+        let min = words(&text::duration(trip_min(0, anchored)));
+        list.push(figure("anchor", text::AT_ANCHOR, min));
     }
     // in the figures too: a low panel shows nothing else, and must not pass
     // the forecast's end off as an arrival
@@ -157,7 +196,7 @@ fn stops_at(s: &Summary) -> Option<Node> {
         .draft
         .points
         .iter()
-        .filter(|p| p.kind == "stop")
+        .filter(|p| p.kind == "stop" && !p.anchor)
         .take(MAX_STOP_ROWS)
         .enumerate()
         .map(|(i, p)| {
@@ -285,7 +324,7 @@ fn hour_rows(f: &Found) -> Vec<UiRow> {
             }
             _ => text::UNDER_WAY,
         };
-        let motored = s.route[i + 1..=to].iter().any(|q| q.motor);
+        let motored = s.route[i + 1..=to].iter().any(|q| q.motor && !q.anchored);
         let mut detail = vec![Cell::Time(p.time_ms)];
         if let Some(tws) = p.tws_kn.filter(|_| s.wind_looked_at) {
             detail.push(words(text::HOUR_WIND));
@@ -369,6 +408,7 @@ impl Model {
         for (i, line) in more.enumerate() {
             c.push(status(&format!("warn{i}"), Level::Warning, line));
         }
+        c.extend(wait_rows(f));
         c.extend(stops_at(s));
         c.extend(wind_facts(f));
         // the forecast's licence asks for it to be named

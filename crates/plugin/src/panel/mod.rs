@@ -571,6 +571,7 @@ fn spec_of(plan: &Plan, env: &Env) -> Option<RunSpec> {
         tack_s: None,
         gybe_s: None,
         motor: None,
+        anchor: None,
     };
     env.limits.apply(&mut spec);
     env.boat_limits.apply(&mut spec);
@@ -1264,6 +1265,7 @@ impl Model {
             }
         };
         let mut out = Vec::new();
+        let waits = route.map_or_else(Vec::new, |f| crate::job::waits(&f.summary.route));
         if let Some(at) = from {
             let (name, v) = (text::FROM.to_string(), env.verdict(at));
             out.push(place("from".into(), at, PluginSymbol::Dot, name, v));
@@ -1279,6 +1281,12 @@ impl Model {
                 let (id, v) = (format!("stop{i}"), env.verdict_at(r.kind, r.at));
                 out.push(place(id, r.at, PluginSymbol::Dot, name, v));
             }
+        }
+        // where the route waits at anchor, marked as a stop is
+        for (i, w) in waits.iter().enumerate() {
+            let name = text::anchor_mark(trip_min(w.from_ms, w.to_ms));
+            let id = format!("anchor{i}");
+            out.push(place(id, w.at, PluginSymbol::Dot, name, Verdict::Fine));
         }
         out
     }

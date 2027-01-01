@@ -291,6 +291,9 @@ pub struct DraftPoint {
     pub kind: DraftKind,
     pub name: Option<String>,
     pub note: Option<String>,
+    /// The boat waits here at anchor this long, seconds. Not a stop of the
+    /// trip.
+    pub anchor_s: Option<i64>,
 }
 
 /// What [`plan`] gives back.

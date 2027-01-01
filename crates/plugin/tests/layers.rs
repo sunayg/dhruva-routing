@@ -225,6 +225,7 @@ fn pt(i: i64, unchecked: bool) -> RoutePt {
         depth_unchecked: unchecked,
         over: false,
         motor: false,
+        anchored: false,
         tws_kn: None,
         twd_deg: None,
         twa_deg: None,

@@ -266,6 +266,9 @@ fn limit_chars(s: &str, max: usize) -> String {
 
 // --------------------------------------------------------------- draft ----
 
+/// What the draft calls a place the boat waits at.
+pub const ANCHOR_NAME: &str = "Anchor";
+
 /// The draft of a trip: the legs' routes joined, thinned, with every named
 /// point kept. `points` are the named points reached, in order.
 pub fn build_draft(
@@ -288,6 +291,8 @@ pub fn build_draft(
     // the joined route; each leg's first point is the last of the one before
     let mut pts: Vec<ThinPoint> = Vec::new();
     let mut info: Vec<Option<(DraftKind, String, Option<String>)>> = Vec::new();
+    // how long the boat lies at anchor at a point, seconds
+    let mut anchored: Vec<Option<i64>> = Vec::new();
     for (k, leg) in legs.iter().enumerate() {
         let skip = usize::from(k > 0);
         let last = leg.route.len().saturating_sub(1);
@@ -297,6 +302,21 @@ pub fn build_draft(
             } else {
                 None
             };
+            // the leaving end of a wait is no point of its own: the point
+            // the boat arrived at says how long it stays, and is kept
+            if rp.anchored
+                && let (Some(p), Some(a)) = (pts.last_mut(), anchored.last_mut())
+            {
+                p.forced = true;
+                *a = Some((rp.time_ms - p.time_ms) / 1000);
+                if named.is_some()
+                    && let Some(i) = info.last_mut()
+                {
+                    *i = named;
+                }
+                continue;
+            }
+            anchored.push(None);
             let first = pts.is_empty();
             if first {
                 info.push(Some((
@@ -322,6 +342,10 @@ pub fn build_draft(
         .map(|&i| {
             let (kind, name, note) = match &info[i] {
                 Some((k, n, note)) => (*k, Some(n.clone()).filter(|n| !n.is_empty()), note.clone()),
+                // saved as a stop is, with its stay
+                None if anchored[i].is_some() => {
+                    (DraftKind::Stop, Some(ANCHOR_NAME.to_string()), None)
+                }
                 None => (DraftKind::Turn, None, None),
             };
             DraftPoint {
@@ -330,6 +354,7 @@ pub fn build_draft(
                 kind,
                 name,
                 note,
+                anchor_s: anchored[i],
             }
         })
         .collect();

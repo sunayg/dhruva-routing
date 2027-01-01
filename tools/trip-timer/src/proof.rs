@@ -109,10 +109,8 @@ pub fn prove(
         },
     };
     // the route's legs, then the draft's: what would be saved
-    let mut segments: Vec<p::ChartSegment> = summary
-        .route
-        .windows(2)
-        .map(|w| seg((w[0].lat_deg, w[0].lon_deg), (w[1].lat_deg, w[1].lon_deg)))
+    let mut segments: Vec<p::ChartSegment> = job::legs(&summary.route)
+        .map(|(_, a, b)| seg((a.lat_deg, a.lon_deg), (b.lat_deg, b.lon_deg)))
         .collect();
     segments.extend(
         summary

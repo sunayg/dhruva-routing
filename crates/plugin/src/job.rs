@@ -288,6 +288,10 @@ pub struct RunSpec {
     /// did every plan from before there was one).
     #[serde(default)]
     pub motor: Option<MotorSpec>,
+    /// A sailing boat may wait at anchor in water no deeper than this,
+    /// metres. None: it never anchors.
+    #[serde(default)]
+    pub anchor: Option<f64>,
 }
 
 /// When a sailing boat motors, and how fast, knots.
@@ -337,6 +341,10 @@ pub struct RoutePt {
     /// The leg into this point was under motor, or part of it.
     #[serde(default)]
     pub motor: bool,
+    /// The boat waited at anchor here: the point before is when it arrived,
+    /// this one when it leaves, and between them is no leg (see [`legs`]).
+    #[serde(default)]
+    pub anchored: bool,
     /// The leg that leaves this point: true wind and the boat's speed.
     /// `None` at the last point.
     #[serde(default)]
@@ -348,6 +356,38 @@ pub struct RoutePt {
     pub twa_deg: Option<f64>,
     #[serde(default)]
     pub sog_kn: Option<f64>,
+}
+
+/// The legs of a route, each with the index of the point it ends at. A wait
+/// at anchor is no leg.
+pub fn legs(route: &[RoutePt]) -> impl Iterator<Item = (usize, &RoutePt, &RoutePt)> {
+    let pairs = route.windows(2).enumerate();
+    let pairs = pairs.filter(|(_, w)| !w[1].anchored);
+    pairs.map(|(i, w)| (i + 1, &w[0], &w[1]))
+}
+
+/// One wait at anchor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wait {
+    pub at: Pos,
+    pub from_ms: i64,
+    pub to_ms: i64,
+}
+
+/// The waits of a route, in order.
+pub fn waits(route: &[RoutePt]) -> Vec<Wait> {
+    route
+        .windows(2)
+        .filter(|w| w[1].anchored)
+        .map(|w| Wait {
+            at: Pos {
+                lat_deg: w[1].lat_deg,
+                lon_deg: w[1].lon_deg,
+            },
+            from_ms: w[0].time_ms,
+            to_ms: w[1].time_ms,
+        })
+        .collect()
 }
 
 /// How far a route goes over the boat's limits.
@@ -411,9 +451,12 @@ pub struct DraftPt {
     /// `start`, `stop`, `via`, `end` or `turn`.
     pub kind: String,
     pub name: Option<String>,
-    /// How long the boat stays, for a stop.
+    /// How long the boat stays, for a stop or a wait at anchor.
     #[serde(default)]
     pub stay_s: Option<i64>,
+    /// The boat waits here at anchor: no stop of the trip's own.
+    #[serde(default)]
+    pub anchor: bool,
 }
 
 /// The route as it would be saved: thinned, named, with times.
@@ -764,12 +807,15 @@ pub fn config_for(spec: &RunSpec, boat: BoatModel) -> Config {
     cfg
 }
 
-fn route_points(legs: &[trip::LegResult]) -> Vec<RoutePt> {
+/// The legs' routes joined, as the summary has them.
+pub fn route_points(legs: &[trip::LegResult]) -> Vec<RoutePt> {
     let mut out: Vec<RoutePt> = Vec::new();
     for (leg, i, p) in legs
         .iter()
         .flat_map(|l| l.route.iter().enumerate().map(move |(i, p)| (l, i, p)))
     {
+        // nothing is sailed into the leaving end of a wait
+        let sailed = !p.anchored;
         let over = leg.over.as_ref().is_some_and(|o| {
             i.checked_sub(1)
                 .is_some_and(|into| o.legs.contains(&(into as u32)))
@@ -778,9 +824,10 @@ fn route_points(legs: &[trip::LegResult]) -> Vec<RoutePt> {
             lat_deg: p.at.lat_deg,
             lon_deg: p.at.lon_deg,
             time_ms: p.time_ms,
-            depth_unchecked: p.depth_unchecked,
-            over,
-            motor: DataMask(p.data_mask).contains(DataMask::MOTOR_USED),
+            depth_unchecked: sailed && p.depth_unchecked,
+            over: sailed && over,
+            motor: sailed && DataMask(p.data_mask).contains(DataMask::MOTOR_USED),
+            anchored: p.anchored,
             tws_kn: p.leg.map(|l| l.tws_kn),
             twd_deg: p.leg.map(|l| l.twd_deg),
             twa_deg: p.leg.map(|l| l.twa_deg),
@@ -815,7 +862,8 @@ fn kind_text(k: trip::DraftKind) -> &'static str {
     }
 }
 
-fn draft_of(out: &trip::TripOutcome) -> DraftOut {
+/// The trip's draft as data.
+pub fn draft_of(out: &trip::TripOutcome) -> DraftOut {
     let stay_of = |at: LatLon| {
         out.points
             .iter()
@@ -829,15 +877,20 @@ fn draft_of(out: &trip::TripOutcome) -> DraftOut {
             .draft
             .points
             .iter()
-            .map(|p| DraftPt {
-                lat_deg: p.at.lat_deg,
-                lon_deg: p.at.lon_deg,
-                time_ms: p.time_ms,
-                kind: kind_text(p.kind).to_string(),
-                name: p.name.clone(),
-                stay_s: (p.kind == trip::DraftKind::Stop)
+            .map(|p| {
+                let stop_s = (p.kind == trip::DraftKind::Stop)
                     .then(|| stay_of(p.at))
-                    .flatten(),
+                    .flatten();
+                DraftPt {
+                    lat_deg: p.at.lat_deg,
+                    lon_deg: p.at.lon_deg,
+                    time_ms: p.time_ms,
+                    kind: kind_text(p.kind).to_string(),
+                    name: p.name.clone(),
+                    // a stop of the trip keeps its own stay
+                    stay_s: stop_s.or(p.anchor_s),
+                    anchor: stop_s.is_none() && p.anchor_s.is_some(),
+                }
             })
             .collect(),
     }
@@ -1438,32 +1491,32 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
 
     // what can be said about each leg is asked again of the route itself,
     // straight to the charts: land or shallow water on it is no route
-    let legs: Vec<isochrone::hazards::Segment> = route
-        .windows(2)
-        .map(|w| {
+    let (ends, sailed): (Vec<usize>, Vec<isochrone::hazards::Segment>) = legs(&route)
+        .map(|(i, a, b)| {
             let at = |p: &RoutePt| LatLon {
                 lat_deg: p.lat_deg,
                 lon_deg: p.lon_deg,
             };
-            isochrone::hazards::Segment {
-                from: at(&w[0]),
-                to: at(&w[1]),
-            }
+            let segment = isochrone::hazards::Segment {
+                from: at(a),
+                to: at(b),
+            };
+            (i, segment)
         })
-        .collect();
+        .unzip();
     let options = isochrone::hazards::CheckOptions {
         min_depth_m: settings.config.hazard.min_depth_m,
         clearance_m: settings.config.hazard.clearance_m,
     };
     let mut on_base_map = 0;
-    for (i, (class, base)) in hazards.look_again(&legs, &options).into_iter().enumerate() {
+    let answers = hazards.look_again(&sailed, &options);
+    for ((&i, leg), (class, base)) in ends.iter().zip(&sailed).zip(answers) {
         if matches!(class, SegmentClass::Land | SegmentClass::Shallow) {
             status = "route-unsafe";
-            let at = legs[i].from;
-            message = text::land_or_shallows_near(&pos_text(at));
+            message = text::land_or_shallows_near(&pos_text(leg.from));
         }
         // a leg with no known depth is dashed
-        route[i + 1].depth_unchecked |= base || class != SegmentClass::Clear;
+        route[i].depth_unchecked |= base || class != SegmentClass::Clear;
         on_base_map += usize::from(base);
     }
     // The draft joins points that are not neighbours on the route, and puts
@@ -1527,7 +1580,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
         over_of(&out.legs)
     };
     let waves_unchecked = waves_unchecked && !route.is_empty();
-    let way = way_of(&route, on_base_map > 0 && on_base_map + 1 == route.len());
+    let way = way_of(&route, on_base_map > 0 && on_base_map == sailed.len());
 
     let mut d = Digest::new();
     digest::trip_outcome(&mut d, &out);
@@ -1542,7 +1595,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
         .legs
         .iter()
         .flat_map(|l| l.route.iter())
-        .filter(|p: &&RoutePoint| p.depth_unchecked)
+        .filter(|p: &&RoutePoint| p.depth_unchecked && !p.anchored)
         .count() as u32;
     let arrival_ms = out.legs.last().and_then(|l| l.arrival_ms);
     let distance_nm = if route.is_empty() {
