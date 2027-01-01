@@ -19,6 +19,7 @@ use crate::keep::{self, Boats, Files};
 use crate::layers::{self as lay, limit_features, picture, place_features, routes_buttons};
 use crate::limits::{Limits, run_min_depth_m};
 use crate::offers;
+use crate::open_file;
 use crate::opened::OpenedFiles;
 use crate::panel::{Effect, Env, Miss, Model, SavedPlan, fit};
 use crate::routes::{Found, Routes};
@@ -197,12 +198,15 @@ fn shared(r: &Report) {
 /// Lets go of ended files and puts into the field store what is missing of
 /// the others, for as long as `budget` allows (`None`: all of it).
 fn share(budget: Option<Duration>) -> Report {
+    let wanted = MODEL.with(|m| m.borrow().wanted_file());
+    share_first(wanted, budget)
+}
+
+/// The same, with the file that goes first named.
+fn share_first(wanted: Option<String>, budget: Option<Duration>) -> Report {
     let files = StorageFiles;
     let mut opened = OpenedFiles::load(&files);
-    let first: Vec<String> = MODEL
-        .with(|m| m.borrow().wanted_file())
-        .into_iter()
-        .collect();
+    let first: Vec<String> = wanted.into_iter().collect();
     let started = Instant::now();
     // the real time: a simulator's clock must not end a sailor's file
     let r = SHARING.with(|s| {
@@ -224,6 +228,116 @@ fn remove_file(id: &str) {
             .remove(&mut opened, &HostPublish, id, now_ms())
     });
     shared(&r);
+}
+
+/// The `open-file` job's host: the file window, progress and cancel.
+struct HostFile(files::PickedFile);
+
+impl open_file::Picked for HostFile {
+    fn name(&self) -> String {
+        self.0.name()
+    }
+    fn size_bytes(&self) -> u64 {
+        self.0.size_bytes()
+    }
+    fn read(&self, offset: u64, len: u64) -> Option<Vec<u8>> {
+        self.0.read(offset, len).ok()
+    }
+}
+
+/// With the panel's view of things as the job began, to draw it again.
+struct OpenJob(u64, Env);
+
+impl open_file::Watch for OpenJob {
+    fn progress(&mut self, fraction: Option<f32>, line: &str) {
+        let _ = patiently(|| jobs::progress(self.0, fraction, line));
+        MODEL.with(|m| m.borrow_mut().open_report(fraction, line));
+        set_panel(&self.1);
+    }
+    fn cancelled(&mut self) -> bool {
+        jobs::is_cancelled(self.0)
+    }
+}
+
+/// Starts the job; a routing run in the way is said.
+fn start_open() {
+    match jobs::start(offers::JOB_OPEN, &[]) {
+        Ok(_) => MODEL.with(|m| m.borrow_mut().open_started()),
+        Err(e) => {
+            let busy = matches!(e, HostError::Busy);
+            if !busy {
+                warn(format!("Cannot start the job: {e:?}"));
+            }
+            MODEL.with(|m| m.borrow_mut().start_refused(busy));
+        }
+    }
+}
+
+/// Picks a file, keeps it, publishes it and makes it the plan's wind.
+///
+/// Presses are not taken while this goes: they wait for its end, so a route
+/// asked for meanwhile is found with the new file.
+fn open_picked(job: u64) -> open_file::Outcome {
+    use open_file::Outcome;
+    let exts: Vec<String> = open_file::EXTENSIONS
+        .iter()
+        .map(|e| (*e).to_string())
+        .collect();
+    let picked = match files::pick_file(text::PICK_GRIB, &exts) {
+        Ok(Some(f)) => HostFile(f),
+        Ok(None) => return Outcome::Cancelled,
+        Err(e) => {
+            warn(format!("Cannot pick: {e:?}"));
+            return Outcome::NoPicker;
+        }
+    };
+    let mut watch = OpenJob(job, env_now());
+    let folder = StorageFiles;
+    let mut opened = OpenedFiles::load(&folder);
+    let outcome = open_file::open(&mut opened, &picked, now_ms(), &mut watch);
+    // the host lets go of the picked file, and the folder's list is read anew
+    drop(picked);
+    drop(opened);
+    let Outcome::Opened(mut done) = outcome else {
+        return outcome;
+    };
+    open_file::Watch::progress(&mut watch, Some(0.9), text::DRAWING_FILE);
+    SHARING.with(|s| s.borrow_mut().retry());
+    share_first(Some(done.id.clone()), None);
+    done.not_shared = SHARING.with(|s| s.borrow().not_shared(&done.id));
+    if done.wind && done.not_shared.is_none() {
+        done.away = !use_file(&done.id);
+    }
+    Outcome::Opened(done)
+}
+
+/// The plan uses the file just opened, if its wind reaches the start (or no
+/// start is known). False if it does not.
+fn use_file(id: &str) -> bool {
+    let Ok(listed) = list_winds() else {
+        return true;
+    };
+    let env = env_now();
+    let start = MODEL.with(|m| m.borrow().plan().from).or(env.boat_fix);
+    let reaches = start.is_none_or(|p| {
+        let at = GeoLatLon {
+            lat_deg: p.lat_deg,
+            lon_deg: p.lon_deg,
+        };
+        listed
+            .iter()
+            .filter(|f| f.meta.dataset == id)
+            .filter(|f| f.meta.quantity == fields::FieldQuantity::WindMps)
+            .any(|f| covers(&f.area, at))
+    });
+    let wind = share_files::wind_of(&listed, id)
+        .map(|f| f.id.clone())
+        .and_then(|field| all_winds(&listed).into_iter().find(|c| c.field_id == field));
+    if let Some(wind) = wind.filter(|_| reaches) {
+        MODEL.with(|m| m.borrow_mut().use_wind(&ForecastInfo::from(&wind)));
+        keep_plan(&env_now());
+    }
+    reaches
 }
 
 /// The forecasts on this device: the field store's, and no others. One its
@@ -249,6 +363,12 @@ fn drop_wind_copies() {
 /// that cover the start. Best effort: a refusal is "none".
 fn env() -> Env {
     share(Some(SHARE_QUICK));
+    env_now()
+}
+
+/// The same with nothing put into the field store first: while a file is
+/// being opened, what goes into it is the open job's to say.
+fn env_now() -> Env {
     let fix = patiently(nav::latest_fix).ok().flatten().map(gps_fix);
     // An old fix is not the boat's position, and only a simulated fix
     // brings its own clock (the engine keeps the last fix after a loss).
@@ -946,7 +1066,9 @@ fn press(panel: &str, node: &str, action: UiAction, late: bool) {
         match e {
             // a job cannot start a job, and a press that old is not worth
             // a word about it
-            Effect::Start(_) | Effect::Again(..) | Effect::GetForecast(..) if late => {}
+            Effect::Start(_) | Effect::Again(..) | Effect::GetForecast(..) | Effect::OpenFile
+                if late => {}
+            Effect::OpenFile => start_open(),
             Effect::GetForecast(ask, offer) => get_forecast(ask, &offer),
             Effect::CancelForecast(ask) => cancel_forecast(ask),
             Effect::Start(batch) => start_compute(&batch, &[]),
@@ -1245,6 +1367,26 @@ impl Guest for Routing {
                     press(&p.panel, &p.node, p.action, true);
                 }
                 answer.map(Value::Text).map_err(|f| f.to_string())
+            }
+            offers::JOB_OPEN => {
+                // started by a command, not a press on the panel
+                if MODEL.with(|m| m.borrow().opening().is_none()) {
+                    MODEL.with(|m| m.borrow_mut().open_started());
+                }
+                set_panel(&env_now());
+                let outcome = open_picked(job);
+                let env = env_now();
+                let with_wind = MODEL.with(|m| m.borrow().has_wind(&env));
+                let words: Vec<String> =
+                    outcome.says(with_wind).iter().map(|s| s.words()).collect();
+                let refused = matches!(outcome, open_file::Outcome::Refused { .. });
+                MODEL.with(|m| m.borrow_mut().open_ended(outcome));
+                show_all();
+                if refused {
+                    Err(words.join(" "))
+                } else {
+                    Ok(Value::Text(words.join(" ")))
+                }
             }
             #[cfg(feature = "test-probe")]
             offers::JOB_TEST_GOLDEN => test_golden(&args),

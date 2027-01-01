@@ -42,6 +42,8 @@ pub enum Refused {
     TooMuch,
     /// Cannot be opened, holds no GRIB message, or none can be read.
     Damaged,
+    /// The picked file could not be read through.
+    Unread,
     /// No wind at 10 m, no waves, no current.
     NothingUseful,
     /// All of it is past; the last valid time, UTC ms.

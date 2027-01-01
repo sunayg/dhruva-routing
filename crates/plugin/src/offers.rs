@@ -10,6 +10,8 @@ use dhruva_plugin_sdk::prelude::*;
 pub const PANEL: &str = "routing";
 /// The routing run (a job: it reads fields, asks the charts and computes).
 pub const JOB_COMPUTE: &str = "compute";
+/// Opening a GRIB file (a job: a big file takes a while to read).
+pub const JOB_OPEN: &str = "open-file";
 /// The button on a tapped place.
 pub const COMMAND_ROUTE_HERE: &str = "route-here";
 /// The name a press on a tapped place arrives under.
@@ -47,6 +49,13 @@ pub fn offers() -> Offers {
             CommandInfo {
                 name: JOB_COMPUTE.to_string(),
                 title: text::CMD_COMPUTE.to_string(),
+                effect: EffectClass::Computes,
+                is_job: true,
+                takes_position: false,
+            },
+            CommandInfo {
+                name: JOB_OPEN.to_string(),
+                title: text::PICK_GRIB.to_string(),
                 effect: EffectClass::Computes,
                 is_job: true,
                 takes_position: false,

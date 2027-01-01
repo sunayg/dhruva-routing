@@ -48,6 +48,12 @@ fn from_the_design(name: &str) -> bool {
             "file_nothing_useful",
             "file_too_much",
             "file_not_saved",
+            "file_not_read",
+            "file_not_allowed",
+            "file_not_usable",
+            // the ends of lines around a time cell
+            "BEFORE_YOU_ARRIVE",
+            "THEN_NOT_OPENED",
             "file_copy_damaged",
             "file_waves_currents",
             "file_waves_currents_wind",

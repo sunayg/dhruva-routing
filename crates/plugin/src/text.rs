@@ -243,6 +243,36 @@ pub fn file_too_big(name: &str) -> String {
 pub fn file_too_much(name: &str) -> String {
     format!("{name} holds too much. Try a smaller area or fewer days. {NOT_OPENED}")
 }
+pub fn file_not_read(name: &str) -> String {
+    format!("{name} could not be read. {NOT_OPENED}")
+}
+/// Before the time cell of the file's end; [`BEFORE_YOU_ARRIVE`] comes after.
+pub fn file_ends(name: &str) -> String {
+    format!("{name} ends")
+}
+pub const BEFORE_YOU_ARRIVE: &str = ", before you arrive";
+/// After the time cell of [`file_ended`].
+pub const THEN_NOT_OPENED: &str = ". Not opened.";
+/// Kept, but the permission to publish is not given.
+pub fn file_not_allowed(name: &str) -> String {
+    format!("{name} is kept. Allow Routing to draw your files to use it.")
+}
+/// Kept, but the field store would not take it.
+pub fn file_not_usable(name: &str) -> String {
+    format!("{name} is kept, but cannot be used.")
+}
+pub const OPEN_FILE: &str = "Open file";
+pub const PICK_GRIB: &str = "Open GRIB file";
+pub const NO_FILE_WINDOW: &str = "Cannot show the file window";
+pub fn opening_file(name: &str) -> String {
+    format!("Opening {name}")
+}
+pub const READING_FILE: &str = "Reading the forecast";
+pub const DRAWING_FILE: &str = "Adding it to the chart";
+/// Why Open file is off.
+pub const OPEN_OFF_ROUTE: &str = "A route is being found";
+/// Why Find route waits.
+pub const ROUTE_OFF_OPEN: &str = "A file is being opened";
 pub fn file_not_saved(name: &str) -> String {
     format!("{name} could not be saved. {NOT_OPENED}")
 }
@@ -1073,6 +1103,20 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("file_too_big", file_too_big("world.grb2")),
         ("file_too_much", file_too_much("world.grb2")),
         ("file_not_saved", file_not_saved("gfs.grb2")),
+        ("file_not_read", file_not_read("gfs.grb2")),
+        ("file_ends", file_ends("gfs.grb2")),
+        c("BEFORE_YOU_ARRIVE", BEFORE_YOU_ARRIVE),
+        c("THEN_NOT_OPENED", THEN_NOT_OPENED),
+        ("file_not_allowed", file_not_allowed("gfs.grb2")),
+        ("file_not_usable", file_not_usable("gfs.grb2")),
+        c("OPEN_FILE", OPEN_FILE),
+        c("PICK_GRIB", PICK_GRIB),
+        c("NO_FILE_WINDOW", NO_FILE_WINDOW),
+        ("opening_file", opening_file("gfs.grb2")),
+        c("READING_FILE", READING_FILE),
+        c("DRAWING_FILE", DRAWING_FILE),
+        c("OPEN_OFF_ROUTE", OPEN_OFF_ROUTE),
+        c("ROUTE_OFF_OPEN", ROUTE_OFF_OPEN),
         ("file_copy_damaged", file_copy_damaged("gfs.grb2")),
         (
             "file_waves_currents",

@@ -38,6 +38,7 @@ use crate::job::{
 use crate::keep::Boats;
 use crate::layers::{LIMITS, Mark, Place};
 use crate::limits::Limits;
+use crate::open_file::Outcome;
 use crate::routes::{Found, MAX_ROUTES, Routes};
 use crate::share_files::ME;
 use crate::text;
@@ -762,6 +763,8 @@ enum View {
 pub enum Effect {
     /// Open the file picker for a polar.
     PickBoat,
+    /// Start the `open-file` job (`jobs.start`).
+    OpenFile,
     /// Take an opened GRIB file out, by its id.
     RemoveFile(String),
     ChooseBoat(BoatSpec),
@@ -792,6 +795,10 @@ pub enum Effect {
 }
 
 pub struct Model {
+    /// A file being opened: how far, and what is being done.
+    opening: Option<(Option<f32>, String)>,
+    /// What the last Open file came to, until the next press.
+    opened: Option<Outcome>,
     plan: Plan,
     view: View,
     note: Option<(Level, String)>,
@@ -1015,6 +1022,8 @@ impl Model {
 
     pub fn new() -> Model {
         Model {
+            opening: None,
+            opened: None,
             plan: Plan::default(),
             view: View::Plan,
             note: None,
@@ -1068,6 +1077,44 @@ impl Model {
         let away = matches!(self.plan.wind, WindPick::Field(_));
         let w = self.sought.as_ref().filter(|_| away)?;
         (!w.dataset.is_empty()).then(|| w.dataset.clone())
+    }
+
+    /// The Open file job started.
+    pub fn open_started(&mut self) {
+        self.note = None;
+        self.opened = None;
+        self.opening = Some((None, text::OPEN_FILE.to_string()));
+    }
+
+    pub fn open_report(&mut self, fraction: Option<f32>, line: &str) {
+        if let Some(o) = &mut self.opening {
+            *o = (fraction, line.to_string());
+        }
+    }
+
+    pub fn open_ended(&mut self, outcome: Outcome) {
+        self.opening = None;
+        self.opened = Some(outcome);
+    }
+
+    /// While a file is opened: how far it is and what is being done.
+    pub fn opening(&self) -> Option<(Option<f32>, &str)> {
+        self.opening.as_ref().map(|(f, l)| (*f, l.as_str()))
+    }
+
+    /// What the last Open file came to.
+    pub fn opened(&self) -> Option<&Outcome> {
+        self.opened.as_ref()
+    }
+
+    /// Is there a wind to sail by as the plan is?
+    pub fn has_wind(&self, env: &Env) -> bool {
+        matches!(wind_of(&self.plan, env), Wind::Hand | Wind::Forecast(_))
+    }
+
+    /// Why Open file is off now.
+    pub fn open_off(&self) -> Option<&'static str> {
+        self.is_running().then_some(text::OPEN_OFF_ROUTE)
     }
 
     /// The plan's wind is this forecast.
@@ -1364,6 +1411,7 @@ impl Model {
         }
         // a note goes at the next change, and so does Undo
         self.note = None;
+        self.opened = None;
         let cleared = self.cleared.take();
         if id == "undo" {
             return match cleared {
@@ -1448,7 +1496,12 @@ impl Model {
     /// The host would not start the job: busy (one is running), or
     /// another refusal.
     pub fn start_refused(&mut self, busy: bool) {
-        let line = if busy { text::BUSY } else { text::CANNOT_START };
+        // one job at a time: which one is in the way
+        let line = match (busy, self.opening.is_some()) {
+            (true, true) => text::ROUTE_OFF_OPEN,
+            (true, false) => text::BUSY,
+            (false, _) => text::CANNOT_START,
+        };
         self.note = Some((Level::Warning, line.to_string()));
     }
 

@@ -98,7 +98,7 @@ fn each_reason_says_what_for() {
 }
 
 #[test]
-fn compute_is_the_only_job_and_it_reads_and_computes() {
+fn the_jobs_are_compute_and_open_file() {
     let kit = plugin("routing").permissions(ALL).start().unwrap();
     let jobs: Vec<_> = kit
         .offers()
@@ -107,7 +107,13 @@ fn compute_is_the_only_job_and_it_reads_and_computes() {
         .filter(|c| c.is_job)
         .map(|c| (c.name.as_str(), c.effect))
         .collect();
-    assert_eq!(jobs, [("compute", EffectClass::Computes)]);
+    assert_eq!(
+        jobs,
+        [
+            ("compute", EffectClass::Computes),
+            ("open-file", EffectClass::Computes)
+        ]
+    );
 }
 
 #[test]
