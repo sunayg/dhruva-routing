@@ -1838,6 +1838,36 @@ fn wave_limit_not_checked_is_said_once_as_a_note() {
 }
 
 #[test]
+fn currents_that_end_on_the_way_are_said_once_with_the_time() {
+    let env = env_one(|f| {
+        let w = routing_plugin::job::WarningOut {
+            code: "currents-end".into(),
+            text: "No currents after".into(),
+            leg: None,
+            lat_deg: None,
+            lon_deg: None,
+            time_ms: Some(1_798_952_400_000),
+        };
+        f.summary.warnings = vec![w];
+    });
+    let t = page(&env);
+    let UiKind::Rows(r) = &find(&t, "currentsend").expect("a row").kind else {
+        panic!("rows");
+    };
+    assert_eq!(r.rows[0].title, "No currents after");
+    assert!(matches!(
+        r.rows[0].value,
+        Some(Cell::Time(1_798_952_400_000))
+    ));
+    let n = words_on(&t)
+        .iter()
+        .filter(|w| w.starts_with("No currents"))
+        .count();
+    assert_eq!(n, 1);
+    assert!(!has(&page(&env_one(|_| {})), "currentsend"));
+}
+
+#[test]
 fn the_chart_button_of_an_over_route_is_a_warning() {
     let env = env_one(make_over);
     let b = &routing_plugin::layers::routes_buttons(&env.routes)[0];

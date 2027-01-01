@@ -209,6 +209,7 @@
 | 6 | WORLD_MAP_COAST | Rough coastline only. Keep well off. |
 | 6 | AREA_CUT | Forecast cut at pole or 180° |
 | 2 | NO_CURRENT | No currents |
+| 3 | NO_CURRENTS_AFTER | No currents after |
 | 3 | NO_WAVES | No wave data |
 | 5 | NO_WAVES_DIR | No wave data: direction missing |
 | 5 | NO_WAVES_TIME | No wave data at departure |
