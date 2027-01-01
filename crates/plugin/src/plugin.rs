@@ -995,7 +995,7 @@ impl Guest for Routing {
                 let result = run_batch(&host, spec, &mut |i, done| {
                     over += usize::from(done.summary.is_offered() && done.summary.over.is_some());
                     said = Some(done.summary.answer());
-                    statuses.push((i, done.summary.status.clone()));
+                    statuses.push((i, done.summary.status.clone(), done.summary.needs_motor_at));
                     let again = again.get(i).copied();
                     let letter = route_ended(runs.get(i), done, again, runs.len() > 1);
                     made.extend(letter);
@@ -1017,8 +1017,12 @@ impl Guest for Routing {
                             .map(|(i, why)| Miss {
                                 status: statuses
                                     .iter()
-                                    .find(|(j, _)| j == i)
-                                    .map_or_else(|| "error".to_string(), |(_, s)| s.clone()),
+                                    .find(|(j, ..)| j == i)
+                                    .map_or_else(|| "error".to_string(), |(_, s, _)| s.clone()),
+                                at: statuses
+                                    .iter()
+                                    .find(|(j, ..)| j == i)
+                                    .and_then(|(.., at)| *at),
                                 message: why.message.clone(),
                                 detail: why.detail.clone(),
                             })
@@ -1049,6 +1053,7 @@ impl Guest for Routing {
                         status: "error".to_string(),
                         message: why.message.clone(),
                         detail: why.detail.clone(),
+                        at: None,
                     });
                 }
                 let have = ROUTES.with(|r| !r.borrow().all().is_empty());

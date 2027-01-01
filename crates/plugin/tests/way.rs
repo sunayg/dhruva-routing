@@ -24,6 +24,8 @@ fn pt(lon_deg: f64, depth_unchecked: bool) -> RoutePt {
         depth_unchecked,
         over: false,
         motor: false,
+        motor_needed: false,
+        anchored: false,
         tws_kn: None,
         twd_deg: None,
         twa_deg: None,

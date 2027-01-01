@@ -261,7 +261,14 @@ fn near_the_ends_the_exact_check_decides() {
     assert_eq!(c.leg(a, b, false), LegSays::NotAsked);
     assert_eq!(c.leg(a, b, true), LegSays::Open);
     sea.answer.set(Answer::Short);
-    assert!(shut(c.leg(a, b, true)));
+    // an answer had is kept, and the leg not asked about again
+    let asked = sea.checks.borrow().len();
+    assert_eq!(c.leg(a, b, true), LegSays::Open);
+    assert_eq!(sea.checks.borrow().len(), asked);
+    // another leg is asked about, and a short answer does not open it
+    let (f, g) = (ll(10.10086, 60.097), ll(10.10086, 60.104));
+    assert!(shut(c.leg(f, g, true)));
+    assert_eq!(sea.checks.borrow().len(), asked + 1);
 }
 
 #[test]

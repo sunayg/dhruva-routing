@@ -7,11 +7,13 @@
 use crate::search::{GRID_TRUE, LOOK_CLOSE_NM, LOOK_NM, OVER_COST, STRONG_KN, last_covered_ms};
 use crate::{
     Arrivals, BlockCache, Chart, Found, Hint, HintClear, HintGrid, Judge, KeptBlocks, LegSays,
-    Steps, Stop, Strip, Track, Unproved, Verdict, Watch, fronts,
-    proof::{Proved, arrival_watched, sail, wrapped},
-    prove, search,
+    Steps, Stop, Strip, Track, Unproved, Verdict, Watch,
+    anchor::{MIN_WAIT_MS, Wait, leaves},
+    fronts,
+    proof::{Proved, ProvedLeg, arrival_watched, sail, wrapped},
+    prove_with, search,
     straighten::straighten_watched,
-    tacks::{Mended, mend_watched},
+    tacks::{Mended, best_boards, mend_watched},
     water::{enclosed, follow_wider, way_out},
 };
 use isochrone::budget::Budget;
@@ -30,6 +32,7 @@ use isochrone::result::{
 use isochrone::run::{Request, fuel_input_warnings, fuel_warning, leg_data, leg_fuel};
 use isochrone::weather::{Coverage, Weather};
 use libm::{cos, hypot};
+use polar::PowerProfile;
 use std::cell::{Cell, RefCell};
 
 const MOST_ROUNDS: u32 = 8;
@@ -39,6 +42,11 @@ const MOST_ROUNDS: u32 = 8;
 const MOST_TAKEN: u64 = 200_000;
 const BYTES_A_TAKEN_POINT: u64 = 700;
 const MOST_COARSER: u32 = 3;
+/// A boat that may wait has every hour at every place to try. All searches
+/// with waits together take no more points than this many times those
+/// without, or than this where that is more; then the first way stands.
+const WAITS_TAKE: u64 = 2;
+const WAITS_TAKE_LEAST: u64 = 100_000;
 const MOST_SKETCHES: u32 = 6;
 /// The margin of the hint grid, and the one tried if that holds no way.
 const GROW: [f64; 2] = [1.0, 3.0];
@@ -46,6 +54,10 @@ const GROW: [f64; 2] = [1.0, 3.0];
 const HARBOUR_NM: [f64; 2] = [3.0, 10.0];
 /// How far round the ends the steps stay short once it matters, nm.
 const HARBOUR_CARE_NM: f64 = 2.0;
+/// The step in a channel too narrow for those, nm: its cells are about 30 m.
+const TIGHT_NM: f64 = 0.025;
+/// Trying that takes nothing from the other rounds: so many more then.
+const TIGHT_ROUNDS: u32 = 2;
 /// A route to the forecast's end stops this long before it, ms.
 const CUT_MS: i64 = 120_000;
 /// A part of a route shorter than this helps nobody, ms.
@@ -57,6 +69,20 @@ const LATE: f64 = 0.02;
 const LEAST_WIDTH_NM: f64 = 5.0;
 /// A route that ends this near a goal line has arrived, nm.
 const ON_GOAL_NM: f64 = 0.005;
+/// A place the proof found no anchorage is not anchored at this near, nm.
+const NO_ANCHOR_NM: f64 = 0.1;
+/// A wait is tried shorter by these, ms.
+const SHORTER_MS: [i64; 2] = [1_800_000, 900_000];
+/// The sketch is coarse: it may take this much longer than the way to beat.
+const SKETCH_SLACK: f64 = 1.2;
+/// A leg that makes less than this toward the goal, kn, or less over the
+/// ground than this share of its speed through the water, is slow: a wait
+/// may pay. (Toward the goal, as a boat carried back may be fast over the
+/// ground.)
+const SLOW_KN: f64 = 1.5;
+const SLOW_SHARE: f64 = 0.6;
+/// (A shorter time says little: a turn alone makes it slow.)
+const SLOW_LEAST_MS: i64 = 600_000;
 /// A place the proof refused is kept this clear of, nm.
 const SHUT_NM: f64 = 0.05;
 /// The most first shut in the middle of a stretch, nm.
@@ -76,6 +102,8 @@ pub struct Tally {
     /// A stretch where no tacks fit was shut.
     pub unheld: u32,
     pub widened: u32,
+    /// Rounds run again with waits at anchor.
+    pub anchored_runs: u32,
 }
 
 /// [`route_with`] with blocks of its own.
@@ -226,15 +254,15 @@ fn shut_middle(shut: &mut Vec<Shut>, from: LatLon, to: LatLon, ends: [LatLon; 2]
 /// Shut a place, `least` nm round. Near one already shut it is shut wider, so that a long
 /// danger does not take a round for every few metres of it; never so wide
 /// that it swallows the start or the end.
-fn shut_at(shut: &mut Vec<Shut>, at: LatLon, least: f64, ends: [LatLon; 2]) {
+fn shut_at(shut: &mut Vec<Shut>, at: LatLon, least: f64, ends: impl IntoIterator<Item = LatLon>) {
     let wider = shut
         .iter()
         .filter(|s| gc_distance_nm(s.at, at) < 4.0 * s.nm)
         .map(|s| 2.0 * s.nm)
         .fold(least, f64::max);
     let room = ends
-        .iter()
-        .map(|&e| 0.5 * gc_distance_nm(at, e))
+        .into_iter()
+        .map(|e| 0.5 * gc_distance_nm(at, e))
         .fold(wider, f64::min);
     shut.push(Shut {
         at,
@@ -246,6 +274,12 @@ fn shut_at(shut: &mut Vec<Shut>, at: LatLon, least: f64, ends: [LatLon; 2]) {
 struct Sketching<'a, 'c> {
     clear: HintClear<'a>,
     chart: &'a Chart<'c>,
+    no_anchor: &'a [Shut],
+}
+
+/// Not where the proof found no anchorage.
+fn anchor_open(no_anchor: &[Shut], at: LatLon) -> bool {
+    no_anchor.iter().all(|s| gc_distance_nm(s.at, at) > s.nm)
 }
 
 impl Judge for Sketching<'_, '_> {
@@ -260,6 +294,11 @@ impl Judge for Sketching<'_, '_> {
     fn keeps_out(&mut self, from: LatLon, to: LatLon) -> bool {
         self.chart.keeps_out(from, to)
     }
+
+    /// Anywhere on the map: the fine search looks at the charts.
+    fn may_anchor(&mut self, at: LatLon) -> bool {
+        anchor_open(self.no_anchor, at)
+    }
 }
 
 /// The fine search's judge: the strip, what is shut, and the chart blocks.
@@ -269,17 +308,52 @@ struct Blocks<'a, 'c> {
     strip: &'a Strip,
     shut: &'a [Shut],
     held: &'a Cell<u64>,
+    deepest_m: f64,
+    no_anchor: &'a [Shut],
+    /// The strip's edge or a shut place turned a step back: there may be
+    /// more water than was looked at.
+    bounded: bool,
 }
 
 impl Judge for Blocks<'_, '_> {
+    fn may_anchor(&mut self, at: LatLon) -> bool {
+        let may = self.strip.holds(at)
+            && anchor_open(self.no_anchor, at)
+            && self.chart.may_anchor(at, self.deepest_m);
+        self.held.set(self.chart.bytes());
+        may
+    }
+
+    fn tight(&mut self, at: LatLon) -> bool {
+        self.chart.tight(at)
+    }
+
     fn keeps_out(&mut self, from: LatLon, to: LatLon) -> bool {
         self.chart.keeps_out(from, to)
     }
 
     fn maybe(&mut self, from: LatLon, to: LatLon) -> bool {
-        self.strip.holds(to)
-            && self.shut.iter().all(|s| off_nm(s.at, from, to) > s.nm)
-            && !matches!(self.chart.leg(from, to, false), LegSays::Shut { .. })
+        let free = self.strip.holds(to) && self.shut.iter().all(|s| off_nm(s.at, from, to) > s.nm);
+        self.bounded |= !free;
+        free && !matches!(self.chart.leg(from, to, false), LegSays::Shut { .. })
+    }
+
+    fn asks(&mut self, from: LatLon, to: LatLon, read: bool) -> bool {
+        if !self.shut.iter().all(|s| off_nm(s.at, from, to) > s.nm) {
+            return false;
+        }
+        // far from land `sure` does not ask: nor do we
+        if read && !self.chart.wants(self.hint, from, to) {
+            return false;
+        }
+        let asks = self.chart.asks(from, to, read);
+        self.held.set(self.chart.bytes());
+        asks
+    }
+
+    fn ask_all(&mut self, legs: &[Segment]) {
+        self.chart.ask_all(legs);
+        self.held.set(self.chart.bytes());
     }
 
     fn sure(&mut self, from: LatLon, to: LatLon) -> Verdict {
@@ -363,6 +437,8 @@ struct Seen<'a, 'c, 'd> {
     kept: &'a BlockCache,
     /// Bytes of the hint grid and the strip.
     fixed: u64,
+    /// Bytes of the search that waits while another is made for it.
+    outer: u64,
     chart: &'a Cell<u64>,
     limit: u64,
     departure_ms: i64,
@@ -395,18 +471,25 @@ struct Seen<'a, 'c, 'd> {
     /// This search may still take so many points; `over` once it wants more.
     left: u64,
     over: bool,
+    /// So many points may still be taken in this run of the rounds.
+    purse: u64,
     /// Why no way may have been found: the wind or a limit refused the boat,
     /// and land (as the world map has it) walls an end in.
     boat_refused: bool,
     walled_in: bool,
     /// A wind or wave limit refused the boat in a search that found no way.
     limit_refused: bool,
+    /// How wide the last way sketched had to look: the grid, and how far
+    /// round the ends harbours were opened, nm.
+    grow: f64,
+    harbours_nm: f64,
 }
 
 impl Seen<'_, '_, '_> {
     fn total(&mut self, search: u64) -> u64 {
         let total = search
             + self.fixed
+            + self.outer
             + self.chart.get()
             + self.kept.bytes()
             + self.arrivals.as_ref().map_or(0, Arrivals::bytes);
@@ -500,7 +583,15 @@ impl Watch for Seen<'_, '_, '_> {
             self.over = true;
             return true;
         }
+        if self.purse == 0 {
+            self.stopped = Some(Stop::TooBig {
+                needed_bytes: self.peak,
+                limit_bytes: self.limit,
+            });
+            return true;
+        }
         self.left -= 1;
+        self.purse -= 1;
         self.taken += 1;
         self.water_nm.get_or_insert(to_go_nm.max(self.trip_nm));
         let first = *self.first_nm.get_or_insert(to_go_nm);
@@ -573,15 +664,29 @@ enum End_ {
     },
 }
 
-/// When a route arrives, with each hour over a limit counted as the search
+/// When a route arrives, with each hour over a limit (or motored for want of
+/// another way) counted as the search
 /// counts it.
 fn weighed_ms(proved: &Proved) -> i64 {
-    let over_s: f64 = proved.legs().iter().map(|l| l.sailed.over_s).sum();
+    let over_s = |l: &ProvedLeg| l.sailed.over_s + l.sailed.motor_needed_s;
+    let over_s: f64 = proved.legs().iter().map(over_s).sum();
     let more_ms = (OVER_COST * over_s * 1000.0) as i64;
     proved.arrival_ms().saturating_add(more_ms)
 }
 
 impl End_ {
+    /// No way, though the forecast reached and the charts answered.
+    fn none(&self) -> bool {
+        matches!(
+            self,
+            End_::No {
+                forecast_ended: false,
+                no_answer: false,
+                ..
+            }
+        )
+    }
+
     /// Stopped by the forecast's end.
     fn unfinished(&self) -> bool {
         matches!(
@@ -608,6 +713,26 @@ impl End_ {
     }
 }
 
+/// What came of a motor boat's way.
+enum Aided {
+    /// No boat gets there.
+    NoWay,
+    Way(Proved),
+    /// Not for this boat, or not to be told.
+    Unsure,
+}
+
+/// Motored no longer than this, a way is not searched again for one that is
+/// sailed, s.
+const MOTORED_SHORT_S: f64 = 900.0;
+/// ... if it takes no longer than this many times the sketch.
+const NEAR_ENOUGH: f64 = 2.5;
+/// Tacks that take more than this many times as long as the motor are not
+/// worth it.
+const MOST_TACKING: f64 = 3.0;
+/// The parts a leg is cut in to motor no more of it than needed, nm.
+const PART_NM: f64 = 0.1;
+
 const NONE: End_ = End_::No {
     nearest_nm: f64::INFINITY,
     forecast_ended: false,
@@ -624,7 +749,20 @@ fn settled(end: Result<End_, Stop>, spare: Option<End_>) -> Result<End_, Stop> {
     }
 }
 
+/// A way for a motor boat, of which a sailing boat sails what it can.
+#[derive(Clone, Copy)]
+struct Aid<'a, 'm> {
+    /// A motor boat at the speed of the boat's motor.
+    motor: &'a Motion<'m>,
+    /// The boat, motoring outside its angles to the wind.
+    past: &'a Motion<'m>,
+    /// The boat is to use its motor. If not, a way with a stretch under
+    /// motor is only what is left when no other is found: the caller says so.
+    may: bool,
+}
+
 /// What stays the same through the rounds.
+#[derive(Clone, Copy)]
 struct Job<'a, 'm> {
     motion: &'a Motion<'m>,
     goal: End,
@@ -635,6 +773,32 @@ struct Job<'a, 'm> {
     trip_nm: f64,
     /// The fastest current the first look found, kn.
     current_kn: f64,
+    /// The boat may wait at anchor in water no deeper than this, m.
+    anchor_deepest_m: Option<f64>,
+    /// For a boat that sails: what to do where no way is found.
+    aid: Option<Aid<'a, 'm>>,
+}
+
+/// A run of the rounds with waits at anchor.
+#[derive(Clone, Copy)]
+struct Anchoring {
+    deepest_m: f64,
+    /// Only a way sooner than this is wanted, s after leaving.
+    before_s: f64,
+}
+
+/// A found way made ready for the proof.
+enum Shaped {
+    Way {
+        points: Vec<LatLon>,
+        waits: Vec<Wait>,
+        /// The forecast ends before its end.
+        cut: bool,
+    },
+    Shut {
+        from: LatLon,
+        to: LatLon,
+    },
 }
 
 const NO_HELM: Helm = Helm {
@@ -655,7 +819,10 @@ impl Job<'_, '_> {
         judge: &mut dyn Judge,
         seen: &mut Seen,
     ) -> Result<Found, Stop> {
-        let most = MOST_TAKEN.min(seen.limit / BYTES_A_TAKEN_POINT);
+        // half the purse at most: coarser steps may still do it
+        let most = MOST_TAKEN
+            .min(seen.limit / BYTES_A_TAKEN_POINT)
+            .min(seen.purse / 2);
         // in strong tide every step is sailed as the proof will sail it: steps
         // twice as long take a quarter of the time, and arrive within 1 to 2 %
         let mut coarser = u32::from(strict && last && steps.current_kn >= STRONG_KN);
@@ -682,6 +849,32 @@ impl Job<'_, '_> {
                 seen,
             );
             seen.left = u64::MAX;
+            crate::trace::say(|| {
+                let came = match &found {
+                    Found::Track(t) => {
+                        let h = (t.arrival_ms - self.departure_ms) as f64 / 3_600_000.0;
+                        format!("a way of {} points, {h:.2} h", t.points.len())
+                    }
+                    Found::None {
+                        nearest_nm,
+                        forecast_ended,
+                        cut,
+                        ..
+                    } => format!(
+                        "none, {nearest_nm:.3} nm short, forecast ended {forecast_ended}, cut {}",
+                        cut.is_some()
+                    ),
+                    Found::Stopped(_) if seen.over => "too many points".into(),
+                    Found::Stopped(stop) => format!("{stop:?}"),
+                };
+                let kind = if last { "fine" } else { "sketch" };
+                let s = steps;
+                format!(
+                    "{kind} strict {strict} coarser {coarser} harbour {} tight {} exact {} \
+                     longest {:.3} nm, {} points so far: {came}",
+                    s.harbour_nm, s.tight_nm, s.exact, s.longest_nm, seen.taken
+                )
+            });
             match found {
                 Found::Stopped(_) if seen.over => {}
                 // the watch says only "stop": it kept why
@@ -703,6 +896,7 @@ impl Job<'_, '_> {
     /// A way on the land map that water can follow, as far as can be seen.
     /// Cells the charts say water cannot pass are closed on the way; if that
     /// leaves no way, they open again and the fine search decides.
+    #[allow(clippy::too_many_arguments)]
     fn sketch(
         &self,
         hint: &mut HintGrid,
@@ -711,6 +905,8 @@ impl Job<'_, '_> {
         follows: bool,
         look_nm: f64,
         tally: &mut Tally,
+        anchoring: Option<Anchoring>,
+        no_anchor: &[Shut],
     ) -> Result<Result<Track, End_>, Stop> {
         let mut closed = false;
         let mut closings = 0;
@@ -727,6 +923,12 @@ impl Job<'_, '_> {
                 seen.room(bytes)
             })?;
         }
+        // a run with waits costs far more a sketch: it looks as wide as the
+        // one before it did, at once, and no wider
+        if anchoring.is_some() && !sought && seen.harbours_nm > 0.0 {
+            hint.open_round(self.start, seen.harbours_nm);
+            hint.open_round(self.target, seen.harbours_nm);
+        }
         hint.sought = true;
         seen.chart.set(chart.bytes());
         loop {
@@ -734,6 +936,10 @@ impl Job<'_, '_> {
             hint.measure(self.start, self.target);
             let mut steps = Steps::sketch(self.trip_nm, hint.cell_nm(), self.current_kn);
             steps.look_nm = look_nm;
+            if let Some(a) = anchoring {
+                steps.anchor_deepest_m = Some(a.deepest_m);
+                steps.before_s = SKETCH_SLACK * a.before_s;
+            }
             tally.sketches += 1;
             sketches += 1;
             seen.begin(SKETCH_SHARE);
@@ -746,6 +952,7 @@ impl Job<'_, '_> {
                         end: self.target,
                     },
                     chart,
+                    no_anchor,
                 };
                 if judge.clear.shut_in() {
                     seen.walled_in = true;
@@ -795,7 +1002,11 @@ impl Job<'_, '_> {
                         hint.reopen_all();
                         closed = false;
                         follows = false;
-                    } else if let Some(&nm) = harbours.next().filter(|_| !forecast_ended) {
+                    } else if let Some(&nm) = harbours
+                        .next()
+                        .filter(|_| !forecast_ended && anchoring.is_none())
+                    {
+                        seen.harbours_nm = nm;
                         hint.open_round(self.start, nm);
                         hint.open_round(self.target, nm);
                     } else {
@@ -829,13 +1040,26 @@ impl Job<'_, '_> {
         }
     }
 
-    /// `points` as far as they can be sailed by `margin_ms` before the
-    /// forecast ends, the last leg cut there.
-    fn trimmed(&self, points: &[LatLon], margin_ms: i64) -> Vec<LatLon> {
+    /// `points`, left at `leave_ms`, as far as they can be sailed by
+    /// `margin_ms` before the forecast ends, the last leg cut there.
+    fn trimmed(
+        &self,
+        points: &[LatLon],
+        waits: &[Wait],
+        leave_ms: i64,
+        margin_ms: i64,
+    ) -> Vec<LatLon> {
         let by = last_covered_ms(self.motion, self.departure_ms) - margin_ms;
-        let (mut time_ms, mut helm) = (self.departure_ms, NO_HELM);
+        let (mut time_ms, mut helm) = (leave_ms, NO_HELM);
         let mut out: Vec<LatLon> = points.iter().take(1).copied().collect();
-        for w in points.windows(2) {
+        for (i, w) in points.windows(2).enumerate() {
+            if let Some(leave_ms) = leaves(waits, i, time_ms) {
+                // no leaving after the forecast: the way ends at anchor
+                if leave_ms > by {
+                    break;
+                }
+                (time_ms, helm) = (leave_ms, NO_HELM);
+            }
             let (from, to) = (wrapped(w[0]), wrapped(w[1]));
             let sailed = |to| {
                 sail(self.motion, from, to, time_ms, helm)
@@ -873,6 +1097,7 @@ impl Job<'_, '_> {
 
     /// The found track made ready for the proof: corners cut, and what
     /// can't be held tacked. The straightened route, unless it arrives later.
+    #[allow(clippy::too_many_arguments)]
     fn shape(
         &self,
         track: &[LatLon],
@@ -882,24 +1107,29 @@ impl Job<'_, '_> {
         seen: &mut Seen,
         // the forecast ends on the way: no goal line need be crossed
         cut_short: bool,
+        leave: i64,
+        // the piece that ends at the goal
+        last_piece: bool,
     ) -> Result<Mended, Stop> {
-        let (motion, leave) = (self.motion, self.departure_ms);
+        let motion = self.motion;
         let mut go_on = || seen.cancelled();
         let line = match self.goal {
             End::Line { a, b, forward_deg } => LineGeom::new(a, b, forward_deg),
             End::Point(_) => None,
         };
         let line = line.as_ref();
+        let end_line = line.filter(|_| last_piece);
         let plain = ended(
-            line,
+            end_line,
             cut_short,
             mend_watched(track, leave, motion, chart, &mut go_on)?,
         );
         let last = track.last().copied();
         let mut open = |chart: &mut Chart, a: LatLon, b: LatLon| {
             // a line is crossed by the last leg and by no other, the right way
-            line.is_none_or(|l| l.crossing(a, b).is_some() == (!cut_short && Some(b) == last))
-                && shut.iter().all(|s| off_nm(s.at, a, b) > s.nm)
+            line.is_none_or(|l| {
+                l.crossing(a, b).is_some() == (last_piece && !cut_short && Some(b) == last)
+            }) && shut.iter().all(|s| off_nm(s.at, a, b) > s.nm)
                 && {
                     let ask = chart.wants(hint, a, b);
                     !matches!(chart.leg(a, b, ask), LegSays::Shut { .. })
@@ -910,7 +1140,7 @@ impl Job<'_, '_> {
             return Ok(plain);
         }
         let cut = ended(
-            line,
+            end_line,
             cut_short,
             mend_watched(&cut, leave, motion, chart, &mut go_on)?,
         );
@@ -923,7 +1153,7 @@ impl Job<'_, '_> {
             // as far as the forecast lasts: the one that gets nearer
             (Mended::Cut(cut), Mended::Cut(plain)) => {
                 let short = |way: &[LatLon]| {
-                    let way = self.trimmed(way, CUT_MS);
+                    let way = self.trimmed(way, &[], leave, CUT_MS);
                     way.last()
                         .map_or(f64::INFINITY, |&p| self.short_by_nm(hint, p))
                 };
@@ -936,10 +1166,266 @@ impl Job<'_, '_> {
         })
     }
 
+    /// [`Job::shape`] for each piece between two waits, one after another.
+    #[allow(clippy::too_many_arguments)]
+    fn pieces(
+        &self,
+        points: &[LatLon],
+        waits: &[Wait],
+        hint: &HintGrid,
+        shut: &[Shut],
+        chart: &mut Chart,
+        seen: &mut Seen,
+        mut cut: bool,
+    ) -> Result<Shaped, Stop> {
+        let last = points.len() - 1;
+        let stops = waits.iter().filter(|w| w.point < last);
+        let ends = stops.map(|w| (w.point, Some(w.leave_ms)));
+        let mut out = vec![points[0]];
+        let mut kept = Vec::new();
+        let (mut from, mut leave_ms) = (0, self.departure_ms);
+        for (to, wait) in ends.chain([(last, None)]) {
+            let mut arrival = Some(leave_ms);
+            if to > from {
+                let piece = &points[from..=to];
+                let (way, ends_here) =
+                    match self.shape(piece, hint, shut, chart, seen, cut, leave_ms, to == last)? {
+                        Mended::Route(way) => (way, false),
+                        Mended::Cut(way) => (way, true),
+                        Mended::Shut { from, to } => return Ok(Shaped::Shut { from, to }),
+                    };
+                // (the first piece as it came)
+                if from == 0 {
+                    out.clone_from(&way);
+                } else {
+                    out.extend(way.iter().skip(1));
+                }
+                if ends_here {
+                    cut = true;
+                    break;
+                }
+                if wait.is_some() {
+                    let mut go_on = || seen.cancelled();
+                    arrival = arrival_watched(self.motion, &way, leave_ms, &mut go_on)?;
+                }
+            }
+            if let Some(wait_ms) = wait {
+                kept.push(Wait {
+                    point: out.len() - 1,
+                    leave_ms: wait_ms,
+                });
+                // late: on it goes, if that is no wait any more
+                leave_ms = arrival
+                    .filter(|a| wait_ms.saturating_sub(*a) < MIN_WAIT_MS)
+                    .unwrap_or(wait_ms);
+            }
+            from = to;
+        }
+        Ok(Shaped::Way {
+            points: out,
+            waits: kept,
+            cut,
+        })
+    }
+
+    /// Boards and legs take another time than the search had: each wait of a
+    /// proved way is tried shorter, and kept so if all of it is proved again
+    /// and arrives sooner.
+    fn shortened(
+        &self,
+        mut best: Proved,
+        points: &[LatLon],
+        mut waits: Vec<Wait>,
+        chart: &mut Chart,
+        seen: &mut Seen,
+    ) -> Result<Proved, Stop> {
+        for i in 0..waits.len() {
+            for less_ms in SHORTER_MS {
+                seen.cancelled()?;
+                let mut tried = waits.clone();
+                tried[i].leave_ms -= less_ms;
+                let proved = prove_with(
+                    points,
+                    &tried,
+                    self.anchor_deepest_m,
+                    self.departure_ms,
+                    self.motion,
+                    chart,
+                );
+                match proved {
+                    // (a wait left out is not a shorter one)
+                    Ok(p)
+                        if p.waits().len() == best.waits().len()
+                            && weighed_ms(&p) < weighed_ms(&best) =>
+                    {
+                        (best, waits) = (p, tried);
+                    }
+                    Err(Unproved::Stop(stop)) => return Err(stop),
+                    _ => {}
+                }
+            }
+        }
+        Ok(best)
+    }
+
+    /// Did the wind, a limit or the forecast hold the way back, so that a
+    /// wait may do better?
+    fn held_back(&self, first: &End_, chart: &Chart, seen: &Seen) -> bool {
+        match first {
+            End_::Proved(proved) => slow(self.motion, proved, self.target),
+            End_::Part(..) => true,
+            End_::No {
+                forecast_ended,
+                no_answer,
+                ..
+            } => {
+                !no_answer
+                    && !seen.walled_in
+                    && (*forecast_ended || seen.boat_refused || !chart.refused())
+            }
+        }
+    }
+
+    /// The rounds; and if that way is slow or short for the wind, once more
+    /// with waits at anchor. The better of the two.
     fn rounds(&self, chart: &mut Chart, seen: &mut Seen, tally: &mut Tally) -> Result<End_, Stop> {
+        let before = seen.taken;
         let mut spare = None;
-        let end = self.rounds_with(chart, seen, tally, &mut spare);
-        settled(end, spare)
+        let end = self.rounds_with(chart, seen, tally, &mut spare, None);
+        let first = settled(end, spare)?;
+        let Some(deepest_m) = self.anchor_deepest_m else {
+            return Ok(first);
+        };
+        if !self.held_back(&first, chart, seen) {
+            return Ok(first);
+        }
+        tally.anchored_runs += 1;
+        let before_s = match &first {
+            End_::Proved(p) => (weighed_ms(p) - self.departure_ms) as f64 / 1000.0,
+            _ => f64::INFINITY,
+        };
+        let said = (seen.boat_refused, seen.walled_in, seen.limit_refused);
+        let refused = chart.refused();
+        let mut spare = None;
+        let anchoring = Anchoring {
+            deepest_m,
+            before_s,
+        };
+        seen.purse = WAITS_TAKE_LEAST.max(WAITS_TAKE * (seen.taken - before));
+        let end = self.rounds_with(chart, seen, tally, &mut spare, Some(anchoring));
+        seen.purse = u64::MAX;
+        match settled(end, spare) {
+            Ok(second) if second.beats(&first) => Ok(second),
+            // what is said of the first answer stays as it was
+            end => {
+                (seen.boat_refused, seen.walled_in, seen.limit_refused) = said;
+                chart.set_refused(refused);
+                settled(end, Some(first))
+            }
+        }
+    }
+
+    /// Looks for a motor boat's way, and sails, tacks or gybes each part of
+    /// it that the boat can, and motors the rest.
+    fn aided(
+        &self,
+        aid: Aid,
+        chart: &mut Chart,
+        seen: &mut Seen,
+        tally: &mut Tally,
+    ) -> Result<Aided, Stop> {
+        let motor = Job {
+            motion: aid.motor,
+            anchor_deepest_m: None,
+            aid: None,
+            ..*self
+        };
+        let (boat_refused, walled_in) = (seen.boat_refused, seen.walled_in);
+        let mut spare = None;
+        let end = motor.rounds_with(chart, seen, tally, &mut spare, None);
+        let end = settled(end, spare)?;
+        if end.none() {
+            // nothing of the boat's stops it, so no wait would help
+            seen.boat_refused = false;
+            return Ok(Aided::NoWay);
+        }
+        (seen.boat_refused, seen.walled_in) = (boat_refused, walled_in);
+        let End_::Proved(way) = end else {
+            return Ok(Aided::Unsure);
+        };
+        let Some(points) = self.part_sailed(aid, way.points(), chart, seen)? else {
+            return Ok(Aided::Unsure);
+        };
+        match prove_with(&points, &[], None, self.departure_ms, aid.past, chart) {
+            Ok(proved) => Ok(Aided::Way(proved)),
+            Err(Unproved::Stop(stop)) => Err(stop),
+            Err(_) => Ok(Aided::Unsure),
+        }
+    }
+
+    /// `way` with what the boat cannot hold turned into tacks or gybes, and
+    /// what has no room for them left for the motor, in parts as short as
+    /// [`PART_NM`]. `None`: not even so.
+    fn part_sailed(
+        &self,
+        aid: Aid,
+        way: &[LatLon],
+        chart: &mut Chart,
+        seen: &mut Seen,
+    ) -> Result<Option<Vec<LatLon>>, Stop> {
+        let mut out = vec![way[0]];
+        let (mut time_ms, mut helm) = (self.departure_ms, NO_HELM);
+        for w in way.windows(2) {
+            // the parts of this leg still to go, the next one last
+            let mut ahead = vec![w[1]];
+            // motored from here on: where, when and how it began
+            let mut motored: Option<(LatLon, i64, Helm)> = None;
+            while let Some(&to) = ahead.last() {
+                seen.cancelled()?;
+                let at = out[out.len() - 1];
+                if let Ok(leg) = sail(self.motion, at, to, time_ms, helm) {
+                    out.push(to);
+                    (time_ms, helm) = (leg.time_ms, leg.helm);
+                    motored = None;
+                    ahead.pop();
+                    continue;
+                }
+                // many short tacks in a channel: a boat that may motors there
+                let took = |ms: i64| ms.saturating_sub(time_ms) as f64;
+                let most_ms = match sail(aid.past, at, to, time_ms, helm) {
+                    Ok(leg) if aid.may => MOST_TACKING * took(leg.time_ms),
+                    _ => f64::INFINITY,
+                };
+                if let Some(set) = best_boards(at, to, time_ms, helm, self.motion, chart)?
+                    && took(set.time_ms) <= most_ms
+                {
+                    out.extend(set.points);
+                    (time_ms, helm) = (set.time_ms, set.helm);
+                    motored = None;
+                    ahead.pop();
+                    continue;
+                }
+                let length_nm = gc_distance_nm(at, to);
+                if length_nm > PART_NM {
+                    let half = gc_destination(at, gc_inverse(at, to).0, length_nm / 2.0);
+                    ahead.push(wrapped(half));
+                    continue;
+                }
+                // one leg for all of it that is motored
+                let (from, leave_ms, was) = motored.unwrap_or((at, time_ms, helm));
+                let Ok(leg) = sail(aid.past, from, to, leave_ms, was) else {
+                    return Ok(None);
+                };
+                if motored.is_some() {
+                    out.pop();
+                }
+                motored = Some((from, leave_ms, was));
+                out.push(to);
+                (time_ms, helm) = (leg.time_ms, leg.helm);
+                ahead.pop();
+            }
+        }
+        Ok(Some(out))
     }
 
     /// The rounds. `spare` is a proved answer that may be bettered: what
@@ -950,11 +1436,21 @@ impl Job<'_, '_> {
         seen: &mut Seen,
         tally: &mut Tally,
         spare: &mut Option<End_>,
+        anchoring: Option<Anchoring>,
     ) -> Result<End_, Stop> {
+        // there is a way already: one round that finds none sooner is enough
+        let only_sooner = anchoring.is_some_and(|a| a.before_s.is_finite());
+        let deepest_m = anchoring.map_or(0.0, |a| a.deepest_m);
+        let mut no_anchor: Vec<Shut> = Vec::new();
         let kept = seen.kept;
         let held = seen.chart;
         let mut grows = GROW.iter();
         let mut grow = *grows.next().unwrap_or(&1.0);
+        if anchoring.is_some() {
+            grow = seen.grow;
+        } else {
+            seen.harbours_nm = 0.0;
+        }
         seen.cancelled()?;
         let mut hint = HintGrid::over(self.start, self.target, grow);
         let mut sketch: Option<Track> = None;
@@ -967,6 +1463,13 @@ impl Job<'_, '_> {
         let mut follows = true;
         // short steps round the ends, once no way was found without
         let mut harbour_nm = 0.0;
+        // then shorter still, where the charts are in doubt
+        let mut tight_nm = 0.0;
+        // for a boat that sails: is there a way at all?
+        let mut aid = self.aid.filter(|_| anchoring.is_none());
+        // `spare` is a motor boat's way, part sailed: the steps to come may
+        // still find a better one, so none of them is left out
+        let mut aided = false;
         let mut width = 1.0;
         let mut look_nm = LOOK_NM;
         let mut current_kn = self.current_kn;
@@ -975,26 +1478,34 @@ impl Job<'_, '_> {
         // more room was tried, and did not help
         let mut roomy = false;
         let mut last = NONE;
-        for round in 0..MOST_ROUNDS {
+        let mut most = MOST_ROUNDS;
+        for round in 0..MOST_ROUNDS + TIGHT_ROUNDS {
+            if round >= most {
+                break;
+            }
             seen.fixed = hint.bytes();
             seen.room(0)?;
             let line = match &sketch {
                 Some(line) => line,
-                None => match self.sketch(&mut hint, chart, seen, follows, look_nm, tally)? {
+                None => match self.sketch(
+                    &mut hint, chart, seen, follows, look_nm, tally, anchoring, &no_anchor,
+                )? {
                     Ok(track) => {
                         seen.draw(&hint, Some(&track));
+                        seen.grow = grow;
                         sketch.insert(track)
                     }
                     Err(end) => match grows.next() {
                         // no way on this grid: look wider
                         Some(&g)
-                            if !matches!(
-                                end,
-                                End_::No {
-                                    forecast_ended: true,
-                                    ..
-                                }
-                            ) =>
+                            if anchoring.is_none()
+                                && !matches!(
+                                    end,
+                                    End_::No {
+                                        forecast_ended: true,
+                                        ..
+                                    }
+                                ) =>
                         {
                             grow = g;
                             seen.cancelled()?;
@@ -1029,9 +1540,15 @@ impl Job<'_, '_> {
             steps.look_nm = look_nm;
             steps.longest_nm = steps.longest_nm.max(0.2);
             steps.harbour_nm = harbour_nm;
+            steps.tight_nm = tight_nm;
             steps.exact = exact;
+            if let Some(a) = anchoring {
+                steps.anchor_deepest_m = Some(a.deepest_m);
+                steps.before_s = a.before_s;
+            }
             tally.fine += 1;
             seen.begin(FINE_SHARE);
+            let bounded;
             let found = {
                 let mut judge = Blocks {
                     chart: &mut *chart,
@@ -1039,8 +1556,13 @@ impl Job<'_, '_> {
                     strip: &strip,
                     shut: &shut,
                     held,
+                    deepest_m,
+                    no_anchor: &no_anchor,
+                    bounded: false,
                 };
-                self.search(&hint, &steps, strict, true, &mut judge, seen)?
+                let found = self.search(&hint, &steps, strict, true, &mut judge, seen)?;
+                bounded = judge.bounded;
+                found
             };
             // `cut`: the forecast ends before arrival, and this is the way
             // as far as it goes
@@ -1065,13 +1587,54 @@ impl Job<'_, '_> {
                         forecast_ended,
                         no_answer: false,
                     };
-                    if forecast_ended || spare.is_some() {
+                    if forecast_ended || (spare.is_some() && !aided) || only_sooner {
                         return Ok(last);
+                    }
+                    // no way for a motor boat is none for any; one it has
+                    // may be sailed, but for a stretch under motor
+                    if let Some(aid) = aid.take() {
+                        seen.outer = hint.bytes();
+                        let found = self.aided(aid, chart, seen, tally);
+                        seen.outer = 0;
+                        match found? {
+                            Aided::NoWay => return Ok(last),
+                            Aided::Way(proved) => {
+                                let needed = |l: &ProvedLeg| l.sailed.motor_needed_s;
+                                let needed_s: f64 = proved.legs().iter().map(needed).sum();
+                                let arrival_ms = proved.arrival_ms();
+                                *spare = Some(End_::Proved(Box::new(proved)));
+                                aided = true;
+                                let took = |to_ms: i64| (to_ms - self.departure_ms) as f64;
+                                let soon = took(arrival_ms) <= NEAR_ENOUGH * took(line.arrival_ms);
+                                let short =
+                                    aid.may && needed_s > 0.0 && needed_s <= MOTORED_SHORT_S;
+                                if soon && short {
+                                    return Ok(last);
+                                }
+                            }
+                            Aided::Unsure => {}
+                        }
                     }
                     // a harbour mouth may be too narrow for the steps taken
                     if harbour_nm == 0.0 {
                         harbour_nm = HARBOUR_CARE_NM;
                         continue;
+                    }
+                    // only where the charts left some water in doubt
+                    if tight_nm == 0.0 && chart.doubted() {
+                        tight_nm = TIGHT_NM;
+                        most += TIGHT_ROUNDS;
+                        // a shut place may fill such a channel: try afresh
+                        let ends = [self.start, self.target];
+                        shut.retain(|s| {
+                            ends.iter()
+                                .all(|&e| gc_distance_nm(s.at, e) > crate::strip::END_NM)
+                        });
+                        continue;
+                    }
+                    // a boat that goes where it likes has been everywhere
+                    if self.motion.motors() && !bounded && !seen.limit_refused {
+                        return Ok(last);
                     }
                     // strict steps may find no way where tacks would
                     if strict && !must {
@@ -1107,7 +1670,7 @@ impl Job<'_, '_> {
             if !cut
                 && width < 4.0
                 && !roomy
-                && round + 2 < MOST_ROUNDS
+                && round + 2 < most
                 && (late || along_edge(&strip, &track.points) > 0.1)
             {
                 narrower = Some(track);
@@ -1124,7 +1687,11 @@ impl Job<'_, '_> {
 
             let arrival_ms = track.arrival_ms;
             let track_end = track.points.last().copied().unwrap_or(self.start);
-            let points = track.points;
+            let (points, waits) = (track.points, track.waits);
+            // short of the goal is not sooner
+            if cut && only_sooner {
+                return Ok(NONE);
+            }
             // the forecast ends before the boat has got anywhere
             let nowhere = End_::No {
                 nearest_nm: self.trip_nm,
@@ -1134,18 +1701,25 @@ impl Job<'_, '_> {
             if points.len() < 2 {
                 return Ok(nowhere);
             }
-            let shaped = self.shape(&points, &hint, &shut, chart, seen, cut)?;
+            let shaped = self.pieces(&points, &waits, &hint, &shut, chart, seen, cut)?;
             held.set(chart.bytes());
-            let points = match shaped {
-                Mended::Route(points) => points,
-                Mended::Cut(points) => {
-                    cut = true;
-                    points
+            let (points, waits) = match shaped {
+                Shaped::Way {
+                    points,
+                    waits,
+                    cut: short,
+                } => {
+                    cut = short;
+                    (points, waits)
                 }
-                Mended::Shut { from, to } => {
+                Shaped::Shut { from, to } => {
+                    crate::trace::say(|| {
+                        let (course, nm) = gc_inverse(from, to);
+                        format!("round {round}: {nm:.3} nm on {course:.0} cannot be held or tacked")
+                    });
                     tally.unheld += 1;
                     seen.boat_refused = true;
-                    if spare.is_some() {
+                    if spare.is_some() && !aided {
                         return Ok(NONE);
                     }
                     // it may be a limit: see better, and sketch again
@@ -1167,14 +1741,38 @@ impl Job<'_, '_> {
 
             seen.cancelled()?;
             let points = if cut {
-                self.trimmed(&points, CUT_MS)
+                self.trimmed(&points, &waits, self.departure_ms, CUT_MS)
             } else {
                 points
             };
             if cut && points.len() < 2 {
                 return Ok(nowhere);
             }
-            match prove(&points, self.departure_ms, self.motion, chart) {
+            let proved = prove_with(
+                &points,
+                &waits,
+                self.anchor_deepest_m,
+                self.departure_ms,
+                self.motion,
+                chart,
+            );
+            let proved = match proved {
+                Ok(p) => Ok(self.shortened(p, &points, waits, chart, seen)?),
+                no => no,
+            };
+            crate::trace::say(|| {
+                let came = match &proved {
+                    Ok(_) => "proved".into(),
+                    Err(Unproved::Chart { others, .. }) => {
+                        format!("the charts refuse {} legs", 1 + others.len())
+                    }
+                    Err(Unproved::NoAnchor { .. }) => "no anchorage".into(),
+                    Err(Unproved::NotSailable { .. }) => "a leg cannot be sailed".into(),
+                    Err(Unproved::Stop(stop)) => format!("{stop:?}"),
+                };
+                format!("round {round}, width {width}, {} shut: {came}", shut.len())
+            });
+            match proved {
                 Ok(proved) if cut => {
                     let end = proved.points().last().copied().unwrap_or(self.start);
                     let short_by_nm = self.short_by_nm(&hint, end);
@@ -1190,11 +1788,14 @@ impl Job<'_, '_> {
                     }
                     let gone = self.short_by_nm(&hint, track_end);
                     let part = End_::Part(Box::new(proved), short_by_nm);
-                    if exact || round + 1 == MOST_ROUNDS || short_by_nm - gone < LATE * self.trip_nm
-                    {
+                    if exact || round + 1 == most || short_by_nm - gone < LATE * self.trip_nm {
                         return Ok(part);
                     }
-                    *spare = Some(part);
+                    // (a whole way, if there is one, before a part of one)
+                    if !aided {
+                        *spare = Some(part);
+                    }
+                    aided = false;
                     (strict, exact) = (true, true);
                     roomy = true;
                 }
@@ -1202,28 +1803,42 @@ impl Job<'_, '_> {
                     let took = |ms: i64| ms.saturating_sub(self.departure_ms) as f64;
                     let late = took(proved.arrival_ms()) > (1.0 + LATE) * took(arrival_ms);
                     let proved = End_::Proved(Box::new(proved));
-                    if exact || !late || round + 1 == MOST_ROUNDS {
+                    if exact || !late || round + 1 == most {
                         return Ok(proved);
                     }
                     // the wind turned on the way, and the tacks put in
                     // cost more than the search knew: search as it is sailed
-                    *spare = Some(proved);
+                    *spare = settled(Ok(proved), spare.take()).ok();
+                    aided = false;
                     (strict, exact) = (true, true);
                     roomy = true;
                 }
                 Err(Unproved::Stop(stop)) => return Err(stop),
                 Err(Unproved::Chart { at, others, .. }) => {
                     tally.chart_failures += 1;
-                    // every place at once: a round each would soon be all
-                    for at in core::iter::once(at).chain(others) {
+                    // every place at once: a round each would soon be all.
+                    // Where the search did not ask the charts, so far from
+                    // land, now it will, and they tell more than a shut
+                    // place, which could fill a narrow channel.
+                    let places: Vec<(LatLon, bool)> = core::iter::once(at)
+                        .chain(others)
+                        .map(|at| (at, chart.wants(&hint, at, at)))
+                        .collect();
+                    for (at, asked) in places {
                         chart.forget_near(at);
                         kept.forget_near(at);
-                        shut_at(&mut shut, at, SHUT_NM, [self.start, self.target]);
+                        if asked {
+                            shut_at(&mut shut, at, SHUT_NM, [self.start, self.target]);
+                        }
                     }
                     // sketch again: the charts there are read now, and may
                     // say that water does not pass. A strip that more room
                     // did not help is not widened again.
                     sketch = None;
+                }
+                Err(Unproved::NoAnchor { at }) => {
+                    // the whole of it, near an end too: no way is shut by it
+                    shut_at(&mut no_anchor, at, NO_ANCHOR_NM, []);
                 }
                 Err(Unproved::NotSailable { at, .. }) => {
                     tally.not_sailable += 1;
@@ -1266,6 +1881,35 @@ fn ended(line: Option<&LineGeom>, cut_short: bool, mended: Mended) -> Mended {
             _ => mended,
         },
     }
+}
+
+/// Does some stretch make little way, toward the goal or for the boat's
+/// speed through the water? A stretch is legs of [`SLOW_LEAST_MS`] or more:
+/// a route has many short ones.
+fn slow(motion: &Motion, proved: &Proved, target: LatLon) -> bool {
+    let points = proved.points();
+    // from this point: ms, nm over the ground, nm through the water
+    let (mut from, mut ms, mut over_nm, mut through_nm) = (0, 0, 0.0, 0.0);
+    for (i, (w, l)) in points.windows(2).zip(proved.legs()).enumerate() {
+        let took_ms = l.sailed.arrival_ms - l.depart_ms;
+        let (course, nm) = gc_inverse(w[0], w[1]);
+        let stw_kn = motion
+            .look(w[0], l.depart_ms)
+            .and_then(|sea| motion.hold(&sea, course, l.helm))
+            .map_or(0.0, |made| made.stw_kn);
+        ms += took_ms;
+        over_nm += nm;
+        through_nm += stw_kn * took_ms as f64 / 3.6e6;
+        if ms < SLOW_LEAST_MS {
+            continue;
+        }
+        let gained_nm = gc_distance_nm(points[from], target) - gc_distance_nm(w[1], target);
+        if gained_nm / (ms as f64 / 3.6e6) < SLOW_KN || over_nm < SLOW_SHARE * through_nm {
+            return true;
+        }
+        (from, ms, over_nm, through_nm) = (i + 1, 0, 0.0, 0.0);
+    }
+    false
 }
 
 /// The share of a route's length in the outer 15 % of the strip.
@@ -1433,6 +2077,7 @@ fn run(
         charts_stopped: &charts_stopped,
         kept,
         fixed: 0,
+        outer: 0,
         chart: &held,
         limit: Budget::new(req.budget_bytes).limit(),
         departure_ms: req.departure_ms,
@@ -1455,13 +2100,49 @@ fn run(
         lines: Vec::new(),
         stopped: None,
         left: u64::MAX,
+        purse: u64::MAX,
         over: false,
         boat_refused: false,
         walled_in: false,
         limit_refused: false,
+        grow: GROW[0],
+        harbours_nm: 0.0,
     };
     let coverage = motion.covers(req.departure_ms);
     let counted = Motion::new(&cfg, weather, Limits::Counted);
+    // a sailing boat keeps inside its angles to the wind, but a channel may
+    // leave no room to tack or gybe: there it motors
+    let mut past_cfg = cfg.clone();
+    past_cfg.motor_past_range = true;
+    let mut motor_cfg = cfg.clone();
+    motor_cfg.boat = BoatModel::Power(PowerProfile {
+        cruise_kn: cfg.motor_speed_kn,
+        burn_l_h: 0.0,
+        wave_table: None,
+        wind_table: None,
+        max_hs_m: None,
+        max_hs_head_m: None,
+        max_hs_beam_m: None,
+        max_tws_kn: None,
+        tank_l: 0.0,
+        reserve_l: 0.0,
+    });
+    let sails = matches!(cfg.boat, BoatModel::Sail(_));
+    let both = |limits| {
+        let of = |cfg| Motion::new(cfg, weather, limits);
+        (of(&motor_cfg), of(&past_cfg))
+    };
+    let (walls, over) = (both(Limits::Walls), both(Limits::Counted));
+    let aid_walls = sails.then_some(Aid {
+        motor: &walls.0,
+        past: &walls.1,
+        may: cfg.use_motor,
+    });
+    let aid_over = sails.then_some(Aid {
+        motor: &over.0,
+        past: &over.1,
+        may: cfg.use_motor,
+    });
     let end = if coverage == Coverage::Covered {
         let mut job = Job {
             motion: &motion,
@@ -1471,6 +2152,13 @@ fn run(
             departure_ms: req.departure_ms,
             trip_nm,
             current_kn: strong_current(&motion, start, target, req.departure_ms),
+            anchor_deepest_m: cfg.anchor_deepest_m.filter(|&m| {
+                matches!(cfg.boat, BoatModel::Sail(_))
+                    && hazards.active()
+                    && m.is_finite()
+                    && m > options.min_depth_m
+            }),
+            aid: aid_walls,
         };
         // an end the charts have shut in is told at once, not after a
         // search of all the water there is
@@ -1478,39 +2166,42 @@ fn run(
         let shut_in = enclosed(&mut chart, start, target)
             || (ends_at_point && enclosed(&mut chart, target, start));
         held.set(chart.bytes());
-        let walls = if charts_stopped.get() {
+        let starts_over =
+            allow_over && motion.look(start, req.departure_ms).err() == Some(Refusal::OverLimit);
+        let mut end = if charts_stopped.get() {
             Err(Stop::Cancelled)
-        } else if shut_in {
-            Ok(NONE)
-        } else if allow_over
-            && motion.look(start, req.departure_ms).err() == Some(Refusal::OverLimit)
-        {
-            // over a limit before it starts: no way stays under them
+        } else if shut_in || starts_over {
+            // (over a limit before it starts: no way stays under them)
             Ok(NONE)
         } else {
             job.rounds(&mut chart, &mut seen, tally)
         };
+        let none = |end: &Result<End_, Stop>| end.as_ref().is_ok_and(End_::none);
+        // did a limit stop it anywhere? If not, the same would come of it
+        let limited = |seen: &Seen, tally: &Tally| {
+            allow_over
+                && !shut_in
+                && (starts_over || seen.limit_refused || tally.not_sailable + tally.unheld > 0)
+        };
         // no way under the limits: once more, counting the time over them
-        match walls {
-            Ok(End_::No {
-                forecast_ended: false,
-                no_answer: false,
-                ..
-            }) if allow_over && !shut_in => {
-                job.motion = &counted;
-                // limits no longer stop it: what does is said afresh
-                seen.boat_refused = false;
-                job.rounds(&mut chart, &mut seen, tally)
-            }
+        if none(&end) && limited(&seen, tally) {
+            (job.motion, job.aid) = (&counted, aid_over);
+            // limits no longer stop it: what does is said afresh
+            seen.boat_refused = false;
+            end = job.rounds(&mut chart, &mut seen, tally);
+        } else if allow_over && !shut_in && seen.limit_refused {
             // the forecast ended first, but a limit was in the way: a
             // short forecast must not hide what going over it would do
-            Ok(first) if allow_over && !shut_in && seen.limit_refused && first.unfinished() => {
-                job.motion = &counted;
-                job.rounds(&mut chart, &mut seen, tally)
-                    .map(|again| if again.beats(&first) { again } else { first })
-            }
-            walls => walls,
+            end = match end {
+                Ok(first) if first.unfinished() => {
+                    (job.motion, job.aid) = (&counted, aid_over);
+                    job.rounds(&mut chart, &mut seen, tally)
+                        .map(|again| if again.beats(&first) { again } else { first })
+                }
+                end => end,
+            };
         }
+        end
     } else {
         Ok(NONE)
     };
@@ -1589,13 +2280,18 @@ fn run(
             }
             out.route_check = proved.checked().then(|| RouteCheck {
                 min_depth_m: options.min_depth_m,
-                legs,
+                // (a wait is a leg between two route points too)
+                legs: legs + proved.waits().len() as u32,
                 unchecked_legs: proved.legs().iter().filter(|l| l.depth_unchecked).count() as u32,
                 first_failure: None,
                 complete: true,
             });
             // (`motion` would refuse to say how a leg over a limit is sailed)
-            written(&cfg, weather, &counted, &proved, &mut out);
+            if proved.legs().iter().any(|l| l.sailed.motor_needed_s > 0.0) {
+                written(&past_cfg, weather, &over.1, &proved, &mut out);
+            } else {
+                written(&cfg, weather, &counted, &proved, &mut out);
+            }
             *limited = limits_of(&proved);
             seen.fraction = 1.0;
             seen.say(proved.arrival_ms());
@@ -1646,6 +2342,8 @@ fn limits_of(proved: &Proved) -> Limited {
     for (i, leg) in proved.legs().iter().enumerate() {
         let s = &leg.sailed;
         limited.waves_unchecked |= s.waves_missing;
+        // (route points before this leg: a wait has two)
+        let waited = proved.waits().iter().filter(|w| w.point <= i).count();
         if limited.top_wind.is_none_or(|(kn, _)| s.max_tws_kn > kn) {
             limited.top_wind = Some((s.max_tws_kn, s.max_tws_ms));
         }
@@ -1664,7 +2362,17 @@ fn limits_of(proved: &Proved) -> Limited {
             legs: Vec::new(),
         });
         over.hours += s.over_s / 3600.0;
-        over.legs.push(i as u32);
+        over.legs.push((i + waited) as u32);
+    }
+    let at_anchor = proved.wait_seas();
+    limited.waves_unchecked |= at_anchor.waves_missing;
+    if let Some((kn, ms)) = at_anchor.top_wind
+        && limited.top_wind.is_none_or(|(most, _)| kn > most)
+    {
+        limited.top_wind = Some((kn, ms));
+    }
+    if let Some(h) = at_anchor.max_hs_m {
+        max_hs_m = Some(max_hs_m.map_or(h, |m| m.max(h)));
     }
     if let Some(over) = &mut limited.over {
         over.max_tws_kn = limited.top_wind.map_or(0.0, |(kn, _)| kn);
@@ -1695,7 +2403,10 @@ fn written(
     let mut waves_missing = false;
     for (j, &at) in points.iter().enumerate() {
         let into = j.checked_sub(1).map(|i| &legs[i]);
-        let time_ms = into.map_or_else(|| legs[0].depart_ms, |l| l.sailed.arrival_ms);
+        let time_ms = into.map_or_else(|| proved.depart_ms(), |l| l.sailed.arrival_ms);
+        let wait = proved.waits().iter().find(|w| w.point == j);
+        // the number of the route point the leg leaves
+        let number = (out.route.len() + usize::from(wait.is_some())) as u32;
         // what the boat makes as the leg starts
         let made = |i: usize| {
             let sea = motion.look(points[i], legs[i].depart_ms).ok()?;
@@ -1720,7 +2431,7 @@ fn written(
             if let Some((litres, guess)) = leg_fuel(cfg, leg.as_ref(), dt_s) {
                 fuel += litres;
                 if guess {
-                    estimated.push(j as u32);
+                    estimated.push(number);
                 }
             }
             waves_missing |= next.sailed.max_hs_m.is_none();
@@ -1730,9 +2441,12 @@ fn written(
         if into.is_some_and(|l| l.sailed.motor_s > 0.0) {
             data = DataMask::MOTOR_USED;
         }
-        out.route.push(RoutePoint {
+        if into.is_some_and(|l| l.sailed.motor_needed_s > 0.0) {
+            data |= DataMask::MOTOR_NEEDED;
+        }
+        let mut point = RoutePoint {
             node: None,
-            depth: j as u32,
+            depth: out.route.len() as u32,
             time_ms,
             at,
             leg,
@@ -1742,8 +2456,23 @@ fn written(
             sail_plan_changed: into
                 .is_some_and(|l| l.helm.polar.is_some() && l.sailed.end.polar != l.helm.polar),
             depth_unchecked: into.is_some_and(|l| l.depth_unchecked),
+            anchored: false,
             data_mask: data.0,
+        };
+        let Some(wait) = wait else {
+            out.route.push(point);
+            continue;
+        };
+        out.route.push(RoutePoint {
+            leg: None,
+            ..point.clone()
         });
+        point.depth += 1;
+        point.time_ms = wait.leave_ms;
+        point.anchored = true;
+        (point.tacked, point.jibed, point.sail_plan_changed) = (false, false, false);
+        (point.depth_unchecked, point.data_mask) = (false, DataMask::NONE.0);
+        out.route.push(point);
     }
     if let BoatModel::Power(p) = &cfg.boat {
         if p.uses_waves() && waves_missing {
@@ -1764,6 +2493,7 @@ fn written(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prove;
 
     #[test]
     fn a_shut_stretch_is_shut_in_the_middle_and_wider_again() {

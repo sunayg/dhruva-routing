@@ -84,6 +84,9 @@ pub struct Made {
     pub polar: Option<usize>,
     /// A sailing boat under its motor. Never set for a power boat.
     pub motor: bool,
+    /// ... for the course lies outside its angles to the wind
+    /// ([`Config::motor_past_range`]).
+    pub motor_needed: bool,
 }
 
 /// Why the boat cannot go.
@@ -116,6 +119,8 @@ pub struct Sailed {
     pub over_at: Option<(LatLon, i64)>,
     pub end: Helm,
     pub motor_s: f64,
+    /// Of that, where [`Made::motor_needed`].
+    pub motor_needed_s: f64,
 }
 
 /// How a leg ended.
@@ -196,7 +201,7 @@ fn top_speed(cfg: &Config) -> f64 {
                 }
             }
             top *= cfg.upwind_efficiency.max(cfg.downwind_efficiency).max(1.0);
-            if cfg.use_motor {
+            if cfg.use_motor || cfg.motor_past_range {
                 top = top.max(cfg.motor_speed_kn);
             }
             top
@@ -342,6 +347,7 @@ impl<'a> Motion<'a> {
         let ground = |stw: f64| {
             transform_to_ground_frame(heading, stw, wd.current_dir_deg, wd.current_speed_kn)
         };
+        let mut motor_needed = false;
         let (stw, cog, sog, polar, motor) = match &cfg.boat {
             BoatModel::Power(p) => {
                 let b = power_boat_speed(p, wd, heading, 0.0).map_err(refusal)?;
@@ -397,6 +403,9 @@ impl<'a> Motion<'a> {
                         Err(_) if cfg.use_motor => motoring(),
                         Err(e) => return Err(refusal(e)),
                     }
+                } else if cfg.motor_past_range {
+                    motor_needed = true;
+                    motoring()
                 } else {
                     return Err(Refusal::OutsideRange);
                 }
@@ -421,6 +430,7 @@ impl<'a> Motion<'a> {
             twa_deg: twa,
             polar,
             motor,
+            motor_needed,
         })
     }
 
@@ -437,7 +447,12 @@ impl<'a> Motion<'a> {
         // Find the heading as if every angle could be sailed, then ask
         // whether that one can: the course itself may be outside the range
         // when the heading is not.
-        let probe_deg = f64::INFINITY;
+        // (with the motor for those outside the range, every angle can)
+        let probe_deg = if self.cfg.motor_past_range {
+            grace_deg
+        } else {
+            f64::INFINITY
+        };
         // the current across the course, + to the right
         let across_kn = sea.current_kn * sin(deg2rad(sea.wd.current_dir_deg - course_deg));
         let mut heading = course_deg;
@@ -469,7 +484,9 @@ impl<'a> Motion<'a> {
             return None;
         }
         let (from, to) = match &self.cfg.boat {
-            BoatModel::Sail(_) if !self.cfg.use_motor => range(self.cfg),
+            BoatModel::Sail(_) if !self.cfg.use_motor || self.cfg.motor_past_range => {
+                range(self.cfg)
+            }
             _ => (0.0, 180.0),
         };
         let sign = if starboard { -1.0 } else { 1.0 };
@@ -539,6 +556,7 @@ impl<'a> Motion<'a> {
             over_at: None,
             end: helm,
             motor_s: 0.0,
+            motor_needed_s: 0.0,
         };
         let (bearing, distance_nm) = gc_inverse(from, to);
         if !(bearing.is_finite() && distance_nm.is_finite()) {
@@ -619,6 +637,9 @@ impl<'a> Motion<'a> {
             }
             if made.motor {
                 sailed.motor_s += spent_s;
+                if made.motor_needed {
+                    sailed.motor_needed_s += spent_s;
+                }
             }
             elapsed_s += spent_s;
             done_nm += step_nm;
@@ -642,7 +663,9 @@ impl<'a> Motion<'a> {
     /// polar's range, or 0–180 for a boat with a motor.
     pub fn range_deg(&self) -> (f64, f64) {
         match &self.cfg.boat {
-            BoatModel::Sail(_) if !self.cfg.use_motor => range(self.cfg),
+            BoatModel::Sail(_) if !(self.cfg.use_motor || self.cfg.motor_past_range) => {
+                range(self.cfg)
+            }
             _ => (0.0, 180.0),
         }
     }

@@ -337,3 +337,30 @@ fn the_motor_goes_into_the_run() {
     Kept::load(&files).apply(&mut power);
     assert_eq!(power.motor, None);
 }
+
+#[test]
+fn the_downwind_limit_is_kept_for_each_boat_and_reaches_the_search() {
+    let files = MemFiles::new();
+    let limits = BoatLimits {
+        downwind_deg: 170.0,
+        motor_kn: 6.0,
+        ..BoatLimits::default()
+    };
+    let sail = typical("sail-30");
+    // a request from before there was one used 160
+    let mut s = spec("");
+    s.boat = sail.clone();
+    Kept::load(&files).apply(&mut s);
+    (s.downwind_deg, s.needed_motor_kn) = (None, None);
+    assert!(!Kept::load(&files).differ(&s));
+
+    save(&files, &sail, limits).unwrap();
+    assert!(Kept::load(&files).differ(&s));
+    Kept::load(&files).apply(&mut s);
+    assert!(!Kept::load(&files).differ(&s));
+    let mut cfg = Config::new_route_defaults(sail_model());
+    set_walls(&s, &mut cfg);
+    // the speed is known with the switch for light wind off too
+    assert_eq!((cfg.to_deg, cfg.motor_speed_kn), (170.0, 6.0));
+    assert!(!cfg.use_motor);
+}

@@ -2,7 +2,7 @@
 //! Was the way checked? What the last look at the charts can honestly say
 //! about a route. Unsure means the weaker line.
 
-use crate::job::RoutePt;
+use crate::job::{self, RoutePt};
 use isochrone::geo::{LatLon, gc_distance_nm};
 use serde::{Deserialize, Serialize};
 
@@ -23,11 +23,11 @@ pub enum Way {
 /// What can be said about `route`, whose points say if the leg into them
 /// was not checked. `base_map_only`: no detailed chart was under any of it.
 pub fn way_of(route: &[RoutePt], base_map_only: bool) -> Way {
-    let legs = || route.windows(2);
-    if route.len() < 2 || base_map_only || legs().all(|w| w[1].depth_unchecked) {
+    let legs = || job::legs(route);
+    if route.len() < 2 || base_map_only || legs().all(|(_, _, b)| b.depth_unchecked) {
         return Way::NotChecked;
     }
-    if !legs().any(|w| w[1].depth_unchecked) {
+    if !legs().any(|(_, _, b)| b.depth_unchecked) {
         return Way::Clear;
     }
     let at = |p: &RoutePt| LatLon {
@@ -35,8 +35,8 @@ pub fn way_of(route: &[RoutePt], base_map_only: bool) -> Way {
         lon_deg: p.lon_deg,
     };
     let nm = legs()
-        .filter(|w| w[1].depth_unchecked)
-        .map(|w| gc_distance_nm(at(&w[0]), at(&w[1])))
+        .filter(|(_, _, b)| b.depth_unchecked)
+        .map(|(_, a, b)| gc_distance_nm(at(a), at(b)))
         .sum();
     Way::DepthUnknown { nm }
 }

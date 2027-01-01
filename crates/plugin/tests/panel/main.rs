@@ -6,6 +6,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod anchor;
 mod boat;
 mod bounds;
 mod isochrones;
@@ -17,6 +18,7 @@ mod pages;
 mod plan;
 mod result;
 mod stop;
+mod times;
 mod wind;
 
 use common::*;
@@ -25,7 +27,7 @@ use routing_plugin::job::{
     ForecastInfo, Over, Pos, RunSpec, Summary, WaypointSpec, WindSpec, run_compute,
 };
 use routing_plugin::keep::{Boats, MemFiles};
-use routing_plugin::panel::{ComputeRequest, Effect, Env, Model, request_compute};
+use routing_plugin::panel::{ComputeRequest, Effect, Env, Model, fit, request_compute};
 use routing_plugin::routes::{Found, Routes};
 use routing_plugin::verdict::Verdict;
 

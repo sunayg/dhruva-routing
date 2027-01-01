@@ -550,3 +550,22 @@ fn the_motor_starts_below_its_speed() {
     }
     assert!(seen[0] > 5 && seen[1] > 20, "{seen:?}");
 }
+
+/// The motor for courses outside the boat's angles to the wind, and only
+/// there.
+#[test]
+fn past_its_range_it_motors_if_it_may() {
+    let (w, mut cfg) = (wind(0.0, 12.0), flat());
+    let made = |cfg: &Config, off: f64| {
+        let m = Motion::new(cfg, &w, Limits::Walls);
+        m.hold(&m.look(MIDDLE, T0).unwrap(), off, NO_HELM)
+    };
+    assert_eq!(made(&cfg, 170.0).err(), Some(Refusal::OutsideRange));
+    (cfg.motor_past_range, cfg.motor_speed_kn) = (true, 4.0);
+    for off in [170.0, 190.0, 20.0] {
+        let m = made(&cfg, off).expect("motors");
+        assert!(m.motor && m.motor_needed && m.stw_kn == 4.0, "{off}");
+    }
+    let m = made(&cfg, 150.0).expect("sails");
+    assert!(!m.motor && !m.motor_needed && m.stw_kn > 5.0);
+}

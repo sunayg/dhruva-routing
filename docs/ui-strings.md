@@ -25,9 +25,12 @@
 | 2 | HIGHEST_WAVES | Highest waves |
 | 2 | TACK_TIME | Time for a tack |
 | 2 | GYBE_TIME | Time for a gybe |
+| 2 | DOWNWIND_LIMIT | Downwind limit |
 | 2 | USE_MOTOR | Use motor |
 | 4 | MOTOR_BELOW | Motor when slower than |
 | 3 | MOTOR_SPEED | Speed under motor |
+| 2 | USE_ANCHOR | Use anchor |
+| 3 | ANCHOR_DEPTH | Deepest to anchor |
 | 3 | OVER_SHORT | Over your limits |
 | 2 | OVER_FROM | Over from |
 | 4 | WAVES_NOT_CHECKED | Wave limit not checked |
@@ -169,8 +172,16 @@
 | 3 | ACROSS_WIND | Across the wind |
 | 2 | WIND_BEHIND | Wind behind |
 | 2 | UNDER_WAY | Under way |
-| 2 | UNDER_MOTOR | Under motor |
 | 1 | MOTORED | Motor |
+| 1 | ANCHOR | Anchor |
+| 1 | ANCHOR_TO | to |
+| 11 | ANCHOR_CHECK | Check the depth, the bottom and no-anchoring areas on the chart. |
+| 3 | MOTOR_NEEDED | Needs the motor |
+| 8 | MOTOR_NEEDED_WHY | Can't be sailed in this wind and tide. |
+| 7 | only_by_motor | No way to Roscoff under sail alone |
+| 9 | ONLY_BY_MOTOR_HOW | Turn on Use motor, or change the Downwind limit. |
+| 3 | anchor_mark | Anchor 4 h |
+| 3 | motor_for | Motor 2 h |
 | 3 | DEPTH_NOT_KNOWN | Depth not known |
 | 2 | FINDING_ROUTE | Finding route |
 | 3 | PICK_ANOTHER | Pick another place |

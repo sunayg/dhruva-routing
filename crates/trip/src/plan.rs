@@ -192,6 +192,7 @@ fn apply_crossing(route: &mut Vec<RoutePoint>, c: &Crossing) -> Option<i64> {
         jibed: false,
         sail_plan_changed: false,
         depth_unchecked: false,
+        anchored: false,
         data_mask,
     });
     Some(time_ms)

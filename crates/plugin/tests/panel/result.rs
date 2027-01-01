@@ -41,7 +41,7 @@ pub(super) fn env_of(n: i64) -> Env {
 }
 
 /// One route, changed by `f`.
-fn env_one(f: impl FnOnce(&mut Found)) -> Env {
+pub(super) fn env_one(f: impl FnOnce(&mut Found)) -> Env {
     let mut env = ready_env();
     let mut r = found(result_summary(), T0, 7);
     f(&mut r);
@@ -845,6 +845,7 @@ fn miss(status: &str, message: &str) -> Miss {
         status: status.into(),
         message: message.into(),
         detail: None,
+        at: None,
     }
 }
 
@@ -924,6 +925,34 @@ fn no_way_offers_place_and_limits() {
     m.finish(false, &[miss("blocked", "No way through")], false);
     m.act(&env, "to", place(there(), None));
     assert!(has(&m.drawn(&env), "find"), "back to the plan");
+}
+
+/// With Use motor off, a way that only the motor gets through is no route.
+#[test]
+fn a_way_only_by_motor_says_where_and_what_to_change() {
+    let env = ready_env();
+    let mut m = Model::new();
+    m.act(&env, "to", named(49.9, -3.4, Some("Roscoff")));
+    let at = Some(Pos {
+        lat_deg: 49.8,
+        lon_deg: -3.5,
+    });
+    let needs = Miss {
+        at,
+        ..miss("needs-motor", "Needs the motor")
+    };
+    m.finish(false, &[needs], false);
+    let t = m.drawn(&env);
+    assert_eq!(
+        status_text(&t, "problem"),
+        "No way to Roscoff under sail alone"
+    );
+    let row = row_of(&t, "motorAt", "m0");
+    assert_eq!(row.title, "Needs the motor");
+    assert!(matches!(&row.value, Some(Cell::Position(p)) if p.lat_deg == 49.8));
+    assert!(all_texts(&t).contains(&"Turn on Use motor, or change the Downwind limit.".into()));
+    m.act(&env, "boat", UiAction::Press);
+    assert!(has(&m.drawn(&env), "useMotor"), "the boat's page");
 }
 
 #[test]
@@ -1939,11 +1968,7 @@ fn change_finds_its_forecast_when_it_is_listed_late() {
 fn a_route_says_how_long_and_where_it_motored() {
     let env = env_one(|_| {});
     let t = page(&env);
-    assert!(
-        !words_on(&t)
-            .iter()
-            .any(|w| w == "Under motor" || w == "Motor")
-    );
+    assert!(!words_on(&t).iter().any(|w| w.starts_with("Motor")));
 
     let env = env_one(|f| {
         let r = &mut f.summary.route;
@@ -1952,8 +1977,7 @@ fn a_route_says_how_long_and_where_it_motored() {
     let r = &env.routes.all()[0].summary.route;
     let ms = r.last().unwrap().time_ms - r[0].time_ms;
     let t = page(&env);
-    assert_eq!(row_of(&t, "figures", "motor").title, "Under motor");
-    let want = routing_plugin::text::duration((ms + 30_000) / 60_000);
+    let want = routing_plugin::text::motor_for((ms + 30_000) / 60_000);
     assert!(matches!(value(&t, "figures", "motor"), Some(Cell::Text(x)) if x == want));
     for row in &list(&t, "hourrows").rows {
         let says = |c: &Cell| matches!(c, Cell::Text(x) if x == "Motor");

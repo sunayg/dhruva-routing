@@ -4,11 +4,20 @@
 
 ## Unreleased
 
+- A sailing boat can be set to wait at anchor: **Use anchor** on Your boat.
+  A route with a wait says how long it is at anchor, and marks where.
+- The time slider runs from leaving to arriving of the picked route, and a
+  click on the route moves it there (needs a newer Dhruva).
 - While Routing is open, the chart shows the wind a route was found with,
   whatever Weather shows, and says so if that forecast is gone (needs a newer
   Dhruva).
 - A sailing boat can use its motor in light wind: **Use motor** on Your boat.
   The route's page says how long it is **Under motor**, and marks those legs.
+- Routes are found through narrower channels near the start and the end, and
+  "No way found" comes much sooner.
+- Set a **Downwind limit** for each sailing boat. Where a channel is too narrow
+  to sail inside it, the route motors that stretch and says where. With **Use
+  motor** off it never does: it says where the boat **Needs the motor**.
 - With **Use currents** on, a trip longer than the currents forecast goes on
   without them, and says from when, where it used to stop short.
 - Fixed: comparing routes could leave the panel stuck, and blank after a
