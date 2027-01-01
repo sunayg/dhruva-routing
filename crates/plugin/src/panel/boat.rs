@@ -2,6 +2,7 @@
 //! Your boat: a typical one, a motor boat or a polar file.
 
 use super::*;
+use crate::boat_limits::{WAVES_M, WIND_KN};
 use crate::typical::TYPICAL;
 
 const MOTOR: &str = "motor";
@@ -56,6 +57,26 @@ impl Model {
         }
         c.push(caption("note_typical", text::TYPICAL_SPEEDS));
         c.push(quiet("open", text::OPEN_POLAR));
+        if let Some(boat) = env.boats.chosen() {
+            let l = env.boat_limits.of(&boat);
+            c.push(number(
+                "mostWind",
+                text::MOST_WIND,
+                l.most_wind_kn,
+                WIND_KN,
+                Quantity::SpeedKn,
+            ));
+            c.push(number(
+                "highestWaves",
+                text::HIGHEST_WAVES,
+                l.highest_waves_m,
+                WAVES_M,
+                Quantity::HeightM,
+            ));
+        }
+        if env.boat_limits.unreadable {
+            c.push(status("limitsBad", Level::Warning, text::LIMITS_UNREADABLE));
+        }
         if let Some((level, t)) = &self.note {
             c.push(status("note", *level, t));
         }
@@ -87,6 +108,18 @@ impl Model {
                 vec![Effect::ChooseBoat(BoatSpec::Motor {
                     cruise_kn: self.motor_kn,
                 })]
+            }
+            ("mostWind" | "highestWaves", UiAction::SetNumber(v)) if v.is_finite() => {
+                let Some(boat) = env.boats.chosen() else {
+                    return Vec::new();
+                };
+                let mut l = env.boat_limits.of(&boat);
+                if id == "mostWind" {
+                    l.most_wind_kn = v;
+                } else {
+                    l.highest_waves_m = v;
+                }
+                vec![Effect::SaveBoatLimits(boat, l.held())]
             }
             ("open", UiAction::Press) => vec![Effect::PickBoat],
             _ => Vec::new(),

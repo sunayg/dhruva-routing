@@ -5,6 +5,7 @@
 //! builds. Outside a run one thing asks the charts: whether a run would
 //! refuse a place of the plan ([`bad_places`]), a short check or two.
 
+use crate::boat_limits;
 use crate::chart::ChartCalls;
 use crate::drafts::route_draft;
 use crate::fields::{FieldSource, all_winds, wind_choices, winds_at};
@@ -223,6 +224,7 @@ fn env() -> Env {
         areas,
         gps_old: boat.old,
         limits,
+        boat_limits: boat_limits::Kept::load(&StorageFiles),
         routes: ROUTES.with(|r| r.borrow().clone()),
         bad: bad_places(&limits),
     }
@@ -794,6 +796,11 @@ fn press(panel: &str, node: &str, action: UiAction, late: bool) {
             }
             Effect::SaveLimits(l) => {
                 if let Err(e) = l.save(&StorageFiles) {
+                    warn(format!("Cannot keep the limits: {e}"));
+                }
+            }
+            Effect::SaveBoatLimits(boat, l) => {
+                if let Err(e) = boat_limits::save(&StorageFiles, &boat, l) {
                     warn(format!("Cannot keep the limits: {e}"));
                 }
             }

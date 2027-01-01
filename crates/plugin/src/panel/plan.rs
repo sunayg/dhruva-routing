@@ -128,7 +128,7 @@ impl Model {
         if let Some((level, t)) = &self.note {
             c.push(status("note", *level, t));
         }
-        if env.limits.unreadable {
+        if env.limits.unreadable || env.boat_limits.unreadable {
             c.push(status("limitsBad", Level::Warning, text::LIMITS_UNREADABLE));
         }
         column("root", c)

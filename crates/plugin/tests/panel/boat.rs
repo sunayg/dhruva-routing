@@ -2,7 +2,9 @@
 //! The page "Your boat".
 
 use super::*;
+use routing_plugin::boat_limits;
 use routing_plugin::job::BoatSpec;
+use routing_plugin::keep::Files;
 
 fn on_the_page(env: &Env) -> Model {
     let mut m = Model::new();
@@ -125,4 +127,110 @@ fn the_plan_names_the_boat() {
     let t = m.tree(&env);
     assert_eq!(detail(&t, "settings", "boat"), "Catamaran 40 ft");
     assert_eq!(off_of(&t, "find"), None);
+}
+
+fn row_of(t: &Node, id: &str) -> (String, f64, (f64, f64, f64), Quantity) {
+    let UiKind::Number(n) = &find(t, id).unwrap_or_else(|| panic!("no {id}")).kind else {
+        panic!("{id}: a number");
+    };
+    (n.label.clone(), n.value, (n.min, n.max, n.step), n.quantity)
+}
+
+#[test]
+fn every_boat_has_its_two_limits() {
+    let files = MemFiles::new();
+    for b in [
+        BoatSpec::Typical("sail-30".into()),
+        BoatSpec::Motor { cruise_kn: 6.5 },
+        BoatSpec::File("a.pol".into()),
+    ] {
+        let mut env = ready_env();
+        if matches!(b, BoatSpec::File(_)) {
+            env.boats = boats(&files, &["a.pol"]);
+        } else {
+            choose(&mut env, b);
+        }
+        let t = on_the_page(&env).tree(&env);
+        assert_eq!(
+            row_of(&t, "mostWind"),
+            (
+                "Most wind".into(),
+                30.0,
+                (10.0, 60.0, 1.0),
+                Quantity::SpeedKn
+            )
+        );
+        assert_eq!(
+            row_of(&t, "highestWaves"),
+            (
+                "Highest waves".into(),
+                4.0,
+                (0.5, 15.0, 0.5),
+                Quantity::HeightM
+            )
+        );
+    }
+}
+
+#[test]
+fn a_limit_is_saved_for_the_chosen_boat() {
+    let files = MemFiles::new();
+    let mut env = ready_env();
+    let sail = BoatSpec::Typical("sail-30".into());
+    choose(&mut env, sail.clone());
+    let mut m = on_the_page(&env);
+    let fx = m.act(&env, "mostWind", UiAction::SetNumber(22.0));
+    let [Effect::SaveBoatLimits(b, l)] = &fx[..] else {
+        panic!("{fx:?}");
+    };
+    assert_eq!((b, l.most_wind_kn, l.highest_waves_m), (&sail, 22.0, 4.0));
+    boat_limits::save(&files, b, *l).unwrap();
+    env.boat_limits = boat_limits::Kept::load(&files);
+    let fx = m.act(&env, "highestWaves", UiAction::SetNumber(99.0));
+    let [Effect::SaveBoatLimits(_, l)] = &fx[..] else {
+        panic!("{fx:?}");
+    };
+    assert_eq!((l.most_wind_kn, l.highest_waves_m), (22.0, 15.0));
+    assert!(
+        m.act(&env, "mostWind", UiAction::SetNumber(f64::NAN))
+            .is_empty()
+    );
+    assert_eq!(row_of(&m.tree(&env), "mostWind").1, 22.0);
+    // another boat has its own
+    choose(&mut env, BoatSpec::Typical("cat-40".into()));
+    assert_eq!(row_of(&m.tree(&env), "mostWind").1, 30.0);
+}
+
+#[test]
+fn the_limits_are_in_the_request() {
+    let files = MemFiles::new();
+    let mut env = ready_env();
+    choose(&mut env, BoatSpec::Motor { cruise_kn: 6.0 });
+    let l = boat_limits::BoatLimits {
+        most_wind_kn: 25.0,
+        highest_waves_m: 2.5,
+    };
+    boat_limits::save(&files, &env.boats.chosen().unwrap(), l).unwrap();
+    env.boat_limits = boat_limits::Kept::load(&files);
+    let mut m = Model::new();
+    set_to(&mut m, &env);
+    let ComputeRequest::Ready(spec) = request_compute(m.plan(), &env) else {
+        panic!("ready");
+    };
+    assert_eq!(
+        (spec.max_wind_kn, spec.max_waves_m),
+        (Some(25.0), Some(2.5))
+    );
+}
+
+#[test]
+fn unreadable_boat_limits_are_said() {
+    let files = MemFiles::new();
+    files.write("boat-limits.json", b"{nope").unwrap();
+    let mut env = ready_env();
+    env.boat_limits = boat_limits::Kept::load(&files);
+    let said = "Limits could not be read. Using the defaults.";
+    let t = on_the_page(&env).tree(&env);
+    assert_eq!(status_text(&t, "limitsBad"), said);
+    assert_eq!(status_text(&Model::new().tree(&env), "limitsBad"), said);
 }
