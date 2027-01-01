@@ -14,12 +14,33 @@ fn kind_line(r: &Row) -> String {
     }
 }
 
+/// Rows as lines of a form, each opening its page.
+fn form(id: &str, list: Vec<UiRow>) -> Node {
+    rows(id, "", list, None)
+        .hint("opens", "more")
+        .hint("look", "field")
+}
+
+/// A place still to be picked, as a button.
+fn add_place(id: &str, label: &str) -> Node {
+    let kind = UiKind::Position(UiPosition {
+        label: label.to_string(),
+        at: None,
+        name: None,
+    });
+    node(id, kind).hint("look", "add")
+}
+
 impl Model {
     pub(super) fn plan_tree(&self, env: &Env) -> Node {
         let plan = &self.plan;
         let start = start_of(plan, env);
         let mut c = Vec::new();
         let kept = !env.routes.all().is_empty() && !new_trip(plan, env);
+        if let Some(n) = self.cleared {
+            c.push(status("cleared", Level::Info, &text::cleared(n)));
+            c.push(quiet("undo", text::UNDO));
+        }
         // first, where it is seen: Find route below is always in view
         if new_trip(plan, env) {
             self.warned.set(true);
@@ -65,11 +86,13 @@ impl Model {
                 .map(|(i, r)| {
                     let line = env.move_line(env.verdict_of(r));
                     let bad = line.is_some();
-                    let detail = line.unwrap_or_else(|| kind_line(r));
-                    pick_row(&format!("stop{i}"), &r.name(i), vec![words(&detail)], bad)
+                    // as From and To are: what it is, then where
+                    let mut detail = vec![words(&r.name(i))];
+                    detail.extend(line.as_deref().map(words));
+                    pick_row(&format!("stop{i}"), &kind_line(r), detail, bad)
                 })
                 .collect();
-            c.push(rows("stops", text::THEN, list, None).hint("opens", "more"));
+            c.push(form("stops", list));
         }
         let to = position("to", text::TO, plan.to, plan.to_name.as_deref());
         c.push(on_chart(to, plan.to.is_some()));
@@ -77,8 +100,9 @@ impl Model {
             c.push(status("toLand", Level::Warning, &line));
         }
         if plan.to.is_some() && plan.rows.len() < MAX_STOPS {
-            c.push(position("addStop", text::ADD_STOP, None, None));
+            c.push(add_place("addStop", text::ADD_STOP));
         }
+        c.push(line("line"));
         c.push(self.settings_rows(env, no_wind));
         // Find route is greyed out with its reason, not warned about after
         // a press.
@@ -132,7 +156,7 @@ impl Model {
         }));
         list.push(pick_row("limits", text::LIMITS, limits, false));
         let _ = plan;
-        rows("settings", "", list, None).hint("opens", "more")
+        form("settings", list)
     }
 
     pub(super) fn act_plan(&mut self, env: &Env, id: &str, a: UiAction) -> Vec<Effect> {

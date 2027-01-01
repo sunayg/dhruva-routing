@@ -14,7 +14,7 @@ pub const FROM: &str = "From";
 pub const THE_BOAT: &str = "The boat";
 pub const THEN: &str = "Then";
 pub const TO: &str = "To";
-pub const ADD_STOP: &str = "Stop";
+pub const ADD_STOP: &str = "Add stop";
 pub const REMOVE: &str = "Remove";
 pub const LEAVE: &str = "Leave";
 pub const BOAT: &str = "Boat";
@@ -50,6 +50,10 @@ pub fn in_time(min: i64) -> String {
         (h, 0) => format!("In {h} h"),
         (h, m) => format!("In {h} h {m} min"),
     }
+}
+/// The same mid-line, after the time itself.
+pub fn in_time_mid(min: i64) -> String {
+    in_time(min).replacen("In ", "in ", 1)
 }
 pub const AFTER_WIND: &str = "After the wind forecast ends";
 pub const LIMITS: &str = "Limits";
@@ -174,12 +178,21 @@ pub const SAVE_PART: &str = "Save this part";
 pub const IN_DRAFTS: &str = "Waiting for your yes";
 pub const SAVED: &str = "Saved";
 pub fn save_letter(l: char) -> String {
-    format!("Save {l} as route")
+    format!("Save {l}")
 }
 pub const DETAILS: &str = "Details";
 pub const CHANGE: &str = "Change";
 pub const CLEAR: &str = "Clear";
 pub const CLEAR_ALL: &str = "Clear all";
+pub const UNDO: &str = "Undo";
+/// On the plan, after Clear.
+pub fn cleared(n: usize) -> String {
+    if n > 1 {
+        format!("{n} routes cleared")
+    } else {
+        "Route cleared".to_string()
+    }
+}
 pub const REMOVE_THIS: &str = "Remove this route";
 pub fn remove_letter(l: char) -> String {
     format!("Remove {l}")
@@ -197,7 +210,9 @@ pub const FORECAST_ENDS: &str = "Forecast ends";
 pub const TIME: &str = "Time";
 pub const DISTANCE: &str = "Distance";
 /// The list's headings.
-pub const HEADS: &str = "Leave|Arrive about|Time|Top wind";
+pub const HEADS: &str = "Leave|Arrive|Time|Top wind";
+/// The same, before each figure where the columns do not fit.
+pub const WORDS: &str = "Leave|Arrive about||top wind";
 /// In a column that has nothing to say.
 pub const NONE_HERE: &str = "–";
 /// "7 h 5 min"; past two days the minutes say nothing.
@@ -217,21 +232,38 @@ pub fn routes_part_way(n: usize, picked: char) -> String {
     format!("{n} routes, {picked} stops short")
 }
 pub const NOT_PRIMARY: &str = "Not for primary navigation";
+/// Over the list: what every route of it has, then the notice.
+pub fn all_share(what: &[String]) -> String {
+    if what.is_empty() {
+        NOT_PRIMARY.to_string()
+    } else {
+        format!("All: {}. {NOT_PRIMARY}", what.join(", "))
+    }
+}
+/// "4.6 nm", as the app writes it.
+pub fn how_far(nm: f64) -> String {
+    format!("{nm:.1} nm")
+}
+pub fn routes_count(n: usize) -> String {
+    format!("{n} routes")
+}
 pub const OTHER_LIMITS: &str = "Other limits";
-pub const QUICKEST: &str = "quickest";
-pub const ARRIVES_FIRST: &str = "arrives first";
-pub const LEAST_WIND: &str = "least wind";
+pub const QUICKEST: &str = "Quickest";
+pub const ARRIVES_FIRST: &str = "Arrives first";
+pub const LEAST_WIND: &str = "Least wind";
 pub const WAY_CLEAR_SHORT: &str = "way clear";
-pub const WAY_NOT_CHECKED_SHORT: &str = "not checked";
+pub const WAY_NOT_CHECKED_SHORT: &str = "Way not checked";
 pub fn depth_unknown_short(nm: f64) -> String {
-    format!("depth not known for {} nm", whole_nm(nm))
+    format!("Depth not known for {} nm", whole_nm(nm))
 }
 /// A route of the list that stops short, and why: the only cause there is
 /// today is that the wind forecast ends (status `forecast-ended`).
 pub fn stops_short_of(nm: f64) -> String {
-    format!("stops {} nm short, wind forecast ends", whole_nm(nm))
+    format!("Stops {} nm short, wind forecast ends", whole_nm(nm))
 }
-pub const DARK_SHORT: &str = "arrives in the dark";
+pub const DARK_BOTH: &str = "Leaves and arrives in the dark";
+/// Mid-line, of one stop.
+pub const DARK_AT_STOP: &str = "arrives in the dark";
 pub fn wind_named(name: &str) -> String {
     format!("Wind {name}")
 }
@@ -484,15 +516,11 @@ pub fn night_departure(name: &str) -> String {
 pub fn legs_past(first: usize, last: usize) -> String {
     format!("Legs {first}–{last} past forecast")
 }
-/// A saved route's name, from what the trip's ends are called.
-pub fn route_between(from: &str, to: &str) -> String {
-    format!("{from} to {to}")
-}
-pub fn route_to(to: &str) -> String {
-    format!("Weather route to {to}")
-}
-pub fn route_from(from: &str) -> String {
-    format!("Weather route from {from}")
+/// A saved route's name: "To Cowes, Fri 06:00 UTC".
+pub fn route_to(to: &str, leaving_ms: i64) -> String {
+    let day = crate::progress::day_name(leaving_ms);
+    let min = leaving_ms.div_euclid(60_000).rem_euclid(24 * 60);
+    format!("To {to}, {day} {:02}:{:02} UTC", min / 60, min % 60)
 }
 /// A nameless end, to the whole minute: "50°45′N 1°18′W".
 pub fn whole_minutes(lat_deg: f64, lon_deg: f64) -> String {
@@ -566,6 +594,28 @@ pub fn forecast_name_day(model: &str, day: &str, hour: i64) -> String {
     format!("{} {day} {hour:02}Z", short_model(model))
 }
 
+/// A side of a forecast's area.
+#[derive(Clone, Copy, Debug)]
+pub enum Edge {
+    North,
+    South,
+    East,
+    West,
+}
+
+/// "ICON 06Z, north to 42°N": two areas of one run, told apart.
+pub fn area_to(name: &str, edge: Edge, deg: f64) -> String {
+    let (side, plus, minus) = match edge {
+        Edge::North => ("north", 'N', 'S'),
+        Edge::South => ("south", 'N', 'S'),
+        Edge::East => ("east", 'E', 'W'),
+        Edge::West => ("west", 'E', 'W'),
+    };
+    let at = deg.round();
+    let half = if at < 0.0 { minus } else { plus };
+    format!("{name}, {side} to {}°{half}", at.abs())
+}
+
 /// Words, not counting the "·" separators and "›".
 pub fn word_count(s: &str) -> usize {
     s.split_whitespace()
@@ -608,6 +658,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("WIND_UNTIL", WIND_UNTIL),
         c("LEAVE_BEFORE_WIND_ENDS", LEAVE_BEFORE_WIND_ENDS),
         ("in_time", in_time(200)),
+        ("in_time_mid", in_time_mid(200)),
         c("AFTER_WIND", AFTER_WIND),
         c("LIMITS", LIMITS),
         c("CHART_DEPTH", CHART_DEPTH),
@@ -681,6 +732,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("CHANGE", CHANGE),
         c("CLEAR", CLEAR),
         c("CLEAR_ALL", CLEAR_ALL),
+        c("UNDO", UNDO),
         c("REMOVE_THIS", REMOVE_THIS),
         c("FIND_AGAIN", FIND_AGAIN),
         c("FIND_ALL_AGAIN", FIND_ALL_AGAIN),
@@ -690,6 +742,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("TIME", TIME),
         c("DISTANCE", DISTANCE),
         c("HEADS", HEADS),
+        c("WORDS", WORDS),
         c("NONE_HERE", NONE_HERE),
         ("routes_arrive", routes_arrive(4, 'A')),
         c("ROUTE_PART_WAY", ROUTE_PART_WAY),
@@ -700,7 +753,8 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("LEAST_WIND", LEAST_WIND),
         c("WAY_CLEAR_SHORT", WAY_CLEAR_SHORT),
         c("WAY_NOT_CHECKED_SHORT", WAY_NOT_CHECKED_SHORT),
-        c("DARK_SHORT", DARK_SHORT),
+        c("DARK_BOTH", DARK_BOTH),
+        c("DARK_AT_STOP", DARK_AT_STOP),
         c("THAT_PLACE", THAT_PLACE),
         c("WIND_ENDS_FIRST", WIND_ENDS_FIRST),
         c("USES_HAND_WIND", USES_HAND_WIND),
@@ -738,9 +792,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("stops_short_of", stops_short_of(7.0)),
         ("wind_named", wind_named("ICON 06Z")),
         ("stops_short", stops_short(7.0, "Roscoff")),
-        ("route_between", route_between("Cowes", "Yarmouth")),
-        ("route_to", route_to("Yarmouth")),
-        ("route_from", route_from("Cowes")),
+        ("route_to", route_to("Yarmouth", 0)),
         ("whole_minutes", whole_minutes(50.75, -1.3)),
         ("apart", APART[0].to_string()),
         ("find_more", find_more(4)),
@@ -856,7 +908,14 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("hours_min", hours_min(7, 28)),
         ("forecast_name", forecast_name("GFS 0.25°", 6)),
         ("finding_route", finding_route(2, 4)),
+        ("routes_count", routes_count(5)),
+        ("how_far", how_far(4.6)),
+        (
+            "all_share",
+            all_share(&[how_far(4.6), WAY_CLEAR_SHORT.to_string()]),
+        ),
         ("routes_found", routes_found(4)),
+        ("area_to", area_to("GFS 06Z", Edge::North, 42.0)),
         (
             "forecast_name_day",
             forecast_name_day("GFS 0.25°", "Wed", 6),

@@ -169,3 +169,66 @@ fn every_page_asks_to_be_on_the_chart_only_while_open() {
         below(page, t);
     }
 }
+
+/// Every page, the routes' own too.
+fn pages_and_routes() -> Vec<(&'static str, Node)> {
+    let mut out = every_page();
+    let env = result::env_of(2);
+    let mut m = result::shown();
+    out.push(("list", m.tree(&env)));
+    m.act(&env, "details", UiAction::Press);
+    out.push(("details", m.tree(&env)));
+    let one = result::env_of(1);
+    let mut m = result::shown();
+    out.push(("one route", m.tree(&one)));
+    m.act(&one, "more", UiAction::PickRow("compare".into()));
+    out.push(("compare", m.tree(&one)));
+    let mut saved = ready_env();
+    let mut f = one.routes.all()[0].clone();
+    f.saved = true;
+    saved.routes.add(f).unwrap();
+    out.push(("saved", result::shown().tree(&saved)));
+    out
+}
+
+fn each(n: &Node, f: &mut dyn FnMut(&Node)) {
+    f(n);
+    n.children.iter().for_each(|c| each(c, f));
+}
+
+fn hinted(n: &Node, name: &str, value: &str) -> bool {
+    n.hints.iter().any(|(k, v)| k == name && v == value)
+}
+
+/// The app draws the way back in its header, deleting in red, what is done
+/// as done, and lines that are only facts as nothing to press.
+#[test]
+fn hints_say_what_each_thing_is() {
+    let facts = ["caption", "figures", "stopsat", "wind", "hourrows", "times"];
+    let mut seen = std::collections::BTreeSet::new();
+    for (page, t) in pages_and_routes() {
+        each(&t, &mut |n| match &n.kind {
+            UiKind::Button(b) if n.id == "back" => {
+                assert!(hinted(n, "nav", "back"), "{page}: {}", b.label);
+                seen.insert("back");
+            }
+            UiKind::Button(b) if n.id == "rm" || n.id.starts_with("remove") => {
+                assert!(matches!(b.style, ButtonStyle::Danger), "{page}: {}", n.id);
+                seen.insert("delete");
+            }
+            UiKind::Button(b) if b.label == "Saved" => {
+                assert!(hinted(n, "look", "done"), "{page}");
+                seen.insert("done");
+            }
+            UiKind::Rows(_) => {
+                let fact = facts.contains(&base(&n.id));
+                assert_eq!(hinted(n, "look", "facts"), fact, "{page}: {}", n.id);
+                if fact {
+                    seen.insert("facts");
+                }
+            }
+            _ => {}
+        });
+    }
+    assert_eq!(seen.len(), 4, "{seen:?}");
+}

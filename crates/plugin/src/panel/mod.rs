@@ -24,6 +24,7 @@ mod running;
 mod stop;
 mod wind;
 
+use crate::fields::covers;
 use crate::job::{
     BatchSpec, BoatSpec, ForecastInfo, Pos, RunSpec, SideSpec, Summary, WaypointSpec, WindSpec,
 };
@@ -33,10 +34,12 @@ use crate::limits::Limits;
 use crate::routes::{Found, MAX_ROUTES, Routes};
 use crate::text;
 use crate::verdict::Verdict;
+use dhruva_plugin_sdk::dhruva::plugin::fields::Bbox;
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::LatLon as GeoLatLon;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 86_400_000;
@@ -67,6 +70,8 @@ pub struct Env {
     /// Those that cover where the routes found start, whenever they are
     /// for: the boat or the plan's From may be elsewhere by now.
     pub route_winds: Vec<ForecastInfo>,
+    /// Where each of these forecasts has wind, by its field id.
+    pub areas: BTreeMap<String, Bbox>,
     /// A fix came, but it is too old to be the boat's position.
     pub gps_old: bool,
     pub limits: Limits,
@@ -88,6 +93,7 @@ impl Env {
             forecasts: Vec::new(),
             other_times: Vec::new(),
             route_winds: Vec::new(),
+            areas: BTreeMap::new(),
             gps_old: false,
             limits: Limits::default(),
             routes: Routes::default(),
@@ -103,6 +109,51 @@ impl Env {
     /// Every forecast that covers the start, whenever it is for.
     fn all_winds(&self) -> impl Iterator<Item = &ForecastInfo> {
         self.forecasts.iter().chain(&self.other_times)
+    }
+
+    /// The forecast to use for `f`'s run on a trip by these places: of the
+    /// same model and run, one whose area has them all, and the leaving time
+    /// too if any of them has that. None: there is no such choice.
+    fn covering(&self, f: &ForecastInfo, places: &[Pos]) -> Option<&ForecastInfo> {
+        let same: Vec<&ForecastInfo> = self
+            .all_winds()
+            .filter(|x| x.model == f.model && x.run_time_ms == f.run_time_ms)
+            .collect();
+        if same.len() < 2 || places.is_empty() {
+            return None;
+        }
+        let in_time = |x: &ForecastInfo| self.forecasts.iter().any(|y| y.field_id == x.field_id);
+        let any_in_time = same.iter().any(|x| in_time(x));
+        let size = |a: &Bbox| (a.north_deg - a.south_deg) * (a.east_deg - a.west_deg);
+        same.into_iter()
+            .filter(|x| !any_in_time || in_time(x))
+            .filter_map(|x| {
+                let area = self.areas.get(&x.field_id)?;
+                places
+                    .iter()
+                    .all(|p| {
+                        let at = GeoLatLon {
+                            lat_deg: p.lat_deg,
+                            lon_deg: p.lon_deg,
+                        };
+                        covers(area, at)
+                    })
+                    .then_some((x, size(area)))
+            })
+            // the one that goes furthest, then the biggest
+            .max_by(|a, b| (a.0.last_valid_ms.cmp(&b.0.last_valid_ms)).then(a.1.total_cmp(&b.1)))
+            .map(|x| x.0)
+    }
+
+    /// The forecasts to list for a trip: one for each run that one area of
+    /// it covers, and each of those that none covers.
+    fn listed_winds(&self, places: &[Pos]) -> Vec<&ForecastInfo> {
+        self.all_winds()
+            .filter(|f| {
+                self.covering(f, places)
+                    .is_none_or(|c| c.field_id == f.field_id)
+            })
+            .collect()
     }
 
     fn verdict(&self, at: Pos) -> Verdict {
@@ -283,12 +334,16 @@ impl WindId {
     }
 }
 
-/// The plan as kept while a run goes, in case it is cut short.
+/// The plan as kept in the folder: it is there after a restart, and after a
+/// run that was cut short.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedPlan {
     plan: Plan,
     /// The forecast the person picked.
     wind: Option<WindId>,
+    /// The person was at the plan or one of its pages, not at the routes.
+    #[serde(default)]
+    planning: bool,
 }
 
 /// What Find route asks for.
@@ -317,16 +372,19 @@ enum Wind<'a> {
 
 fn wind_of<'a>(plan: &Plan, env: &'a Env) -> Wind<'a> {
     let calm = || if env.motor() { Wind::Calm } else { Wind::Needs };
+    let places = places_of(plan, env);
+    // of one run, the area that has the whole trip
+    let best = |f| env.covering(f, &places).unwrap_or(f);
     match &plan.wind {
         WindPick::Hand => Wind::Hand,
         WindPick::None => calm(),
         // one that only covers another time is not gone
-        WindPick::Field(id) => match env.forecasts.iter().find(|f| &f.field_id == id) {
-            Some(f) => Wind::Forecast(f),
-            None if env.other_times.iter().any(|f| &f.field_id == id) => Wind::NotThen,
+        WindPick::Field(id) => match env.all_winds().find(|f| &f.field_id == id).map(best) {
+            Some(f) if env.forecasts.iter().any(|x| x.field_id == f.field_id) => Wind::Forecast(f),
+            Some(_) => Wind::NotThen,
             None => Wind::Gone,
         },
-        WindPick::Auto => match env.forecasts.first() {
+        WindPick::Auto => match env.forecasts.first().map(best) {
             Some(f) => Wind::Forecast(f),
             None if !env.other_times.is_empty() => Wind::NotThen,
             None => calm(),
@@ -338,31 +396,86 @@ fn wind_of<'a>(plan: &Plan, env: &'a Env) -> Wind<'a> {
 fn wind_ends_ms(plan: &Plan, env: &Env) -> Option<i64> {
     match &plan.wind {
         WindPick::Hand | WindPick::None => None,
-        WindPick::Field(id) => env
-            .all_winds()
-            .find(|f| &f.field_id == id)
-            .map(|f| f.last_valid_ms),
+        WindPick::Field(id) => env.all_winds().find(|f| &f.field_id == id).map(|f| {
+            env.covering(f, &places_of(plan, env))
+                .unwrap_or(f)
+                .last_valid_ms
+        }),
         WindPick::Auto => env.all_winds().map(|f| f.last_valid_ms).max(),
     }
 }
 
 /// "ICON 06Z" for each forecast; with the day when two would be alike.
-fn forecast_names(list: &[&ForecastInfo]) -> Vec<String> {
+fn forecast_names(list: &[&ForecastInfo], areas: &BTreeMap<String, Bbox>) -> Vec<String> {
     let hour = |f: &ForecastInfo| f.run_time_ms.rem_euclid(DAY_MS) / HOUR_MS;
     let plain: Vec<String> = list
         .iter()
         .map(|f| text::forecast_name(&f.model, hour(f)))
         .collect();
-    list.iter()
+    let names: Vec<String> = list
+        .iter()
         .zip(&plain)
         .map(|(f, p)| {
-            if plain.iter().filter(|q| *q == p).count() > 1 {
+            let other_run =
+                |(x, q): (&&ForecastInfo, &String)| q == p && x.run_time_ms != f.run_time_ms;
+            if list.iter().zip(&plain).any(other_run) {
                 let day = crate::progress::day_name(f.run_time_ms);
                 text::forecast_name_day(&f.model, day, hour(f))
             } else {
                 p.clone()
             }
         })
+        .collect();
+    // Still alike: the same run over two areas. Say where they differ.
+    list.iter()
+        .zip(&names)
+        .map(|(f, name)| {
+            let alike: Vec<&Bbox> = list
+                .iter()
+                .zip(&names)
+                .filter(|(_, n)| *n == name)
+                .filter_map(|(x, _)| areas.get(&x.field_id))
+                .collect();
+            match areas.get(&f.field_id).zip(widest_edge(&alike)) {
+                Some((a, (edge, of))) => text::area_to(name, edge, of(a)),
+                None => name.clone(),
+            }
+        })
+        .collect()
+}
+
+type EdgeOf = fn(&Bbox) -> f64;
+
+/// The edge in which these areas differ most. None: they do not.
+fn widest_edge(areas: &[&Bbox]) -> Option<(text::Edge, EdgeOf)> {
+    let edges: [(text::Edge, EdgeOf); 4] = [
+        (text::Edge::North, |a| a.north_deg),
+        (text::Edge::South, |a| a.south_deg),
+        (text::Edge::East, |a| a.east_deg),
+        (text::Edge::West, |a| a.west_deg),
+    ];
+    let spread = |of: EdgeOf| {
+        let at = areas.iter().map(|a| of(a));
+        let max = at.clone().fold(f64::NEG_INFINITY, f64::max);
+        max - at.fold(f64::INFINITY, f64::min)
+    };
+    let widest = edges.into_iter().reduce(|best, e| {
+        if spread(e.1) > spread(best.1) {
+            e
+        } else {
+            best
+        }
+    })?;
+    (spread(widest.1) > 0.0).then_some(widest)
+}
+
+/// Every place of the trip as planned: where a forecast has to have wind.
+fn places_of(plan: &Plan, env: &Env) -> Vec<Pos> {
+    let rows = plan.rows.iter().flat_map(|r| [Some(r.at), r.b]);
+    [start_of(plan, env), plan.to]
+        .into_iter()
+        .chain(rows)
+        .flatten()
         .collect()
 }
 
@@ -613,8 +726,10 @@ pub enum Effect {
     Remove(char),
     /// Propose the route as a draft.
     Save(char),
-    /// Take the run off the chart.
+    /// Take the routes off the chart.
     Clear,
+    /// Bring back what the last Clear took.
+    Unclear,
     /// Keep the Isochrones switch like this, and draw by it.
     Isochrones(bool),
 }
@@ -623,6 +738,8 @@ pub struct Model {
     plan: Plan,
     view: View,
     note: Option<(Level, String)>,
+    /// How many routes the press just before cleared: Undo is offered.
+    cleared: Option<usize>,
     motor_kn: f64,
     /// Which of [`GAPS_H`] is picked for comparing.
     every: usize,
@@ -707,9 +824,10 @@ fn quiet(id: &str, label: &str) -> Node {
     btn(id, label, ButtonStyle::Normal).hint("look", "quiet")
 }
 
-/// The page's title, which goes back to the plan.
+/// The page's title, which goes back to the plan. The hint lets the app draw
+/// it as its own way back, in the header.
 fn back(title: &str) -> Node {
-    quiet("back", &text::back(title))
+    quiet("back", &text::back(title)).hint("nav", "back")
 }
 
 /// A button that saves the picked route. The hint lets the app save at once
@@ -722,7 +840,11 @@ fn save_btn(label: &str, style: ButtonStyle) -> Node {
 fn sent(f: &Found) -> Option<Node> {
     if f.saved {
         // off: there is nothing left to do
-        Some(btn("save", text::SAVED, ButtonStyle::Normal).off(""))
+        Some(
+            btn("save", text::SAVED, ButtonStyle::Normal)
+                .off("")
+                .hint("look", "done"),
+        )
     } else {
         f.draft
             .is_some()
@@ -798,16 +920,39 @@ fn rows(id: &str, label: &str, list: Vec<UiRow>, selected: Option<String>) -> No
     )
 }
 
+/// Behind the header's ⋯: for what is seldom pressed.
+fn more(n: Node) -> Node {
+    n.hint("nav", "more")
+}
+
+/// A line between two parts of a page.
+fn line(id: &str) -> Node {
+    node(id, UiKind::Divider)
+}
+
+/// Lines that only tell: there is nothing to press.
+fn facts(id: &str, label: &str, list: Vec<UiRow>) -> Node {
+    rows(id, label, list, None).hint("look", "facts")
+}
+
 fn words(s: &str) -> Cell {
     Cell::Text(s.to_string())
 }
 
 impl Model {
+    /// Clear: the plan again, with Undo over it.
+    fn clear_routes(&mut self, env: &Env) -> Vec<Effect> {
+        self.view = View::Plan;
+        self.cleared = Some(env.routes.all().len());
+        vec![Effect::Clear]
+    }
+
     pub fn new() -> Model {
         Model {
             plan: Plan::default(),
             view: View::Plan,
             note: None,
+            cleared: None,
             motor_kn: MOTOR_KN,
             every: 1,
             isochrones: true,
@@ -866,6 +1011,7 @@ impl Model {
         self.plan.to_name = clean_name(name);
         self.plan.rows.clear();
         self.note = None;
+        self.cleared = None;
         self.view = View::Plan;
     }
 
@@ -877,6 +1023,11 @@ impl Model {
         if self.plan.to.is_none() {
             self.restore(run);
         }
+        self.kept_plan(env)
+    }
+
+    /// The plan as it is, to keep.
+    pub fn kept_plan(&self, env: &Env) -> SavedPlan {
         let wind = match &self.plan.wind {
             WindPick::Field(id) => env.all_winds().find(|f| &f.field_id == id),
             _ => None,
@@ -888,13 +1039,20 @@ impl Model {
                 model: f.model.clone(),
                 run_time_ms: f.run_time_ms,
             }),
+            planning: matches!(
+                self.view,
+                View::Plan | View::Leave | View::Boat | View::Wind | View::Limits | View::Stop(_)
+            ),
         }
     }
 
-    /// The plan of a run that was cut short. `winds`: every forecast there
+    /// The plan as it was before the app was closed. `winds`: every forecast there
     /// is, to find the picked one under the id it has now.
     pub fn restore_plan(&mut self, saved: SavedPlan, winds: &[ForecastInfo]) {
         self.plan = saved.plan;
+        if saved.planning {
+            self.view = View::Plan;
+        }
         if let WindPick::Field(id) = &mut self.plan.wind {
             let now = winds
                 .iter()
@@ -1099,8 +1257,18 @@ impl Model {
         if self.is_running() {
             return Vec::new();
         }
-        // a note goes at the next change
+        // a note goes at the next change, and so does Undo
         self.note = None;
+        let cleared = self.cleared.take();
+        if id == "undo" {
+            return match cleared {
+                Some(_) if env.routes.all().is_empty() => {
+                    self.view = View::Results;
+                    vec![Effect::Unclear]
+                }
+                _ => Vec::new(),
+            };
+        }
         if id == "back" || id == "done" {
             self.view = match self.view {
                 View::Details(_) | View::Compare => View::Results,

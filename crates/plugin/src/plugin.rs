@@ -15,7 +15,7 @@ use crate::keep::{self, Boats, Files};
 use crate::layers::{self as lay, limit_features, picture, place_features, routes_buttons};
 use crate::limits::{Limits, run_min_depth_m};
 use crate::offers;
-use crate::panel::{Effect, Env, Miss, Model};
+use crate::panel::{Effect, Env, Miss, Model, SavedPlan};
 use crate::routes::{Found, Routes};
 use crate::state::ResultState;
 use crate::text;
@@ -25,6 +25,7 @@ use dhruva_plugin_sdk::dhruva::plugin::chart_query as wit;
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::LatLon as GeoLatLon;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 fn warn(text: String) {
@@ -52,8 +53,14 @@ thread_local! {
     static DRAWN: RefCell<Option<(Routes, Vec<Front>)>> = const { RefCell::new(None) };
     /// Presses a job took that wait for its end, in order.
     static LATE: RefCell<Vec<PanelPress>> = const { RefCell::new(Vec::new()) };
+    /// What the last Clear took, for Undo.
+    static CLEARED: RefCell<Option<(Routes, Fronts, ResultState)>> = const { RefCell::new(None) };
+    /// The plan as the folder has it, so it is written only when it changes.
+    static KEPT_PLAN: RefCell<Option<SavedPlan>> = const { RefCell::new(None) };
     /// What the charts said of the places picked.
     static CHECKER: RefCell<Checker> = RefCell::new(Checker::default());
+    /// The panel as last drawn knew where the boat is.
+    static DRAWN_WITH_BOAT: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(feature = "test-probe")]
@@ -97,6 +104,14 @@ fn pos_of(p: LatLon) -> Pos {
     Pos {
         lat_deg: p.lat_deg,
         lon_deg: p.lon_deg,
+    }
+}
+
+fn gps_fix(f: FixData) -> gps::Fix {
+    gps::Fix {
+        at: pos_of(f.at),
+        utc_ms: f.utc_ms,
+        simulated: f.simulated,
     }
 }
 
@@ -151,11 +166,7 @@ fn list_winds() -> Result<Vec<fields::FieldInfo>, HostError> {
 /// What the panel needs now: the boat, the boats kept and the forecasts
 /// that cover the start. Best effort: a refusal is "none".
 fn env() -> Env {
-    let fix = patiently(nav::latest_fix).ok().flatten().map(|f| gps::Fix {
-        at: pos_of(f.at),
-        utc_ms: f.utc_ms,
-        simulated: f.simulated,
-    });
+    let fix = patiently(nav::latest_fix).ok().flatten().map(gps_fix);
     // An old fix is not the boat's position, and only a simulated fix
     // brings its own clock (the engine keeps the last fix after a loss).
     let boat = gps::boat_and_now(fix, now_ms());
@@ -172,8 +183,10 @@ fn env() -> Env {
     let leave = MODEL.with(|m| m.borrow().plan().leave_ms).unwrap_or(now);
     let (mut forecasts, mut other_times) = (Vec::new(), Vec::new());
     let mut route_winds = Vec::new();
+    let mut areas = BTreeMap::new();
     let began = ROUTES.with(|r| r.borrow().picked().map(|f| f.spec.start));
     if let (Some(at), Ok(list)) = (start, list_winds()) {
+        areas = list.iter().map(|f| (f.id.clone(), f.area)).collect();
         forecasts = wind_choices(&list, at, leave)
             .iter()
             .map(ForecastInfo::from)
@@ -207,6 +220,7 @@ fn env() -> Env {
         forecasts,
         other_times,
         route_winds,
+        areas,
         gps_old: boat.old,
         limits,
         routes: ROUTES.with(|r| r.borrow().clone()),
@@ -236,8 +250,9 @@ fn bad_places(limits: &Limits) -> Vec<(Pos, Verdict)> {
 
 fn set_panel(env: &Env) {
     let tree = MODEL.with(|m| m.borrow().tree(env)).flatten();
-    if let Err(e) = patiently(|| ui::set_panel(offers::PANEL, &tree)) {
-        warn(format!("Cannot set the panel: {e:?}"));
+    match patiently(|| ui::set_panel(offers::PANEL, &tree)) {
+        Ok(()) => DRAWN_WITH_BOAT.set(env.boat_fix.is_some()),
+        Err(e) => warn(format!("Cannot set the panel: {e:?}")),
     }
 }
 
@@ -430,6 +445,31 @@ fn keep_routes() {
     if let Err(e) = kept {
         warn(format!("Cannot keep the isochrones: {e}"));
     }
+}
+
+/// Keeps the plan in the folder: From, To and the stops are still there
+/// after a restart.
+fn keep_plan(env: &Env) {
+    let plan = MODEL.with(|m| m.borrow().kept_plan(env));
+    KEPT_PLAN.with(|k| {
+        let mut k = k.borrow_mut();
+        if k.as_ref() != Some(&plan) {
+            keep::save_plan(&StorageFiles, &plan);
+            *k = Some(plan);
+        }
+    });
+}
+
+/// Undo after Clear: the routes as they were, with their lines.
+fn unclear() {
+    let Some((routes, fronts, state)) = CLEARED.with(|c| c.borrow_mut().take()) else {
+        return;
+    };
+    ROUTES.with(|r| *r.borrow_mut() = routes);
+    FRONTS.with(|f| *f.borrow_mut() = fronts.unsaved());
+    STATE.with(|s| *s.borrow_mut() = state);
+    keep_routes();
+    show_routes();
 }
 
 fn clear_all() {
@@ -708,6 +748,7 @@ fn route_here(command: &str, action: UiAction, late: bool) {
     // a run's panel is the run's to draw
     if !MODEL.with(|m| m.borrow().is_running()) {
         let env = env();
+        keep_plan(&env);
         set_panel(&env);
         show_limits(&env);
     }
@@ -762,13 +803,20 @@ fn press(panel: &str, node: &str, action: UiAction, late: bool) {
                 show_routes();
             }
             Effect::Clear => {
-                keep::drop_plan(&StorageFiles);
+                let was = (
+                    ROUTES.with(|r| r.borrow().clone()),
+                    FRONTS.with(|f| f.borrow().clone()),
+                    STATE.with(|s| s.borrow().clone()),
+                );
+                CLEARED.with(|c| *c.borrow_mut() = Some(was));
                 clear_all();
             }
+            Effect::Unclear => unclear(),
         }
     }
     // as things are after the press: the boat, the places, the wind
     let env = self::env();
+    keep_plan(&env);
     set_panel(&env);
     show_limits(&env);
 }
@@ -794,7 +842,7 @@ impl Guest for Routing {
         if picked {
             MODEL.with(|m| m.borrow_mut().show_routes());
         }
-        // The plan of a run that never ended is still wanted.
+        // From, To and the stops are as they were left.
         if let Some(saved) = keep::load_plan(&files) {
             let winds: Vec<ForecastInfo> = list_winds()
                 .map(|l| all_winds(&l).iter().map(ForecastInfo::from).collect())
@@ -816,14 +864,24 @@ impl Guest for Routing {
         Ok(offers::offers())
     }
 
-    // A draft was approved, dismissed or ran out.
     fn on_event(e: Event) {
-        let Event::DraftResult(d) = e else {
-            return;
-        };
-        if ROUTES.with(|r| r.borrow_mut().draft_answered(&d.draft, d.approved)) {
-            keep_routes();
-            set_panel(&env());
+        match e {
+            // A draft was approved, dismissed or ran out.
+            Event::DraftResult(d) => {
+                if ROUTES.with(|r| r.borrow_mut().draft_answered(&d.draft, d.approved)) {
+                    keep_routes();
+                    set_panel(&env());
+                }
+            }
+            // Fixes come every second: only the first good one after a panel
+            // drawn without the boat (at a restart, say) draws it again.
+            Event::Fix(f)
+                if !DRAWN_WITH_BOAT.get()
+                    && gps::boat_and_now(Some(gps_fix(f)), now_ms()).at.is_some() =>
+            {
+                show_all();
+            }
+            _ => {}
         }
     }
 
@@ -865,8 +923,8 @@ impl Guest for Routing {
                     serde_json::from_str::<BatchSpec>(spec).map_or_else(|_| Vec::new(), |b| b.runs);
                 if let Some(first) = runs.first() {
                     let env = env();
-                    let plan = MODEL.with(|m| m.borrow_mut().plan_to_keep(&env, first));
-                    keep::save_plan(&StorageFiles, &plan);
+                    MODEL.with(|m| m.borrow_mut().plan_to_keep(&env, first));
+                    keep_plan(&env);
                 }
                 // while it runs the marks are the plan's
                 show_limits(&env());
@@ -889,7 +947,6 @@ impl Guest for Routing {
                     }
                 });
                 keep::clear_running(&StorageFiles);
-                keep::drop_plan(&StorageFiles);
                 let (mut misses, mut cancelled) = (Vec::new(), false);
                 let answer = match result {
                     Ok(batch) => {

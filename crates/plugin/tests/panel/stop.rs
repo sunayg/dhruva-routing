@@ -85,8 +85,8 @@ fn the_plan_says_what_each_stop_is() {
     m.act(&env, "stay", UiAction::SetNumber(12.0));
     m.act(&env, "back", UiAction::Press);
     let t = m.tree(&env);
-    assert_eq!(row_of(&t, "stops", "stop0").title, "Stop 1");
-    assert_eq!(detail(&t, "stops", "stop0"), "Stop here, 12 h");
+    assert_eq!(row_of(&t, "stops", "stop0").title, "Stop here, 12 h");
+    assert_eq!(detail(&t, "stops", "stop0"), "Stop 1");
 }
 
 #[test]

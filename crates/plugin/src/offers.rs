@@ -69,9 +69,13 @@ pub fn offers() -> Offers {
             },
         ],
         settings_schema: None,
-        // Told when a field the run read is replaced or dropped, and what
-        // became of a draft.
-        wants: vec![EventKind::FieldsChanged, EventKind::DraftResult],
+        // Told when a field the run read is replaced or dropped, what became
+        // of a draft, and where the boat is (for a panel drawn without it).
+        wants: vec![
+            EventKind::FieldsChanged,
+            EventKind::DraftResult,
+            EventKind::Fix,
+        ],
     };
     // Test commands live in the `test-probe` component only.
     #[cfg(feature = "test-probe")]

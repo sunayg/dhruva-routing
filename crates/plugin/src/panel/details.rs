@@ -53,6 +53,10 @@ pub(super) fn arrives_dark(s: &Summary) -> bool {
         .is_some_and(|at| dark_at(s, "night-arrival", at))
 }
 
+pub(super) fn leaves_dark(s: &Summary) -> bool {
+    dark_at(s, "night-departure", s.departure_ms)
+}
+
 /// Warnings as lines. Those that hold a time are said without it, and those
 /// the check line already says are left out.
 fn warning_lines(s: &Summary) -> Vec<String> {
@@ -60,6 +64,8 @@ fn warning_lines(s: &Summary) -> Vec<String> {
     for w in &s.warnings {
         let line = match w.code.as_str() {
             "depth-not-checked" | "night-arrival" | "route-hits-hazard" => continue,
+            // said with the arrival, in one line
+            "night-departure" if leaves_dark(s) => continue,
             "night-departure" => text::LEAVES_DARK.to_string(),
             "legs-past-forecast" => text::PAST_FORECAST.to_string(),
             _ => w.text.clone(),
@@ -78,8 +84,10 @@ fn figure(id: &str, title: &str, value: Cell) -> UiRow {
     }
 }
 
-/// `leave`: say when it leaves too.
-fn figures(s: &Summary, leave: bool) -> Node {
+/// `leave`: say when it leaves too. The id is new for each route found, so
+/// that the app brings each into view once.
+fn figures(f: &Found, leave: bool) -> Node {
+    let s = &f.summary;
     let real_ms = s
         .arrival_ms
         .or_else(|| s.route.last().map(|p| p.time_ms))
@@ -103,7 +111,9 @@ fn figures(s: &Summary, leave: bool) -> Node {
     if leave {
         list.insert(0, figure("leave", text::LEAVE, Cell::Time(s.departure_ms)));
     }
-    rows("figures", "", list, None).hint("look", "big")
+    facts(&format!("figures#{}{}", f.found_ms, f.letter), "", list)
+        .hint("look", "big")
+        .hint("fit", crate::layers::ROUTE)
 }
 
 /// The stops the route reaches, when it gets there and when it leaves.
@@ -126,7 +136,7 @@ fn stops_at(s: &Summary) -> Option<Node> {
                 Cell::Time((p.time_ms + stay_s * 1000).max(round_5_min(p.time_ms))),
             ];
             if dark_at(s, "night-arrival", p.time_ms) {
-                detail.push(words(text::DARK_SHORT));
+                detail.push(words(text::DARK_AT_STOP));
             }
             let name = p.name.clone().unwrap_or_else(|| text::default_stop(i + 1));
             UiRow {
@@ -135,7 +145,7 @@ fn stops_at(s: &Summary) -> Option<Node> {
             }
         })
         .collect();
-    (!list.is_empty()).then(|| rows("stopsat", "", list, None))
+    (!list.is_empty()).then(|| facts("stopsat", "", list))
 }
 
 /// Strongest wind, and the wind the route was found with.
@@ -175,7 +185,7 @@ fn wind_facts(f: &Found) -> Option<Node> {
         value: Some(words(&f.wind)),
         ..pick_row("used", text::WIND_USED, detail, false)
     };
-    Some(rows("wind", "", vec![strongest, used], None))
+    Some(facts("wind", "", vec![strongest, used]))
 }
 
 /// A row about every two hours: how the boat sails, the wind and its speed.
@@ -244,7 +254,7 @@ impl Model {
             c.push(status("newer", Level::Warning, text::NEWER_WIND));
             c.push(caption("older", text::USED_OLDER));
         }
-        c.push(figures(s, of_many));
+        c.push(figures(f, of_many));
         // a way checked and clear is not a warning: small print, with no
         // sign or bold, which a status has
         let line = text::way_line(&s.way);
@@ -266,8 +276,14 @@ impl Model {
         } else if !s.wind_looked_at {
             c.push(status("nowindused", Level::Warning, text::WIND_NOT_LOOKED));
         }
-        if short.is_none() && arrives_dark(s) {
-            c.push(status("dark", Level::Warning, text::ARRIVES_DARK));
+        let dark = match (leaves_dark(s), short.is_none() && arrives_dark(s)) {
+            (true, true) => Some(text::DARK_BOTH),
+            (true, false) => Some(text::LEAVES_DARK),
+            (false, true) => Some(text::ARRIVES_DARK),
+            (false, false) => None,
+        };
+        if let Some(words) = dark {
+            c.push(status("dark", Level::Warning, words));
         }
         let warnings = warning_lines(s);
         // a note said above is not said twice
@@ -275,25 +291,26 @@ impl Model {
         for (i, line) in more.enumerate() {
             c.push(status(&format!("warn{i}"), Level::Warning, line));
         }
-        // in sight, so above the facts and the long table
-        if env.lined.contains(&f.letter) {
-            c.push(self.switch());
-        }
-        if !of_many {
-            let compare = pick_row("compare", text::COMPARE_TIMES, Vec::new(), false);
-            c.push(rows("more", "", vec![compare], None).hint("opens", "more"));
-        }
         c.extend(stops_at(s));
         c.extend(wind_facts(f));
         // the forecast's licence asks for it to be named
         c.extend(super::wind::source_line("source", &s.wind.model));
+        if !of_many {
+            let compare = pick_row("compare", text::COMPARE_TIMES, Vec::new(), false);
+            c.push(rows("more", "", vec![compare], None).hint("opens", "more"));
+        }
         c.push(Node::new(
             "hours",
             UiKind::Section(text::HOUR_BY_HOUR.to_string()),
-            vec![rows("hourrows", "", hour_rows(f), None)],
+            vec![facts("hourrows", "", hour_rows(f))],
         ));
+        // how the chart draws it comes after what it is
+        if env.lined.contains(&f.letter) {
+            c.push(self.switch());
+        }
         c.push(if of_many {
-            quiet(&format!("remove{}", f.letter), text::REMOVE_THIS)
+            let id = format!("remove{}", f.letter);
+            btn(&id, text::REMOVE_THIS, ButtonStyle::Danger)
         } else {
             quiet("clear", text::CLEAR)
         });
@@ -343,10 +360,7 @@ impl Model {
                 return self.again(env, vec![f]);
             }
             ("more", UiAction::PickRow(_)) => self.view = View::Compare,
-            ("clear", UiAction::Press) => {
-                self.view = View::Plan;
-                return vec![Effect::Clear];
-            }
+            ("clear", UiAction::Press) => return self.clear_routes(env),
             _ => {}
         }
         Vec::new()

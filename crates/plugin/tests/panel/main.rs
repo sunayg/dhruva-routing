@@ -29,15 +29,20 @@ use routing_plugin::verdict::Verdict;
 
 pub const H: i64 = 3_600_000;
 
+/// The id without what makes it new for each route found.
+fn base(id: &str) -> &str {
+    id.split('#').next().unwrap_or(id)
+}
+
 fn find<'a>(n: &'a Node, id: &str) -> Option<&'a Node> {
-    if n.id == id {
+    if base(&n.id) == id {
         return Some(n);
     }
     n.children.iter().find_map(|c| find(c, id))
 }
 
 fn ids(n: &Node) -> Vec<String> {
-    n.children.iter().map(|c| c.id.clone()).collect()
+    n.children.iter().map(|c| base(&c.id).to_string()).collect()
 }
 
 fn texts(n: &Node, out: &mut Vec<String>) {
@@ -125,6 +130,7 @@ fn env_with(b: Boats, fc: Vec<ForecastInfo>, fix: Option<Pos>) -> Env {
         forecasts: fc,
         other_times: Vec::new(),
         route_winds: Vec::new(),
+        areas: Default::default(),
         gps_old: false,
         limits: Default::default(),
         routes: Routes::default(),

@@ -2,6 +2,7 @@
 //! The page "Wind", and what the plan says with none.
 
 use super::*;
+use dhruva_plugin_sdk::dhruva::plugin::fields::Bbox;
 use routing_plugin::job::BoatSpec;
 
 fn fc(id: &str, model: &str, run_h_ago: i64) -> ForecastInfo {
@@ -211,4 +212,61 @@ fn going_without_is_for_motor_boats_only() {
         request_compute(m.plan(), &with),
         ComputeRequest::Blocked("Needs wind".into())
     );
+}
+
+fn area(south: f64, west: f64, north: f64, east: f64) -> Bbox {
+    Bbox {
+        south_deg: south,
+        west_deg: west,
+        north_deg: north,
+        east_deg: east,
+    }
+}
+
+/// Two downloads of one run: one stops short of To, one has all the trip.
+fn two_areas(wide_east: f64) -> Env {
+    let mut env = env_fc(vec![fc("small", "GFS", 3), fc("wide", "GFS", 3)]);
+    env.areas
+        .insert("small".into(), area(47.0, -7.0, 53.0, -4.5));
+    env.areas
+        .insert("wide".into(), area(47.0, -7.0, 53.0, wide_east));
+    env
+}
+
+fn winds_of(t: &Node) -> Vec<String> {
+    let rows = &list(t, "winds").rows;
+    rows.iter().map(|r| r.title.clone()).collect()
+}
+
+#[test]
+fn one_run_over_two_areas_is_one_row_that_covers_the_trip() {
+    let env = two_areas(0.0);
+    let mut m = on_the_page(&env);
+    assert_eq!(winds_of(&m.tree(&env)), ["GFS 21Z", "Set by hand"]);
+    assert_eq!(wind_of(&m, &env), WindSpec::Field("wide".into()));
+    // picked before To was: the one that covers the trip is used
+    m.act(&env, "winds", UiAction::PickRow("field:small".into()));
+    assert_eq!(wind_of(&m, &env), WindSpec::Field("wide".into()));
+    assert_eq!(
+        list(&m.tree(&env), "winds").selected.as_deref(),
+        Some("field:wide")
+    );
+}
+
+#[test]
+fn areas_that_do_not_cover_the_trip_are_told_apart() {
+    // neither reaches To
+    let env = two_areas(-4.0);
+    let mut m = on_the_page(&env);
+    assert_eq!(
+        winds_of(&m.tree(&env)),
+        [
+            "GFS 21Z, east to 5°W",
+            "GFS 21Z, east to 4°W",
+            "Set by hand"
+        ]
+    );
+    // and the one picked stays picked
+    m.act(&env, "winds", UiAction::PickRow("field:small".into()));
+    assert_eq!(wind_of(&m, &env), WindSpec::Field("small".into()));
 }

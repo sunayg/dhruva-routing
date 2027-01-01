@@ -33,6 +33,8 @@ fn from_the_design(name: &str) -> bool {
             "STATE_STALE",
             "no_way_to",
             "end_bad",
+            // the approved clickable version of the route list
+            "all_share",
         ]
         .contains(&name)
 }
@@ -95,7 +97,7 @@ fn the_shorter_wording() {
     use routing_plugin::text as t;
     for (got, want) in [
         (t::ROUTE_HERE, "Find route"),
-        (t::ADD_STOP, "Stop"),
+        (t::ADD_STOP, "Add stop"),
         (t::CHART_DEPTH, "your chart's safety depth"),
         (
             t::LEAVE_BEFORE_WIND_ENDS,
@@ -131,9 +133,9 @@ fn the_shorter_wording() {
         (t::HOUR_WIND, "wind"),
         (t::WIND, "Wind"),
         (t::ROUTE_PART_WAY, "Route stops short"),
-        (t::QUICKEST, "quickest"),
-        (t::ARRIVES_FIRST, "arrives first"),
-        (t::LEAST_WIND, "least wind"),
+        (t::QUICKEST, "Quickest"),
+        (t::ARRIVES_FIRST, "Arrives first"),
+        (t::LEAST_WIND, "Least wind"),
         (
             t::LIMITS_UNREADABLE,
             "Limits could not be read. Using the defaults.",
@@ -153,7 +155,7 @@ fn the_shorter_wording() {
     assert_eq!(t::at_least_deep(8.0), "at least 8 m deep");
     assert_eq!(
         t::stops_short_of(47.0),
-        "stops 47 nm short, wind forecast ends"
+        "Stops 47 nm short, wind forecast ends"
     );
 }
 
@@ -162,10 +164,10 @@ fn text_names_no_plugin_and_no_utc() {
     for (name, t) in catalogue() {
         // "a weather plugin", as a kind, is fine; a name is not
         for other in ["Weather", "GRIB plugin", "OpenCPN"] {
-            // what a saved route is called names no plugin either
-            let t = t.replace("Weather route", "");
             assert!(!t.contains(other), "{name}: {t}");
         }
-        assert!(!t.contains("UTC"), "{name}: {t}");
+        // a saved route's name is stored as written, in no one's zone, so
+        // its time says which it is
+        assert!(name == "route_to" || !t.contains("UTC"), "{name}: {t}");
     }
 }

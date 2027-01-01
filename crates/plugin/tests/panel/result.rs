@@ -3,7 +3,7 @@
 
 use super::*;
 use routing_plugin::job::{BatchSpec, WindSpec};
-use routing_plugin::keep::{load_plan, save_plan};
+use routing_plugin::keep::{Files, load_plan, save_plan};
 use routing_plugin::panel::{Miss, WindPick, round_5_min};
 use routing_plugin::way::Way;
 
@@ -153,6 +153,22 @@ fn one_route_shows_details_two_show_the_list() {
         "{:?}",
         ids(&two)
     );
+}
+
+#[test]
+fn each_route_found_is_brought_into_view_once() {
+    let id = |env: &Env| find(&page(env), "figures").unwrap().id.clone();
+    let env = env_of(1);
+    let t = page(&env);
+    let f = find(&t, "figures").unwrap();
+    assert!(
+        f.hints
+            .iter()
+            .any(|h| h == &("fit".into(), routing_plugin::layers::ROUTE.into()))
+    );
+    assert_eq!(id(&env), id(&env), "the same route keeps its id");
+    let again = env_one(|f| f.found_ms += MIN);
+    assert_ne!(id(&env), id(&again), "found again: a new id");
 }
 
 #[test]
@@ -333,7 +349,7 @@ fn save_proposes_the_picked_route_once() {
     let mut env = env_of(2);
     env.routes.pick('B');
     let mut m = shown();
-    assert_eq!(button(&m.tree(&env), "save").label, "Save B as route");
+    assert_eq!(button(&m.tree(&env), "save").label, "Save B");
     assert_eq!(m.act(&env, "save", UiAction::Press), [Effect::Save('B')]);
     env.routes.set_draft('B', "d1".into());
     assert_eq!(button(&m.tree(&env), "save").label, "Waiting for your yes");
@@ -503,7 +519,9 @@ fn the_lists_cells_are_leave_arrive_time_top_wind() {
     let n = find(&t, "routes").unwrap();
     for h in [
         ("columns", "3"),
-        ("heads", "Leave|Arrive about|Time|Top wind"),
+        ("heads", "Leave|Arrive|Time|Top wind"),
+        ("words", "Leave|Arrive about||top wind"),
+        ("look", "board"),
     ] {
         assert!(n.hints.iter().any(|(k, v)| k == h.0 && v == h.1), "{h:?}");
     }
@@ -517,19 +535,135 @@ fn the_lists_cells_are_leave_arrive_time_top_wind() {
         Some(Cell::Number((_, Quantity::SpeedKn)))
     ));
     assert!(r.detail.len() <= 6);
-    // the tag is mid-line: after the distance, first of the words
-    assert!(matches!(
-        r.detail[3],
-        Cell::Number((_, Quantity::DistanceNm))
-    ));
+    // then only what tells it apart
     assert!(
-        matches!(&r.detail[4], Cell::Text(t) if t.starts_with("quickest, ")),
+        matches!(&r.detail[3], Cell::Text(t) if t == "Quickest"),
         "{}",
         detail(&t, "routes", "A")
     );
     assert_eq!(list(&t, "routes").selected.as_deref(), Some("A"));
-    assert_eq!(button(&t, "save").label, "Save A as route");
+    assert_eq!(button(&t, "save").label, "Save A");
     assert_eq!(button(&t, "details").label, "Details");
+}
+
+/// What the line over the list says.
+fn over(env: &Env) -> String {
+    let t = page(env);
+    let UiKind::Text(x) = &find(&t, "primary").unwrap().kind else {
+        unreachable!()
+    };
+    x.text.clone()
+}
+
+#[test]
+fn what_the_routes_share_is_said_once_over_the_list() {
+    let env = env_of(2);
+    let far = format!("{:.1} nm", env.routes.all()[0].summary.distance_nm);
+    let clear = format!("All: {far}, way clear. Not for primary navigation");
+    let set = |f: &dyn Fn(&mut Found)| {
+        let mut env = env_of(1);
+        let mut r = found(result_summary(), T0 + H, 7);
+        f(&mut r);
+        env.routes.add(r).unwrap();
+        env
+    };
+    let same = set(&|f| f.summary.way = Way::Clear);
+    if same.routes.all()[0].summary.way == Way::Clear {
+        assert_eq!(over(&same), clear);
+        assert!(!detail(&page(&same), "routes", "B").contains("way clear"));
+    }
+    // one that is not clear says so itself, last, and is the marked one
+    let env = set(&|f| f.summary.way = Way::NotChecked);
+    assert_eq!(
+        over(&env),
+        format!("All: {far}. Not for primary navigation")
+    );
+    let t = page(&env);
+    let r = row_of(&t, "routes", "B");
+    assert_eq!(r.level, Level::Warning);
+    assert!(matches!(r.detail.last(), Some(Cell::Text(t)) if t.starts_with("Way not checked")));
+    // another distance: each says its own
+    let env = set(&|f| f.summary.distance_nm += 5.0);
+    assert!(!over(&env).contains(" nm"), "{}", over(&env));
+    assert!(detail(&page(&env), "routes", "A").contains(&far));
+}
+
+#[test]
+fn the_list_says_which_end_is_in_the_dark() {
+    let said = |codes: &[&str]| {
+        let mut env = env_of(1);
+        let mut r = found(result_summary(), T0 + H, 7);
+        r.summary.warnings = codes
+            .iter()
+            .map(|c| routing_plugin::job::WarningOut {
+                code: c.to_string(),
+                text: String::new(),
+                leg: None,
+                lat_deg: None,
+                lon_deg: None,
+                time_ms: match *c {
+                    "night-arrival" => r.summary.arrival_ms,
+                    _ => Some(r.summary.departure_ms),
+                },
+            })
+            .collect();
+        env.routes.add(r).unwrap();
+        let t = page(&env);
+        let level = row_of(&t, "routes", "B").level;
+        (detail(&t, "routes", "B"), level)
+    };
+    for (codes, want) in [
+        (&["night-departure"][..], "Leaves in the dark"),
+        (&["night-arrival"], "Arrives in the dark"),
+        (
+            &["night-arrival", "night-departure"],
+            "Leaves and arrives in the dark",
+        ),
+    ] {
+        let (line, level) = said(codes);
+        assert!(line.ends_with(want), "{line}");
+        assert_eq!(level, Level::Warning);
+    }
+    assert!(!said(&[]).0.contains("dark"));
+}
+
+#[test]
+fn the_details_say_a_dark_start_and_end_in_one_line() {
+    let env = env_one(|f| {
+        let (leave, arrive) = (f.summary.departure_ms, f.summary.arrival_ms);
+        f.summary.warnings = [("night-arrival", arrive), ("night-departure", Some(leave))]
+            .into_iter()
+            .map(|(code, time_ms)| routing_plugin::job::WarningOut {
+                code: code.into(),
+                text: code.into(),
+                leg: None,
+                lat_deg: None,
+                lon_deg: None,
+                time_ms,
+            })
+            .collect()
+    });
+    let words = words_on(&shown().tree(&env));
+    let dark: Vec<_> = words.iter().filter(|w| w.contains("dark")).collect();
+    assert_eq!(dark, ["Leaves and arrives in the dark"]);
+}
+
+#[test]
+fn the_list_goes_back_to_the_plan_and_keeps_its_lesser_actions_behind_the_dots() {
+    let env = env_of(3);
+    let mut m = shown();
+    let t = m.tree(&env);
+    assert_eq!(button(&t, "back").label, "‹ 3 routes");
+    let hidden: Vec<&str> = t
+        .children
+        .iter()
+        .filter(|n| n.hints.contains(&("nav".into(), "more".into())))
+        .map(|n| n.id.as_str())
+        .collect();
+    assert_eq!(hidden, ["compare", "removeA", "clear"]);
+    assert_eq!(ids(find(&t, "pin").unwrap()), ["save", "details", "edit"]);
+    m.act(&env, "back", UiAction::Press);
+    assert!(has(&m.tree(&env), "find") && has(&m.tree(&env), "backres"));
 }
 
 #[test]
@@ -542,7 +676,7 @@ fn a_route_that_is_short_has_no_arrival_in_the_list() {
     env.routes.add(r).unwrap();
     let t = page(&env);
     let d = detail(&t, "routes", "B");
-    assert!(d.contains("stops 3 nm short, wind forecast ends"), "{d}");
+    assert!(d.contains("Stops 3 nm short, wind forecast ends"), "{d}");
     assert!(matches!(&row_of(&t, "routes", "B").detail[1], Cell::Text(t) if t == "–"));
 }
 
@@ -805,6 +939,31 @@ fn a_tap_on_a_line_of_the_chart_picks_its_row() {
         hints.iter().any(|(k, v)| k == "chart" && v == "route"),
         "{hints:?}"
     );
+}
+
+/// A phone brings the routes into view when the list has a new id.
+#[test]
+fn the_list_is_fitted_once_for_each_newest_route() {
+    let mut env = env_of(2);
+    let t = page(&env);
+    let list = find(&t, "routes").unwrap();
+    assert_eq!(list.id, format!("routes#{T0}"));
+    assert!(
+        list.hints.iter().any(|(k, v)| k == "fit" && v == "route"),
+        "{:?}",
+        list.hints
+    );
+    // picking another row is no new result
+    let mut m = shown();
+    let pick = UiAction::PickRow("B".into());
+    assert_eq!(m.act(&env, &list.id, pick), [Effect::Pick('B')]);
+    env.routes.pick('B');
+    assert_eq!(find(&m.tree(&env), "routes").unwrap().id, list.id);
+    let mut newer = found(result_summary(), T0 + 9 * H, 7);
+    newer.found_ms = T0 + 5;
+    env.routes.add(newer).unwrap();
+    let newest = find(&page(&env), "routes").unwrap().id.clone();
+    assert_eq!(newest, format!("routes#{}", T0 + 5));
 }
 
 #[test]
@@ -1074,6 +1233,45 @@ fn the_plan_of_a_cut_run_comes_back() {
     assert_eq!(after.why_off(&env).as_deref(), Some("Forecast gone"));
 }
 
+#[test]
+fn undo_is_offered_right_after_clear_and_gone_at_the_next_press() {
+    let mut env = env_of(3);
+    let mut m = shown();
+    assert_eq!(m.act(&env, "clear", UiAction::Press), [Effect::Clear]);
+    env.routes.clear();
+    let t = m.tree(&env);
+    assert_eq!(status_text(&t, "cleared"), "3 routes cleared");
+    assert_eq!(button(&t, "undo").label, "Undo");
+    assert_eq!(m.act(&env, "undo", UiAction::Press), [Effect::Unclear]);
+    let env = env_of(3);
+    assert!(has(&m.tree(&env), "routes"));
+
+    let mut m = shown();
+    m.act(&env, "clear", UiAction::Press);
+    let mut env = env;
+    env.routes.clear();
+    m.act(&env, "useboat", UiAction::Press);
+    assert!(!has(&m.tree(&env), "undo"));
+    assert!(m.act(&env, "undo", UiAction::Press).is_empty());
+}
+
+/// The result, what is wrong with it, its wind; then what can be set.
+#[test]
+fn a_route_says_its_result_before_its_settings() {
+    let mut env = env_of(1);
+    env.lined = vec!['A'];
+    let ids = ids(&shown().tree(&env));
+    let at = |id: &str| {
+        ids.iter()
+            .position(|x| x == id)
+            .unwrap_or_else(|| panic!("{id}"))
+    };
+    assert!(at("figures") < at("wind"));
+    assert!(at("wind") < at("more"));
+    assert!(at("hours") < at("isochrones"));
+    assert!(at("isochrones") < at("clear"));
+}
+
 /// After a restart the plan is empty, and Compare can still start a run.
 #[test]
 fn a_run_from_an_empty_plan_keeps_the_runs_places() {
@@ -1085,6 +1283,27 @@ fn a_run_from_an_empty_plan_keeps_the_runs_places() {
     let mut after = Model::new();
     after.restore_plan(load_plan(&files).unwrap(), &[]);
     assert_eq!(after.plan().to, Some(spec.end));
+}
+
+/// A plan kept by an older version does not say where the person was: the
+/// app still opens on the routes.
+#[test]
+fn a_plan_kept_without_where_it_was_left_still_loads() {
+    let env = env_of(1);
+    let mut m = shown();
+    let spec = env.routes.all()[0].spec.clone();
+    let files = MemFiles::new();
+    save_plan(&files, &m.plan_to_keep(&env, &spec));
+    let name = files.names().remove(0);
+    let mut kept: serde_json::Value = serde_json::from_slice(&files.read(&name).unwrap()).unwrap();
+    kept.as_object_mut().unwrap().remove("planning");
+    files
+        .write(&name, &serde_json::to_vec(&kept).unwrap())
+        .unwrap();
+    let mut after = shown();
+    after.restore_plan(load_plan(&files).unwrap(), &[]);
+    assert_eq!(after.plan().to, Some(spec.end));
+    assert!(has(&after.tree(&env), "figures"), "still on the route");
 }
 
 // ------------------------------------------------------------------ drafts

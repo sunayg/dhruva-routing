@@ -64,30 +64,21 @@ fn a_press_while_a_route_is_found_is_taken() {
 }
 
 #[test]
-fn one_route_has_it_right_under_the_warnings() {
-    let mut env = env_of(1, &['A']);
-    let mut m = results();
-    // with warnings and a note
-    m.set_note(Level::Warning, "note");
-    env.bad = Vec::new();
-    let t = m.tree(&env);
+fn one_route_has_it_after_what_the_route_is() {
+    let env = env_of(1, &['A']);
+    let t = results().tree(&env);
     assert_eq!(switch(&t), Some(true));
     let i = at(&t, "isochrones");
-    // in sight: the hour by hour table is long
-    assert!(i < at(&t, "more") && i < at(&t, "hours"));
-    for (k, c) in t.children.iter().enumerate() {
-        if matches!(c.kind, UiKind::Status(_)) && c.id != "note" {
-            assert!(k < i, "{} below the switch", c.id);
-        }
-    }
+    assert!(i > at(&t, "more") && i > at(&t, "hours"));
 }
 
 #[test]
-fn the_list_has_it_after_not_for_primary_navigation() {
+fn the_list_has_it_behind_the_dots() {
     let env = env_of(2, &['A']);
     let mut m = results();
     let t = m.tree(&env);
-    assert_eq!(at(&t, "isochrones"), at(&t, "primary") + 1);
+    let n = &t.children[at(&t, "isochrones")];
+    assert!(n.hints.contains(&("nav".into(), "more".into())));
     // the same switch on the route's own page
     m.act(&env, "isochrones", UiAction::SetBool(false));
     assert_eq!(switch(&m.tree(&env)), Some(false));

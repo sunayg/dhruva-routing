@@ -27,6 +27,10 @@ const ALL: &[Permission] = &[
 const ME: &str = "org.dhruva.routing";
 const RUN_MS: i64 = T0 - 6 * 3_600_000;
 
+fn warnings(kit: &Kit) -> Vec<String> {
+    kit.warnings()
+}
+
 fn wasm_path(name: &str) -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
@@ -122,8 +126,13 @@ fn seed(kit: &mut Kit) -> String {
     )
 }
 
+/// The id without what makes it new for each route found.
+fn base(id: &str) -> &str {
+    id.split('#').next().unwrap_or(id)
+}
+
 fn find<'a>(n: &'a UiNode, id: &str) -> Option<&'a UiNode> {
-    if n.id == id {
+    if base(&n.id) == id {
         return Some(n);
     }
     n.children.iter().find_map(|c| find(c, id))
@@ -281,7 +290,7 @@ fn at_the_start_the_plan_is_set_and_the_layers_are_offered() {
     let kit = builder(&d.0).start().unwrap();
     assert_eq!(
         ids(&kit),
-        ["nowind", "byhand", "from", "to", "settings", "find"]
+        ["nowind", "byhand", "from", "to", "line", "settings", "find"]
     );
     let layers: Vec<_> = kit.offers().layers.iter().map(|l| l.id.as_str()).collect();
     assert_eq!(layers, ["route", "limits"]);
@@ -384,7 +393,7 @@ fn a_run_sets_the_run_panel_the_isochrones_then_the_result_and_the_route() {
     // the panel now shows the result
     assert_eq!(figure_titles(&kit), ["Arrive about", "Time", "Distance"]);
     assert!(texts(&kit).contains(&"Save as route".to_string()));
-    assert_eq!(kit.warnings(), Vec::<String>::new());
+    assert_eq!(warnings(&kit), Vec::<String>::new());
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
     assert!(kit.faults().is_empty());
 }
@@ -417,7 +426,11 @@ fn save_as_route_proposes_a_named_draft_with_etas_and_activates_nothing() {
     assert_eq!(drafts.len(), 1);
     match &drafts[0].proposal.data {
         ProposedData::NewNamedRoute(r) => {
-            assert!(r.name.starts_with("Weather route to "), "{}", r.name);
+            assert!(
+                r.name.starts_with("To ") && r.name.ends_with(" UTC"),
+                "{}",
+                r.name
+            );
             let names: Vec<_> = r.points.iter().filter_map(|p| p.name.as_deref()).collect();
             assert!(names.contains(&"Cowes, stop 12 h"), "{names:?}");
             assert_eq!(r.points[0].eta_ms, Some(T0));
@@ -612,6 +625,39 @@ fn a_simulated_fix_brings_its_own_clock() {
     assert!(!texts(&kit).contains(&"No GPS fix".to_string()));
 }
 
+/// A started app with a destination, restarted with a GPS fix too old to
+/// be the boat: what it draws before the first fix comes.
+fn restarted_without_a_boat(d: &Dir) -> Kit {
+    {
+        let mut kit = builder(&d.0).start().unwrap();
+        pick(&mut kit, "settings", "boat");
+        pick(&mut kit, "boats", "motor");
+        press(&mut kit, "back");
+        set_to(&mut kit);
+    }
+    let kit = builder(&d.0).fix_data(real_fix(120_000)).start().unwrap();
+    assert_eq!(from_at(&kit), None);
+    assert!(find(&panel(&kit), "find").unwrap().off.is_some());
+    assert!(texts(&kit).contains(&"No GPS fix".to_string()));
+    kit
+}
+
+#[test]
+fn the_first_good_fix_draws_the_boat_and_find_route_with_no_press() {
+    let d = dir("kp-firstfix");
+    let mut kit = restarted_without_a_boat(&d);
+    kit.clock().set_utc_ms(wall_ms() - 10_000);
+    kit.push_fix(50.0, -5.0).unwrap();
+    assert_eq!(from_at(&kit), Some((50.0, -5.0)));
+    assert!(!texts(&kit).contains(&"No GPS fix".to_string()));
+    let find_route = find(&panel(&kit), "find").unwrap().off.clone();
+    assert_eq!(find_route, None);
+    // fixes come every second: with the boat there, none draws the panel
+    kit.push_fix(50.01, -5.0).unwrap();
+    assert_eq!(from_at(&kit), Some((50.0, -5.0)), "not drawn again");
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
 /// The request the last Compute press sent to the job.
 fn started_spec(kit: &Kit) -> serde_json::Value {
     let started = kit.started_jobs();
@@ -692,7 +738,7 @@ fn a_picked_marks_name_is_shown_and_goes_into_the_request_and_the_draft() {
     press(&mut kit, "save");
     match &kit.drafts()[0].proposal.data {
         ProposedData::NewNamedRoute(r) => {
-            assert_eq!(r.name, "Weather route to Cowes");
+            assert!(r.name.starts_with("To Cowes, "), "{}", r.name);
         }
         other => panic!("{other:?}"),
     }
@@ -754,7 +800,7 @@ fn when_to_leave_is_a_page_the_app_takes() {
     kit.ui("routing", "when", UiAction::SetDateTime(T0 + 3_600_000))
         .unwrap();
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-    assert_eq!(kit.warnings(), Vec::<String>::new());
+    assert_eq!(warnings(&kit), Vec::<String>::new());
 }
 
 #[test]
@@ -767,7 +813,7 @@ fn a_boat_picked_from_the_list_is_kept() {
         kit.ui("routing", "speed", UiAction::SetNumber(6.5))
             .unwrap();
         assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-        assert_eq!(kit.warnings(), Vec::<String>::new());
+        assert_eq!(warnings(&kit), Vec::<String>::new());
     }
     let kit = builder(&d.0).start().unwrap();
     assert_eq!(line(&kit, "boat").as_deref(), Some("Motor boat 6.5 kn"));
@@ -786,7 +832,7 @@ fn the_wind_page_and_wind_by_hand_are_taken_by_the_app() {
     kit.ui("routing", "when", UiAction::SetDateTime(T0 + 3_600_000))
         .unwrap();
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-    assert_eq!(kit.warnings(), Vec::<String>::new());
+    assert_eq!(warnings(&kit), Vec::<String>::new());
     press(&mut kit, "back");
     leave_at(&mut kit, T0);
     press(&mut kit, "find");
@@ -803,7 +849,7 @@ fn limits_changed_on_their_page_are_kept_and_sent() {
         kit.ui("routing", "unknown", UiAction::SetBool(true))
             .unwrap();
         assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-        assert_eq!(kit.warnings(), Vec::<String>::new());
+        assert_eq!(warnings(&kit), Vec::<String>::new());
     }
     let mut kit = ready(&d);
     leave_at(&mut kit, T0);
@@ -819,7 +865,7 @@ fn every_page_is_taken_by_the_app_with_no_warning() {
     let mut kit = ready(&d);
     let fine = |kit: &Kit| {
         assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-        assert_eq!(kit.warnings(), Vec::<String>::new());
+        assert_eq!(warnings(kit), Vec::<String>::new());
     };
     kit.ui(
         "routing",
@@ -905,9 +951,9 @@ fn the_marks_follow_the_route_the_restart_and_clear() {
     }
     let mut kit = builder(&d.0).start().unwrap();
     assert_eq!(marks(&kit), ["From", "To"]);
-    // after a restart nothing is planned
+    // the plan is kept over a restart too
     press(&mut kit, "clear");
-    assert!(kit.layer("limits").is_none(), "{:?}", marks(&kit));
+    assert_eq!(marks(&kit), ["To"]);
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
 }
 
@@ -958,7 +1004,7 @@ fn route_here_fills_to_and_opens_the_panel() {
         other => panic!("{other:?}"),
     }
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-    assert_eq!(kit.warnings(), Vec::<String>::new());
+    assert_eq!(warnings(&kit), Vec::<String>::new());
 }
 
 #[test]
@@ -1161,7 +1207,7 @@ fn routes_are_compared_picked_saved_and_removed_in_the_app() {
     let letters = || folder().all().iter().map(|f| f.letter).collect::<String>();
     let fine = |kit: &Kit| {
         assert!(kit.problems().is_empty(), "{:?}", kit.problems());
-        assert_eq!(kit.warnings(), Vec::<String>::new());
+        assert_eq!(warnings(kit), Vec::<String>::new());
     };
     pick(&mut kit, "more", "compare");
     kit.ui("routing", "every", UiAction::SetChoice(0)).unwrap();
@@ -1247,6 +1293,107 @@ fn the_chart_button_opens_the_panel_and_goes_with_clear() {
     assert!(kit.chart_buttons().is_empty());
     assert!(kit.layer("route").is_none());
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn undo_brings_the_cleared_routes_back_also_after_a_restart() {
+    let d = dir("kp-undo");
+    let mut kit = ready(&d);
+    run_job(&mut kit, 5);
+    press(&mut kit, "clear");
+    assert!(kit.layer("route").is_none());
+    press(&mut kit, "undo");
+    assert!(kit.layer("route").is_some());
+    assert_eq!(kit.chart_buttons().len(), 1);
+    assert!(find(&panel(&kit), "figures").is_some());
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+    drop(kit);
+    let kit = builder(&d.0).start().unwrap();
+    assert_eq!(kit.chart_buttons().len(), 1);
+}
+
+#[test]
+fn from_to_and_the_stops_are_still_there_after_a_restart() {
+    let d = dir("kp-plan");
+    let mut kit = ready(&d);
+    let place = |lat_deg, name: &str| {
+        UiAction::SetPosition(PickedPlace {
+            at: LatLon {
+                lat_deg,
+                lon_deg: -5.0,
+            },
+            name: Some(name.to_string()),
+        })
+    };
+    kit.ui("routing", "from", place(50.1, "Start")).unwrap();
+    kit.ui("routing", "to", place(50.3, "End")).unwrap();
+    kit.ui("routing", "addStop", place(50.2, "Halfway"))
+        .unwrap();
+    press(&mut kit, "back");
+    let before = format!("{:?}", panel(&kit));
+    for name in ["Start", "Halfway", "End"] {
+        assert!(before.contains(name), "{name}: {before}");
+    }
+    drop(kit);
+    let kit = builder(&d.0).start().unwrap();
+    assert_eq!(format!("{:?}", panel(&kit)), before);
+}
+
+/// A route found, then Change: the plan is where the person is.
+fn changing(d: &Dir) -> Kit {
+    let mut kit = ready(d);
+    leave_at(&mut kit, T0);
+    press(&mut kit, "find");
+    assert!(find(&panel(&kit), "figures").is_some(), "{:?}", ids(&kit));
+    press(&mut kit, "edit");
+    kit
+}
+
+#[test]
+fn a_stop_added_after_change_is_still_there_after_a_restart() {
+    let d = dir("kp-change-stop");
+    let mut kit = changing(&d);
+    kit.ui(
+        "routing",
+        "addStop",
+        UiAction::SetPosition(PickedPlace {
+            at: at(50.0, -4.4),
+            name: Some("Halfway".to_string()),
+        }),
+    )
+    .unwrap();
+    press(&mut kit, "back");
+    let before = format!("{:?}", panel(&kit));
+    assert!(before.contains("Halfway"), "{before}");
+    drop(kit);
+    let mut kit = builder(&d.0).start().unwrap();
+    assert_eq!(format!("{:?}", panel(&kit)), before);
+    // the found route is on the chart all the same
+    assert_eq!(kit.chart_buttons().len(), 1);
+    press(&mut kit, "find");
+    let stop = started_spec(&kit)["waypoints"][0].clone();
+    assert_eq!(stop["name"], "Halfway", "{stop}");
+}
+
+#[test]
+fn after_change_and_a_restart_the_found_route_is_one_press_away() {
+    let d = dir("kp-change-back");
+    drop(changing(&d));
+    let mut kit = builder(&d.0).start().unwrap();
+    assert!(find(&panel(&kit), "backres").is_some(), "{:?}", ids(&kit));
+    press(&mut kit, "backres");
+    assert!(find(&panel(&kit), "figures").is_some(), "{:?}", ids(&kit));
+}
+
+#[test]
+fn a_found_route_left_open_is_open_after_a_restart() {
+    let d = dir("kp-open-route");
+    let mut kit = ready(&d);
+    leave_at(&mut kit, T0);
+    press(&mut kit, "find");
+    drop(kit);
+    let kit = builder(&d.0).start().unwrap();
+    assert!(find(&panel(&kit), "figures").is_some(), "{:?}", ids(&kit));
 }
 
 /// Design §7: a run cut short leaves the plan.
