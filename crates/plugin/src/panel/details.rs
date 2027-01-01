@@ -123,7 +123,17 @@ fn figures(f: &Found, leave: bool) -> Node {
         let min = words(&text::duration(trip_min(0, motored)));
         list.push(figure("motor", text::UNDER_MOTOR, min));
     }
-    // in the figures too: a low panel shows nothing else
+    // in the figures too: a low panel shows nothing else, and must not pass
+    // the forecast's end off as an arrival
+    if let Some(nm) = short_of(s) {
+        list.insert(
+            0,
+            UiRow {
+                value: Some(words(&text::forecast_ends_short(nm))),
+                ..pick_row("stops", "", Vec::new(), true)
+            },
+        );
+    }
     if s.over.is_some() {
         list.insert(
             0,

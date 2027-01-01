@@ -921,19 +921,33 @@ fn blocked_by_charts(c: &Counts) -> bool {
     charts.iter().any(|n| *n > 0) && other.iter().all(|n| *n == 0)
 }
 
-fn status_of(status: &TripStatus, legs: &[trip::LegResult]) -> (&'static str, String) {
+/// How far short of the destination a trip stops that the forecast ends
+/// for, nm. `leg_nm`: the straight length of each leg of the plan.
+fn short_of_end(legs: &[trip::LegResult], leg_nm: &[f64]) -> Option<f64> {
+    let here = match &legs.last()?.finish {
+        Finish::ForecastEnded { short_by_nm, .. } => *short_by_nm,
+        // it ended during the stay there
+        Finish::Reached => 0.0,
+        _ => return None,
+    };
+    Some(here + leg_nm.iter().skip(legs.len()).sum::<f64>())
+}
+
+fn status_of(
+    status: &TripStatus,
+    legs: &[trip::LegResult],
+    short_nm: Option<f64>,
+) -> (&'static str, String) {
     let last = legs.last();
     match status {
         // the message says how long and how far once the route is known
         TripStatus::Complete => ("reached", text::ROUTE_FOUND.to_string()),
         TripStatus::ForecastEnded { .. } => (
             "forecast-ended",
-            match last.map(|l| &l.finish) {
-                Some(Finish::ForecastEnded { short_by_nm, .. }) => {
-                    text::forecast_ends_short(*short_by_nm)
-                }
-                _ => text::FORECAST_ENDS_SHORT.to_string(),
-            },
+            short_nm.map_or_else(
+                || text::FORECAST_ENDS_SHORT.to_string(),
+                text::forecast_ends_short,
+            ),
         ),
         TripStatus::Cancelled { .. } => ("cancelled", text::CANCELLED.to_string()),
         TripStatus::TooBig { .. } => ("too-big", TOO_BIG_TEXT.to_string()),
@@ -1388,7 +1402,8 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
     if let TripStatus::Invalid(t) | TripStatus::Unsupported(t) = &out.status {
         return Err(text::cannot_run(t).into());
     }
-    let (mut status, mut message) = status_of(&out.status, &out.legs);
+    let short_nm = short_of_end(&out.legs, &leg_nm);
+    let (mut status, mut message) = status_of(&out.status, &out.legs, short_nm);
     // a sailing boat goes nowhere with no wind: that is what to say
     let calm = |(u, v): (f64, f64)| libm::hypot(u, v) < CALM_MPS;
     if matches!(status, "blocked" | "no-way")
@@ -1557,12 +1572,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
         departure_ms: spec.departure_ms,
         distance_nm,
         total_nm: leg_nm.iter().sum(),
-        short_nm: match out.legs.last().map(|l| &l.finish) {
-            Some(Finish::ForecastEnded { short_by_nm, .. }) if status == "forecast-ended" => {
-                Some(*short_by_nm)
-            }
-            _ => None,
-        },
+        short_nm: short_nm.filter(|_| status == "forecast-ended"),
         gates: if route.is_empty() {
             Vec::new()
         } else {

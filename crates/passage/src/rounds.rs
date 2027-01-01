@@ -1671,6 +1671,10 @@ fn written(
     let burns =
         matches!(&cfg.boat, BoatModel::Power(p) if p.burn_l_h.is_finite() && p.burn_l_h >= 0.0);
     let mut fuel = 0.0;
+    // a leg over a limit has its wind too
+    let mut open = cfg.clone();
+    open.max_true_wind_kn = f64::INFINITY;
+    open.max_swell_m = f64::INFINITY;
     let mut estimated = Vec::new();
     let mut waves_missing = false;
     for (j, &at) in points.iter().enumerate() {
@@ -1689,7 +1693,7 @@ fn written(
             let dt_s = (next.sailed.arrival_ms - next.depart_ms) as f64 / 1000.0;
             let heading = made(j).map(|m| m.heading_deg);
             leg = leg_data(
-                cfg,
+                &open,
                 weather,
                 at,
                 points[j + 1],

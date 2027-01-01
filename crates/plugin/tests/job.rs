@@ -311,6 +311,15 @@ fn a_forecast_that_ends_early_says_how_far_short() {
     let s = run(&h, &uniform_w_spec("")).unwrap();
     assert_eq!(s.status, "forecast-ended", "{}", s.message);
     assert!(s.message.contains("nm short"), "{}", s.message);
+    // with a mark still ahead it is short of the destination all the same
+    let via = r#","via":[{"lat_deg":50.05,"lon_deg":-4.3}]"#;
+    let by_mark = run(&h, &uniform_w_spec(via)).unwrap();
+    assert_eq!(by_mark.status, "forecast-ended", "{}", by_mark.message);
+    let (short, short_by_mark) = (s.short_nm.unwrap(), by_mark.short_nm.unwrap());
+    assert!(
+        (short_by_mark - short).abs() < 0.15 * short,
+        "{short} {short_by_mark}"
+    );
 }
 
 #[test]

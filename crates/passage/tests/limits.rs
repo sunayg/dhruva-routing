@@ -98,6 +98,10 @@ fn wind_over_the_limit_is_a_wall_unless_allowed() {
     assert_eq!(over.max_hs_m, Some(1.0));
     assert_eq!(over.at_ms, T0);
     assert_eq!(over.legs.len(), out.route.len() - 1);
+    // every leg says its wind, over the limit or not
+    let winds = out.route.iter().filter_map(|p| p.leg.map(|l| l.tws_kn));
+    assert!(winds.clone().all(|kn| (kn - 36.0).abs() < 0.5));
+    assert_eq!(winds.count(), out.route.len() - 1);
     assert!(!limited.waves_unchecked);
     assert!(ctl.fractions.windows(2).all(|w| w[1] >= w[0]));
 }

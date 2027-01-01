@@ -367,6 +367,10 @@ fn short_of_the_end_offers_change_first() {
     let t = page(&env);
     assert_eq!(row_of(&t, "figures", "arrive").title, "Forecast ends");
     assert_eq!(status_text(&t, "short"), "Stops 7 nm short of that place");
+    // a low panel shows the big figures only: not as an arrival
+    let first = &list(&t, "figures").rows[0];
+    assert!(matches!(&first.value, Some(Cell::Text(t)) if t == "Forecast ends, 7 nm short"));
+    assert!(matches!(first.level, Level::Warning));
     let pin = find(&t, "pin").unwrap();
     assert_eq!(ids(pin), ["edit", "save"]);
     assert!(matches!(button(&t, "edit").style, ButtonStyle::Primary));
