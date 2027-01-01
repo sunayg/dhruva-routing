@@ -93,7 +93,12 @@ fn a_bent_channel_narrower_than_the_harbour_steps() {
         ll(15.0257, 65.0011),
         ll(15.0295, 65.0058),
     ];
-    for (room_nm, wind_from_deg) in [(0.04, 225.0), (0.04, 50.0), (0.02, 225.0)] {
+    // (the last two leave no room for boards a boat can sail)
+    for (room_nm, wind_from_deg, by_motor) in [
+        (0.04, 225.0, false),
+        (0.04, 50.0, true),
+        (0.02, 225.0, true),
+    ] {
         let mut charts = TestCharts::open();
         charts.channel = Some(Channel {
             area: Box4(15.011, 64.9, 15.07, 65.1),
@@ -103,13 +108,16 @@ fn a_bent_channel_narrower_than_the_harbour_steps() {
         let mut cfg = tidal_boat();
         cfg.hazard.min_depth_m = 10.0;
         cfg.hazard.clearance_m = OFF_M;
-        let req = Request::new(bends[0], bends[4], T0, cfg);
+        let mut req = Request::new(bends[0], bends[4], T0, cfg);
         let sky = Tide::still(wind_from_deg, 12.0);
         let (out, tally, s) = go(&req, &sky, &charts);
         println!(
             "{room_nm} nm: {s:.1} s, {} calls, {tally:?}",
             charts.calls()
         );
+        let needed = |p: &RoutePoint| DataMask(p.data_mask).contains(DataMask::MOTOR_NEEDED);
+        assert_eq!(out.route.iter().any(needed), by_motor);
+        req.config.motor_past_range = by_motor;
         sound(&req, &sky, &charts, &out);
         assert!(charts.calls() < 750, "{}", charts.calls());
     }

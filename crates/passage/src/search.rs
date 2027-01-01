@@ -12,6 +12,7 @@ use crate::Stop;
 use crate::anchor::Wait;
 use crate::hint::{Hint, HintGrid};
 use crate::proof::sail;
+use crate::tacks::least_board_nm;
 use isochrone::end_line::{End, LineGeom};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use isochrone::hazards::Segment;
@@ -348,7 +349,7 @@ struct Point {
     /// The sail plan, [`NO_POLAR`] if none.
     polar: u8,
     at_goal: bool,
-    /// [`STRONG`], [`WAIT`] and [`WAITED`]: one byte, as there are many points.
+    /// [`STRONG`], [`WAIT`], [`WAITED`] and [`TURNED`]: one byte, as there are many points.
     marks: u8,
 }
 
@@ -358,6 +359,8 @@ const STRONG: u8 = 1;
 const WAIT: u8 = 2;
 /// It, or a point before it, waited.
 const WAITED: u8 = 4;
+/// The step to it began with a tack or a gybe.
+const TURNED: u8 = 8;
 
 fn strong(current_kn: f64) -> u8 {
     if current_kn >= STRONG_KN { STRONG } else { 0 }
@@ -879,6 +882,24 @@ impl Search<'_> {
         }
     }
 
+    /// Has the boat sailed `least_nm` or more since its last turn, at `n`?
+    fn far_from_turn(&self, store: &Store, n: u32, least_nm: f64) -> bool {
+        let (mut n, mut nm) = (n, 0.0);
+        while nm < least_nm {
+            let point = &store.points[n as usize];
+            if point.parent == NO_PARENT || point.is(WAIT) {
+                return true;
+            }
+            let at = self.place(&store.points, n);
+            nm += gc_distance_nm(self.place(&store.points, point.parent), at);
+            if point.is(TURNED) {
+                return nm >= least_nm;
+            }
+            n = point.parent;
+        }
+        true
+    }
+
     /// The straight distance to the goal, nm.
     fn straight_nm(&self, p: LatLon) -> f64 {
         match &self.aim {
@@ -1228,6 +1249,10 @@ fn run(
                 side = if first.twa_deg > 0.0 { 1 } else { -1 };
             }
             let turned = point.side != 0 && side != point.side;
+            // not twice within less than a boat can sail between two turns
+            if turned && !cx.far_from_turn(store, n, least_board_nm(sailor.motion, &first)) {
+                return Ok(());
+            }
             // (a tack or a gybe, by the course sailed after it)
             let turn_s = if turned {
                 sailor.motion.turn_s(first.twa_deg)
@@ -1360,7 +1385,9 @@ fn run(
                     .and_then(|p| u8::try_from(p).ok())
                     .unwrap_or(point.polar),
                 at_goal,
-                marks: (point.marks & WAITED) | if r.current_kn >= STRONG_KN { STRONG } else { 0 },
+                marks: (point.marks & WAITED)
+                    | if r.current_kn >= STRONG_KN { STRONG } else { 0 }
+                    | if turned { TURNED } else { 0 },
             };
             if !at_goal {
                 let key = cx.key(&next);
