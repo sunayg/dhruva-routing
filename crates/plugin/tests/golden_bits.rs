@@ -38,6 +38,7 @@ fn params_of(sc: &Scenario) -> Params {
         },
         integrator: st.get("integrator").str().to_string(),
         max_steps: sc.max_isochrones(),
+        passage: false,
     }
 }
 
@@ -96,11 +97,17 @@ fn data_dir(id: &str) -> PathBuf {
 
 #[test]
 fn golden_scenarios_in_wasm_are_bit_identical_to_the_host() {
-    for id in SCENARIOS {
-        let (_sc, p, polar, wgrid) = load(id);
+    // the classic search (the tests' yardstick) and the shipped one
+    let classic = SCENARIOS.iter().map(|id| (id, false));
+    // veering-rk4 ends inland, which the shipped search refuses
+    let shipped = ["uniform-w", "gradient"].iter().map(|id| (id, true));
+    let both = classic.chain(shipped);
+    for (id, passage) in both {
+        let (_sc, mut p, polar, wgrid) = load(id);
+        p.passage = passage;
         let host = probe_of(&golden_run(&p, &polar, &wgrid).unwrap());
-        assert_eq!(host.finish, "reached", "{id}: a real run");
-        assert!(host.isochrones > 10, "{id}: {host:?}");
+        assert_eq!(host.finish, "reached", "{id} {passage}: a real run");
+        assert!(host.route_points > 10, "{id} {passage}: {host:?}");
 
         let dir = data_dir(id);
         std::fs::create_dir_all(&dir).unwrap();
@@ -126,7 +133,7 @@ fn golden_scenarios_in_wasm_are_bit_identical_to_the_host() {
             panic!("{id}: not text");
         };
         let wasm_probe: Probe = serde_json::from_str(&text).unwrap();
-        assert_eq!(wasm_probe, host, "{id}: wasm and host differ");
+        assert_eq!(wasm_probe, host, "{id} {passage}: wasm and host differ");
         drop(kit);
         let _ = std::fs::remove_dir_all(&dir);
     }

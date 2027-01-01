@@ -32,6 +32,9 @@ pub struct Params {
     /// `newton` or `runge_kutta`.
     pub integrator: String,
     pub max_steps: u32,
+    /// Run the shipped search (`passage`) and not the classic one.
+    #[serde(default)]
+    pub passage: bool,
 }
 
 /// What the run came to: a few numbers in clear (so a mismatch can be read)
@@ -105,5 +108,6 @@ pub fn golden_run(p: &Params, polar_bytes: &[u8], wgrid_bytes: &[u8]) -> Result<
     let mut req = Request::new(ll(p.start), ll(p.end), p.departure_ms, cfg);
     req.max_points = 1_000_000;
     req.max_steps = p.max_steps;
-    route(&req, &w, &NoHazards, &mut NoControl).map_err(|e| format!("{e:?}"))
+    let search = if p.passage { passage::route } else { route };
+    search(&req, &w, &NoHazards, &mut NoControl).map_err(|e| format!("{e:?}"))
 }

@@ -1250,6 +1250,7 @@ dependencies = [
  "golden",
  "isochrone",
  "libm",
+ "passage",
  "polar",
  "routing-plugin",
  "serde",
