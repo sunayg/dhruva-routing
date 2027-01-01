@@ -252,7 +252,7 @@ pub struct RunSpec {
     pub waypoints: Vec<WaypointSpec>,
     /// Read by nothing: the search picks its own steps. Kept so that a
     /// plan saved before still loads.
-    #[serde(default, skip_serializing)]
+    #[serde(default)]
     pub delta_time_s: Option<f64>,
     #[serde(default)]
     pub currents: bool,
