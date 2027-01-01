@@ -7,6 +7,8 @@
 - A missing wind forecast is offered at the top of the plan: **Download** it
   from a weather plugin without leaving Routing, or **Set by hand**. The Wind
   page has **Get forecast**. Needs a Dhruva with forecasts between plugins.
+- The time slider runs from leaving to arriving of the picked route, and a
+  click on the route moves it there (needs a newer Dhruva).
 - A sailing boat can use its motor in light wind: **Use motor** on Your boat.
   The route's page says how long it is **Under motor**, and marks those legs.
 - With **Use currents** on, a trip longer than the currents forecast goes on
