@@ -115,3 +115,29 @@ fn motor_sailer_motors_in_a_calm() {
     assert!(straight(&path), "{path:?}");
     assert!((hours(&out, T0) - gc_distance_nm(A, B) / 6.0).abs() < 0.02);
 }
+
+/// A fast motor boat on a short trip that ends where the land map has land
+/// and the charts have water: the sketch's legs could not reach it, and it
+/// tried all the sea there is (1.1 million points, then too big).
+#[test]
+fn motor_boat_reaches_a_harbour_on_hint_land_cheaply() {
+    let charts = TestCharts::open();
+    let mut cfg = motor(None);
+    let BoatModel::Power(p) = &mut cfg.boat else {
+        unreachable!()
+    };
+    p.cruise_kn = 20.0;
+    let a = LatLon {
+        lat_deg: 50.0,
+        lon_deg: -5.0,
+    };
+    let b = LatLon {
+        lat_deg: 50.0 + 14.0 / 60.0,
+        lon_deg: -5.0,
+    };
+    let sky = Sea(0.5);
+    let req = Request::new(a, b, T0, cfg);
+    let (out, _, _) = go(&req, &sky, &charts);
+    sound(&req, &sky, &charts, &out);
+    assert!(out.work.candidates < 5_000, "{}", out.work.candidates);
+}
