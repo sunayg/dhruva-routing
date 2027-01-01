@@ -327,7 +327,7 @@ fn open_from_the_plan_find_a_route_restart_and_remove() {
     }
     // there again after a restart, and still the plan's wind
     let mut kit = sailing(&d.0).start().unwrap();
-    assert_eq!(store(&kit), [id.clone()]);
+    assert_eq!(store(&kit), std::slice::from_ref(&id));
     press(&mut kit, "edit");
     let wind = row(&kit, "settings", "wind").unwrap();
     assert!(wind.contains("west.grb2"), "{wind}");
