@@ -89,6 +89,8 @@ pub fn new_trip(n: usize) -> String {
     }
 }
 pub const LIMITS_UNREADABLE: &str = "Limits could not be read. Using the defaults.";
+pub const MOST_WIND: &str = "Most wind";
+pub const HIGHEST_WAVES: &str = "Highest waves";
 
 // stops and via points
 pub const KIND_VIA: &str = "Pass here";
@@ -647,6 +649,8 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("TYPICAL_SPEEDS", TYPICAL_SPEEDS),
         ("motor_boat", motor_boat(6.5)),
         c("LIMITS_UNREADABLE", LIMITS_UNREADABLE),
+        c("MOST_WIND", MOST_WIND),
+        c("HIGHEST_WAVES", HIGHEST_WAVES),
         c("OPEN_POLAR", OPEN_POLAR),
         c("YOUR_BOAT", YOUR_BOAT),
         c("WIND", WIND),

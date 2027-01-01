@@ -266,6 +266,13 @@ pub struct RunSpec {
     /// draft's name says "to <name>" instead of "to End".
     #[serde(default)]
     pub end_name: Option<String>,
+    /// The boat's most wind, true, knots, as it was when the run was made.
+    /// None in plans from before there was one.
+    #[serde(default)]
+    pub max_wind_kn: Option<f64>,
+    /// The boat's highest waves, metres; as `max_wind_kn`.
+    #[serde(default)]
+    pub max_waves_m: Option<f64>,
 }
 
 /// One forecast, for the panel's "Wind: …" line and its choice.
@@ -1182,6 +1189,8 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, Failure> {
     if spec.wind == WindSpec::None && matches!(boat, BoatModel::Sail(_)) {
         return Err(text::NEEDS_WIND.to_string().into());
     }
+    // The boat's limits are not walls yet: the search that takes them calls
+    // `boat_limits::set_walls(spec, &mut cfg)` here.
     let cfg = config_for(spec, boat);
     let mut settings = Settings::new(cfg);
     settings.retry_step = retry_step_for(spec);

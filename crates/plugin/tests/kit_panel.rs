@@ -820,6 +820,27 @@ fn a_boat_picked_from_the_list_is_kept() {
 }
 
 #[test]
+fn a_boats_limits_are_kept_and_sent() {
+    let d = dir("kp-boat-limits");
+    {
+        let mut kit = ready(&d);
+        pick(&mut kit, "settings", "boat");
+        kit.ui("routing", "mostWind", UiAction::SetNumber(25.0))
+            .unwrap();
+        kit.ui("routing", "highestWaves", UiAction::SetNumber(2.5))
+            .unwrap();
+        assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+        assert_eq!(warnings(&kit), Vec::<String>::new());
+    }
+    let mut kit = ready(&d);
+    leave_at(&mut kit, T0);
+    press(&mut kit, "find");
+    let s = started_spec(&kit);
+    assert_eq!(s["max_wind_kn"], 25.0);
+    assert_eq!(s["max_waves_m"], 2.5);
+}
+
+#[test]
 fn the_wind_page_and_wind_by_hand_are_taken_by_the_app() {
     let d = dir("kp-hand");
     let mut kit = ready(&d);

@@ -36,6 +36,7 @@ fn request(f: &Found, env: &Env, wind: Option<&ForecastInfo>) -> RunSpec {
         spec.wind = WindSpec::Field(w.field_id.clone());
     }
     env.limits.apply(&mut spec);
+    env.boat_limits.apply(&mut spec);
     spec
 }
 

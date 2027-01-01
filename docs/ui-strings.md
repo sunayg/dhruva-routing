@@ -21,6 +21,8 @@
 | 12 | TYPICAL_SPEEDS | These are typical speeds. For your own boat, open its polar file. |
 | 4 | motor_boat | Motor boat 6.5 kn |
 | 8 | LIMITS_UNREADABLE | Limits could not be read. Using the defaults. |
+| 2 | MOST_WIND | Most wind |
+| 2 | HIGHEST_WAVES | Highest waves |
 | 3 | OPEN_POLAR | Open polar file |
 | 2 | YOUR_BOAT | Your boat |
 | 1 | WIND | Wind |

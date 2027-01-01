@@ -24,6 +24,7 @@ mod running;
 mod stop;
 mod wind;
 
+use crate::boat_limits::{self, BoatLimits};
 use crate::fields::covers;
 use crate::job::{
     BatchSpec, BoatSpec, ForecastInfo, Pos, RunSpec, SideSpec, Summary, WaypointSpec, WindSpec,
@@ -75,6 +76,8 @@ pub struct Env {
     /// A fix came, but it is too old to be the boat's position.
     pub gps_old: bool,
     pub limits: Limits,
+    /// The wind and wave limits of each boat.
+    pub boat_limits: boat_limits::Kept,
     /// The routes found, of one trip.
     pub routes: Routes,
     /// The places of the plan that the charts refuse, and why.
@@ -96,6 +99,7 @@ impl Env {
             areas: BTreeMap::new(),
             gps_old: false,
             limits: Limits::default(),
+            boat_limits: boat_limits::Kept::default(),
             routes: Routes::default(),
             bad: Vec::new(),
             lined: Vec::new(),
@@ -551,8 +555,11 @@ fn spec_of(plan: &Plan, env: &Env) -> Option<RunSpec> {
         clearance_m: None,
         avoid_unknown: false,
         end_name: plan.to_name.clone(),
+        max_wind_kn: None,
+        max_waves_m: None,
     };
     env.limits.apply(&mut spec);
+    env.boat_limits.apply(&mut spec);
     Some(spec)
 }
 
@@ -716,6 +723,8 @@ pub enum Effect {
     ChooseBoat(BoatSpec),
     /// Keep these limits.
     SaveLimits(Limits),
+    /// Keep these limits for this boat.
+    SaveBoatLimits(BoatSpec, BoatLimits),
     /// Start the compute job with this request (`jobs.start`).
     Start(BatchSpec),
     /// The same, each run taking the place of the routes with its letters.
