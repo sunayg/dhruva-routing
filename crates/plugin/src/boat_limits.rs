@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The most wind and the highest waves of each boat (routing method design
-//! §6), and how long a tack and a gybe take it. The plugin keeps them, one
-//! set for a boat.
+//! §6), how long a tack and a gybe take it, and whether it uses its motor or
+//! its anchor. The plugin keeps them, one set for a boat.
 
 use crate::job::{BoatSpec, MotorSpec, RunSpec};
 use crate::keep::Files;
@@ -21,6 +21,8 @@ pub const TURN_MIN: (f64, f64, f64) = (0.5, 15.0, 0.5);
 pub const MOTOR_BELOW_KN: (f64, f64, f64) = (0.5, 10.0, 0.5);
 /// Least, most and step of the speed under motor, knots.
 pub const MOTOR_KN: (f64, f64, f64) = (1.0, 15.0, 0.5);
+/// Least, most and step of the deepest water to anchor in, metres.
+pub const ANCHOR_DEPTH_M: (f64, f64, f64) = (3.0, 50.0, 1.0);
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -37,6 +39,10 @@ pub struct BoatLimits {
     pub motor_below_kn: f64,
     /// Its speed under motor, knots.
     pub motor_kn: f64,
+    /// A sailing boat may wait at anchor.
+    pub anchor: bool,
+    /// The deepest water it anchors in, metres.
+    pub anchor_deepest_m: f64,
 }
 
 impl Default for BoatLimits {
@@ -49,6 +55,8 @@ impl Default for BoatLimits {
             motor: false,
             motor_below_kn: 3.0,
             motor_kn: 5.0,
+            anchor: false,
+            anchor_deepest_m: 15.0,
         }
     }
 }
@@ -73,6 +81,12 @@ impl BoatLimits {
             motor: self.motor,
             motor_below_kn: held(self.motor_below_kn, MOTOR_BELOW_KN, usual.motor_below_kn),
             motor_kn: held(self.motor_kn, MOTOR_KN, usual.motor_kn),
+            anchor: self.anchor,
+            anchor_deepest_m: held(
+                self.anchor_deepest_m,
+                ANCHOR_DEPTH_M,
+                usual.anchor_deepest_m,
+            ),
         }
     }
 }
@@ -142,7 +156,13 @@ impl Kept {
             }
             _ => true,
         };
+        let anchored = match (spec.anchor, l.anchor && turns) {
+            (None, false) => false,
+            (Some(m), true) => other(Some(m), l.anchor_deepest_m),
+            _ => true,
+        };
         motored
+            || anchored
             || other(spec.max_wind_kn, l.most_wind_kn)
             || other(spec.max_waves_m, l.highest_waves_m)
             || turned(spec.tack_s, l.tack_min, usual.tack_min)
@@ -161,6 +181,7 @@ impl Kept {
             below_kn: l.motor_below_kn,
             kn: l.motor_kn,
         });
+        spec.anchor = (l.anchor && sails).then_some(l.anchor_deepest_m);
     }
 }
 
@@ -196,5 +217,8 @@ pub fn set_walls(spec: &RunSpec, cfg: &mut Config) {
         cfg.use_motor = true;
         cfg.motor_speed_threshold_kn = held(m.below_kn, MOTOR_BELOW_KN, usual.motor_below_kn);
         cfg.motor_speed_kn = held(m.kn, MOTOR_KN, usual.motor_kn);
+    }
+    if let Some(m) = spec.anchor {
+        cfg.anchor_deepest_m = Some(held(m, ANCHOR_DEPTH_M, usual.anchor_deepest_m));
     }
 }

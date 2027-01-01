@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- A sailing boat can be set to wait at anchor: **Use anchor** on Your boat.
+  A route with a wait says how long it is **At anchor**, and marks where.
 - A sailing boat can use its motor in light wind: **Use motor** on Your boat.
   The route's page says how long it is **Under motor**, and marks those legs.
 - Fixed: comparing routes could leave the panel stuck, and blank after a

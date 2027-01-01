@@ -16,6 +16,8 @@ fn from_the_design(name: &str) -> bool {
             "new_trip",
             "SAVED_FORECASTS",
             "TYPICAL_SPEEDS",
+            // the approved design of waiting at anchor
+            "ANCHOR_CHECK",
             "NO_WIND_HERE",
             "ROUTES_FULL",
             "ON_LAND_PICK",

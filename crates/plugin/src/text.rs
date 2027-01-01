@@ -97,6 +97,9 @@ pub const GYBE_TIME: &str = "Time for a gybe";
 pub const USE_MOTOR: &str = "Use motor";
 pub const MOTOR_BELOW: &str = "Motor when slower than";
 pub const MOTOR_SPEED: &str = "Speed under motor";
+/// A sailing boat's waits at anchor, on the boat page.
+pub const USE_ANCHOR: &str = "Use anchor";
+pub const ANCHOR_DEPTH: &str = "Deepest to anchor";
 
 // over the boat's limits (routing method design §6)
 /// On the chart button.
@@ -345,6 +348,21 @@ pub const UNDER_WAY: &str = "Under way";
 /// A route's time under motor, and the mark of a motored leg.
 pub const UNDER_MOTOR: &str = "Under motor";
 pub const MOTORED: &str = "Motor";
+/// A route's waits at anchor: their time, each one, and its mark.
+pub const AT_ANCHOR: &str = "At anchor";
+pub const ANCHOR: &str = "Anchor";
+pub const ANCHOR_TO: &str = "to";
+pub const ANCHOR_CHECK: &str = "Check the bottom and no-anchoring areas on the chart.";
+pub fn anchor_under(deepest_m: f64) -> String {
+    format!("Anchor, under {deepest_m} m deep")
+}
+pub fn anchor_mark(min: i64) -> String {
+    if min < 60 {
+        format!("Anchor {min} min")
+    } else {
+        format!("Anchor {} h", (min + 30) / 60)
+    }
+}
 pub const DEPTH_NOT_KNOWN: &str = "Depth not known";
 pub const FINDING_ROUTE: &str = "Finding route";
 pub fn percent(f: f32) -> String {
@@ -688,6 +706,8 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("USE_MOTOR", USE_MOTOR),
         c("MOTOR_BELOW", MOTOR_BELOW),
         c("MOTOR_SPEED", MOTOR_SPEED),
+        c("USE_ANCHOR", USE_ANCHOR),
+        c("ANCHOR_DEPTH", ANCHOR_DEPTH),
         c("OVER_SHORT", OVER_SHORT),
         c("OVER_FROM", OVER_FROM),
         c("WAVES_NOT_CHECKED", WAVES_NOT_CHECKED),
@@ -830,6 +850,12 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("UNDER_WAY", UNDER_WAY),
         c("UNDER_MOTOR", UNDER_MOTOR),
         c("MOTORED", MOTORED),
+        c("AT_ANCHOR", AT_ANCHOR),
+        c("ANCHOR", ANCHOR),
+        c("ANCHOR_TO", ANCHOR_TO),
+        c("ANCHOR_CHECK", ANCHOR_CHECK),
+        ("anchor_under", anchor_under(15.0)),
+        ("anchor_mark", anchor_mark(240)),
         c("DEPTH_NOT_KNOWN", DEPTH_NOT_KNOWN),
         c("FINDING_ROUTE", FINDING_ROUTE),
         c("PICK_ANOTHER", PICK_ANOTHER),

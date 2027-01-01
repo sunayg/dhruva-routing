@@ -20,7 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const USAGE: &str = "usage: trip-timer synth|cm93 <trip>|all [--leaving N (1-6, default 3)]
-  [--boat sail|motor|both] [--out FILE] [--time-limit S (default 900)]
+  [--boat sail|motor|both] [--anchor M (deepest to anchor)] [--out FILE]
+  [--time-limit S (default 900)]
   [--tile-ms MS (synth only, default 6.5)] [--where]";
 
 /// Between two leaving times.
@@ -39,6 +40,8 @@ struct Args {
     motor: bool,
     /// A sailing boat that motors in light wind.
     both: bool,
+    /// A sailing boat that may anchor in water no deeper than this, m.
+    anchor: Option<f64>,
     out: Option<String>,
     limit_s: f64,
     tile_ms: f64,
@@ -52,6 +55,7 @@ fn args() -> Result<Args, String> {
         leaving: 3,
         motor: false,
         both: false,
+        anchor: None,
         out: None,
         limit_s: 900.0,
         tile_ms: 6.5,
@@ -92,6 +96,7 @@ fn args() -> Result<Args, String> {
                     _ => return Err("--boat is sail, motor or both".into()),
                 };
             }
+            "--anchor" => a.anchor = Some(number()?),
             "--out" => a.out = Some(v),
             "--time-limit" => a.limit_s = number()?,
             "--tile-ms" => a.tile_ms = number()?,
@@ -265,6 +270,7 @@ fn run_trip(args: &Args, world: &Arc<World>, name: &str) -> Result<Timed, String
             max_waves_m: Some(HIGHEST_WAVES_M),
             tack_s: None,
             gybe_s: None,
+            anchor: args.anchor.filter(|_| !args.motor),
         })
         .collect();
     let batch = BatchSpec { runs: runs.clone() };
@@ -318,6 +324,11 @@ fn run_trip(args: &Args, world: &Arc<World>, name: &str) -> Result<Timed, String
             status = "time-limit".into();
         }
         entry["status"] = json!(status);
+        let waits = job::waits(&sum.route);
+        let anchored_ms: i64 = waits.iter().map(|w| w.to_ms - w.from_ms).sum();
+        let anchor_hours = anchored_ms as f64 / 3_600_000.0;
+        entry["waits"] = json!(waits.len());
+        entry["anchor_hours"] = json!(round(anchor_hours));
         entry["distance_nm"] = json!(round(sum.distance_nm));
         entry["hours"] = json!(hours.map(round));
         entry["points"] = json!(sum.route.len());
@@ -360,13 +371,14 @@ fn run_trip(args: &Args, world: &Arc<World>, name: &str) -> Result<Timed, String
                 turns,
                 sum.route.len(),
                 sum.over.is_some(),
+                (waits.len(), anchor_hours),
             ));
         }
         leavings.push(entry);
     }
 
-    let (status, nm, hours, turns, points, over) =
-        first.unwrap_or(("failed".into(), 0.0, None, None, 0, false));
+    let (status, nm, hours, turns, points, over, (waits, anchor_hours)) =
+        first.unwrap_or(("failed".into(), 0.0, None, None, 0, false, (0, 0.0)));
     let text = |v: Option<String>| v.unwrap_or_else(|| "-".into());
     let next = seconds
         .iter()
@@ -375,7 +387,7 @@ fn run_trip(args: &Args, world: &Arc<World>, name: &str) -> Result<Timed, String
         .collect::<Vec<_>>()
         .join(" ");
     let mut row = format!(
-        "{name:<13} {:>7} {:<14} {:>6} {:>6} {:>5} {:>4} {:>5} {:>7.1} {:>7.1} {:>6} {:>5} {:>6}  {}{} {charts_say} {sail_says}",
+        "{name:<13} {:>7} {:<14} {:>6} {:>6} {:>5} {:>4} {:>5} {:>7.1} {:>7.1} {:>6} {:>5} {:>6} {waits:>5} {anchor_hours:>6.1}  {}{} {charts_say} {sail_says}",
         text(seconds.first().map(|s| format!("{s:.1}"))),
         if next.is_empty() { "-" } else { &next },
         total.check_calls,
@@ -443,7 +455,7 @@ fn main() {
         .as_ref()
         .map(|p| std::fs::File::create(p).unwrap_or_else(|e| fail(format!("{p}: {e}"))));
     println!(
-        "{:<13} {:>7} {:<14} {:>6} {:>6} {:>5} {:>4} {:>5} {:>7} {:>7} {:>6} {:>5} {:>6}  finish charts sailed",
+        "{:<13} {:>7} {:<14} {:>6} {:>6} {:>5} {:>4} {:>5} {:>7} {:>7} {:>6} {:>5} {:>6} {:>5} {:>6}  finish charts sailed",
         "trip",
         "first_s",
         "next_s",
@@ -457,6 +469,8 @@ fn main() {
         "hours",
         "turns",
         "points",
+        "waits",
+        "anch_h",
     );
     let mut wrong = false;
     let mut broken = false;
