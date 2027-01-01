@@ -93,6 +93,10 @@ pub const MOST_WIND: &str = "Most wind";
 pub const HIGHEST_WAVES: &str = "Highest waves";
 pub const TACK_TIME: &str = "Time for a tack";
 pub const GYBE_TIME: &str = "Time for a gybe";
+/// A sailing boat's motor for light wind, on the boat page.
+pub const USE_MOTOR: &str = "Use motor";
+pub const MOTOR_BELOW: &str = "Motor when slower than";
+pub const MOTOR_SPEED: &str = "Speed under motor";
 
 // over the boat's limits (routing method design §6)
 /// On the chart button.
@@ -338,6 +342,9 @@ pub const CLOSE_TO_WIND: &str = "Close to the wind";
 pub const ACROSS_WIND: &str = "Across the wind";
 pub const WIND_BEHIND: &str = "Wind behind";
 pub const UNDER_WAY: &str = "Under way";
+/// A route's time under motor, and the mark of a motored leg.
+pub const UNDER_MOTOR: &str = "Under motor";
+pub const MOTORED: &str = "Motor";
 pub const DEPTH_NOT_KNOWN: &str = "Depth not known";
 pub const FINDING_ROUTE: &str = "Finding route";
 pub fn percent(f: f32) -> String {
@@ -678,6 +685,9 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("HIGHEST_WAVES", HIGHEST_WAVES),
         c("TACK_TIME", TACK_TIME),
         c("GYBE_TIME", GYBE_TIME),
+        c("USE_MOTOR", USE_MOTOR),
+        c("MOTOR_BELOW", MOTOR_BELOW),
+        c("MOTOR_SPEED", MOTOR_SPEED),
         c("OVER_SHORT", OVER_SHORT),
         c("OVER_FROM", OVER_FROM),
         c("WAVES_NOT_CHECKED", WAVES_NOT_CHECKED),
@@ -818,6 +828,8 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("ACROSS_WIND", ACROSS_WIND),
         c("WIND_BEHIND", WIND_BEHIND),
         c("UNDER_WAY", UNDER_WAY),
+        c("UNDER_MOTOR", UNDER_MOTOR),
+        c("MOTORED", MOTORED),
         c("DEPTH_NOT_KNOWN", DEPTH_NOT_KNOWN),
         c("FINDING_ROUTE", FINDING_ROUTE),
         c("PICK_ANOTHER", PICK_ANOTHER),

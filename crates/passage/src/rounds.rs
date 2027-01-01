@@ -46,10 +46,13 @@ const GROW: [f64; 2] = [1.0, 3.0];
 const HARBOUR_NM: [f64; 2] = [3.0, 10.0];
 /// How far round the ends the steps stay short once it matters, nm.
 const HARBOUR_CARE_NM: f64 = 2.0;
-/// A route to the forecast's end stops this long before it, and is shaped
-/// from one that stops this long before it, ms.
+/// A route to the forecast's end stops this long before it, ms.
 const CUT_MS: i64 = 120_000;
-const CUT_SHAPE_MS: i64 = 1_200_000;
+/// A part of a route shorter than this helps nobody, ms.
+const LEAST_PART_MS: i64 = 1_200_000;
+/// A route this much later than the search had it is searched for again, each
+/// step sailed as the proof does.
+const LATE: f64 = 0.02;
 /// The narrowest strip: a short trip may have a long way round, nm.
 const LEAST_WIDTH_NM: f64 = 5.0;
 /// A route that ends this near a goal line has arrived, nm.
@@ -581,10 +584,12 @@ impl End_ {
         )
     }
 
-    /// Is this answer better than an [`End_::unfinished`] one?
+    /// Is this answer better than `first`, which was found before?
     fn beats(&self, first: &End_) -> bool {
         match (self, first) {
+            (End_::Proved(now), End_::Proved(was)) => now.arrival_ms() < was.arrival_ms(),
             (End_::Proved(_), _) => true,
+            (_, End_::Proved(_)) => false,
             (End_::Part(_, short), End_::Part(_, was)) => short < was,
             (End_::Part(..), _) => true,
             (End_::No { .. }, _) => false,
@@ -894,12 +899,40 @@ impl Job<'_, '_> {
                     < arrival_watched(motion, &cut, leave, &mut go_on)?;
                 Mended::Route(if sooner { plain } else { cut })
             }
-            (Mended::Route(cut), _) => Mended::Route(cut),
+            // as far as the forecast lasts: the one that gets nearer
+            (Mended::Cut(cut), Mended::Cut(plain)) => {
+                let short = |way: &[LatLon]| {
+                    let way = self.trimmed(way, CUT_MS);
+                    way.last()
+                        .map_or(f64::INFINITY, |&p| self.short_by_nm(hint, p))
+                };
+                let nearer = short(&plain) < short(&cut);
+                Mended::Cut(if nearer { plain } else { cut })
+            }
+            (Mended::Route(way), _) | (_, Mended::Route(way)) => Mended::Route(way),
+            (Mended::Cut(way), _) | (_, Mended::Cut(way)) => Mended::Cut(way),
             (_, plain) => plain,
         })
     }
 
     fn rounds(&self, chart: &mut Chart, seen: &mut Seen, tally: &mut Tally) -> Result<End_, Stop> {
+        let mut spare = None;
+        let end = self.rounds_with(chart, seen, tally, &mut spare)?;
+        Ok(match spare {
+            Some(first) if !end.beats(&first) => first,
+            _ => end,
+        })
+    }
+
+    /// The rounds. `spare` is a proved answer that may be bettered: what
+    /// comes out may be worse than it.
+    fn rounds_with(
+        &self,
+        chart: &mut Chart,
+        seen: &mut Seen,
+        tally: &mut Tally,
+        spare: &mut Option<End_>,
+    ) -> Result<End_, Stop> {
         let kept = seen.kept;
         let held = seen.chart;
         let mut grows = GROW.iter();
@@ -911,6 +944,8 @@ impl Job<'_, '_> {
         let mut strict = false;
         // a leg was refused, so steps must stay strict
         let mut must = false;
+        // every step sailed as the proof does
+        let mut exact = false;
         let mut follows = true;
         // short steps round the ends, once no way was found without
         let mut harbour_nm = 0.0;
@@ -976,6 +1011,7 @@ impl Job<'_, '_> {
             steps.look_nm = look_nm;
             steps.longest_nm = steps.longest_nm.max(0.2);
             steps.harbour_nm = harbour_nm;
+            steps.exact = exact;
             tally.fine += 1;
             seen.begin(FINE_SHARE);
             let found = {
@@ -1011,7 +1047,7 @@ impl Job<'_, '_> {
                         forecast_ended,
                         no_answer: false,
                     };
-                    if forecast_ended {
+                    if forecast_ended || spare.is_some() {
                         return Ok(last);
                     }
                     // a harbour mouth may be too narrow for the steps taken
@@ -1068,30 +1104,35 @@ impl Job<'_, '_> {
                 _ => track,
             };
 
-            // room for what shaping may add
-            let points = if cut {
-                self.trimmed(&track.points, CUT_SHAPE_MS)
-            } else {
-                track.points
-            };
+            let arrival_ms = track.arrival_ms;
+            let track_end = track.points.last().copied().unwrap_or(self.start);
+            let points = track.points;
             // the forecast ends before the boat has got anywhere
             let nowhere = End_::No {
                 nearest_nm: self.trip_nm,
                 forecast_ended: true,
                 no_answer: false,
             };
-            if cut && points.len() < 2 {
+            if points.len() < 2 {
                 return Ok(nowhere);
             }
             let shaped = self.shape(&points, &hint, &shut, chart, seen, cut)?;
             held.set(chart.bytes());
             let points = match shaped {
                 Mended::Route(points) => points,
+                Mended::Cut(points) => {
+                    cut = true;
+                    points
+                }
                 Mended::Shut { from, to } => {
                     tally.unheld += 1;
+                    seen.boat_refused = true;
+                    if spare.is_some() {
+                        return Ok(NONE);
+                    }
                     // it may be a limit: see better, and sketch again
                     if look_nm > LOOK_CLOSE_NM
-                        && over_limit(self.motion, from, to, track.arrival_ms, self.departure_ms)
+                        && over_limit(self.motion, from, to, arrival_ms, self.departure_ms)
                     {
                         look_nm = LOOK_CLOSE_NM;
                         sketch = None;
@@ -1100,7 +1141,7 @@ impl Job<'_, '_> {
                         continue;
                     }
                     shut_middle(&mut shut, from, to, [self.start, self.target]);
-                    (strict, must) = (true, true);
+                    (strict, must, exact) = (true, true, true);
                     last = NONE;
                     continue;
                 }
@@ -1125,12 +1166,33 @@ impl Job<'_, '_> {
                     }
                     // a way that only waits for the forecast to end, or
                     // leads off, is not handed out
-                    if short_by_nm >= self.short_by_nm(&hint, self.start) {
+                    let brief = proved.arrival_ms() - self.departure_ms < LEAST_PART_MS;
+                    if brief || short_by_nm >= self.short_by_nm(&hint, self.start) {
                         return Ok(nowhere);
                     }
-                    return Ok(End_::Part(Box::new(proved), short_by_nm));
+                    let gone = self.short_by_nm(&hint, track_end);
+                    let part = End_::Part(Box::new(proved), short_by_nm);
+                    if exact || round + 1 == MOST_ROUNDS || short_by_nm - gone < LATE * self.trip_nm
+                    {
+                        return Ok(part);
+                    }
+                    *spare = Some(part);
+                    (strict, exact) = (true, true);
+                    roomy = true;
                 }
-                Ok(proved) => return Ok(End_::Proved(Box::new(proved))),
+                Ok(proved) => {
+                    let took = |ms: i64| ms.saturating_sub(self.departure_ms) as f64;
+                    let late = took(proved.arrival_ms()) > (1.0 + LATE) * took(arrival_ms);
+                    let proved = End_::Proved(Box::new(proved));
+                    if exact || !late || round + 1 == MOST_ROUNDS {
+                        return Ok(proved);
+                    }
+                    // the wind turned on the way, and the tacks put in
+                    // cost more than the search knew: search as it is sailed
+                    *spare = Some(proved);
+                    (strict, exact) = (true, true);
+                    roomy = true;
+                }
                 Err(Unproved::Stop(stop)) => return Err(stop),
                 Err(Unproved::Chart { at, others, .. }) => {
                     tally.chart_failures += 1;

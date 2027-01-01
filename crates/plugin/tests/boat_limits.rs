@@ -233,3 +233,107 @@ fn a_changed_turn_time_makes_an_old_result_differ() {
     Kept::load(&files).apply(&mut m);
     assert!(!Kept::load(&files).differ(&m));
 }
+
+fn motoring(below_kn: f64, kn: f64) -> BoatLimits {
+    BoatLimits {
+        motor: true,
+        motor_below_kn: below_kn,
+        motor_kn: kn,
+        ..BoatLimits::default()
+    }
+}
+
+fn sail_model() -> BoatModel {
+    let polar = polar::Polar::open_bytes("a.pol", &read("testdata/polars/cruiser-35ft.pol"));
+    BoatModel::Sail(polar::Boat {
+        polars: vec![polar.unwrap()],
+    })
+}
+
+#[test]
+fn the_motor_is_off_and_kept_for_each_boat() {
+    let usual = BoatLimits::default();
+    assert_eq!(
+        (usual.motor, usual.motor_below_kn, usual.motor_kn),
+        (false, 3.0, 5.0)
+    );
+    let files = MemFiles::new();
+    save(&files, &typical("sail-30"), motoring(2.5, 6.0)).unwrap();
+    assert_eq!(load(&files, &typical("sail-30")), motoring(2.5, 6.0));
+    assert_eq!(load(&files, &typical("sail-35")), usual);
+    // out of range is held
+    save(&files, &typical("sail-30"), motoring(99.0, 0.0)).unwrap();
+    assert_eq!(load(&files, &typical("sail-30")), motoring(10.0, 1.0));
+    // a file from before the motor
+    let files = MemFiles::new();
+    files
+        .write(
+            "boat-limits.json",
+            br#"{"typical:sail-30":{"most_wind_kn":25,"highest_waves_m":3,"tack_min":2,"gybe_min":2}}"#,
+        )
+        .unwrap();
+    let old = load(&files, &typical("sail-30"));
+    assert_eq!(
+        (old.most_wind_kn, old.motor, old.motor_kn),
+        (25.0, false, 5.0)
+    );
+}
+
+#[test]
+fn the_motor_goes_into_the_run() {
+    let files = MemFiles::new();
+    let boat = typical("sail-30");
+    let mut plan = spec("");
+    plan.boat = boat.clone();
+    assert_eq!(plan.motor, None, "an old plan has no motor");
+    let mut cfg = Config::new_route_defaults(sail_model());
+    set_walls(&plan, &mut cfg);
+    assert!(!cfg.use_motor);
+
+    Kept::load(&files).apply(&mut plan);
+    assert_eq!(plan.motor, None, "off");
+    save(&files, &boat, motoring(2.5, 6.0)).unwrap();
+    assert!(Kept::load(&files).differ(&plan));
+    Kept::load(&files).apply(&mut plan);
+    assert!(!Kept::load(&files).differ(&plan));
+    let mut cfg = config_for(&plan, sail_model());
+    set_walls(&plan, &mut cfg);
+    assert!(cfg.use_motor);
+    assert_eq!(
+        (cfg.motor_speed_threshold_kn, cfg.motor_speed_kn),
+        (2.5, 6.0)
+    );
+
+    // another number, and off
+    save(&files, &boat, motoring(2.5, 7.0)).unwrap();
+    assert!(Kept::load(&files).differ(&plan));
+    save(
+        &files,
+        &boat,
+        BoatLimits {
+            motor: false,
+            ..motoring(2.5, 6.0)
+        },
+    )
+    .unwrap();
+    assert!(Kept::load(&files).differ(&plan));
+    // off both times, the numbers say nothing
+    Kept::load(&files).apply(&mut plan);
+    save(
+        &files,
+        &boat,
+        BoatLimits {
+            motor: false,
+            ..motoring(9.0, 12.0)
+        },
+    )
+    .unwrap();
+    assert!(!Kept::load(&files).differ(&plan));
+
+    // a motor boat has no second motor
+    let mut power = spec("");
+    power.boat = motor(8.0);
+    save(&files, &motor(8.0), motoring(2.5, 6.0)).unwrap();
+    Kept::load(&files).apply(&mut power);
+    assert_eq!(power.motor, None);
+}

@@ -3,7 +3,7 @@
 //! §6), and how long a tack and a gybe take it. The plugin keeps them, one
 //! set for a boat.
 
-use crate::job::{BoatSpec, RunSpec};
+use crate::job::{BoatSpec, MotorSpec, RunSpec};
 use crate::keep::Files;
 use isochrone::config::Config;
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,10 @@ pub const WAVES_M: (f64, f64, f64) = (0.5, 15.0, 0.5);
 /// Least, most and step of the time for a tack or a gybe, minutes. Not
 /// less: a turn that costs nearly nothing is taken every few hundred metres.
 pub const TURN_MIN: (f64, f64, f64) = (0.5, 15.0, 0.5);
+/// Least, most and step of the speed below which the motor is used, knots.
+pub const MOTOR_BELOW_KN: (f64, f64, f64) = (0.5, 10.0, 0.5);
+/// Least, most and step of the speed under motor, knots.
+pub const MOTOR_KN: (f64, f64, f64) = (1.0, 15.0, 0.5);
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -27,6 +31,12 @@ pub struct BoatLimits {
     pub tack_min: f64,
     /// Time for a gybe, minutes.
     pub gybe_min: f64,
+    /// A sailing boat uses its motor in light wind.
+    pub motor: bool,
+    /// It motors when it would sail slower than this, knots.
+    pub motor_below_kn: f64,
+    /// Its speed under motor, knots.
+    pub motor_kn: f64,
 }
 
 impl Default for BoatLimits {
@@ -36,6 +46,9 @@ impl Default for BoatLimits {
             highest_waves_m: 4.0,
             tack_min: 1.0,
             gybe_min: 1.0,
+            motor: false,
+            motor_below_kn: 3.0,
+            motor_kn: 5.0,
         }
     }
 }
@@ -57,6 +70,9 @@ impl BoatLimits {
             highest_waves_m: held(self.highest_waves_m, WAVES_M, usual.highest_waves_m),
             tack_min: held(self.tack_min, TURN_MIN, usual.tack_min),
             gybe_min: held(self.gybe_min, TURN_MIN, usual.gybe_min),
+            motor: self.motor,
+            motor_below_kn: held(self.motor_below_kn, MOTOR_BELOW_KN, usual.motor_below_kn),
+            motor_kn: held(self.motor_kn, MOTOR_KN, usual.motor_kn),
         }
     }
 }
@@ -119,7 +135,15 @@ impl Kept {
         let turned = |s: Option<f64>, min: f64, usual: f64| {
             turns && (s.unwrap_or(usual * 60.0) - min * 60.0).abs() > 1e-6
         };
-        other(spec.max_wind_kn, l.most_wind_kn)
+        let motored = match (spec.motor, l.motor && turns) {
+            (None, false) => false,
+            (Some(m), true) => {
+                other(Some(m.below_kn), l.motor_below_kn) || other(Some(m.kn), l.motor_kn)
+            }
+            _ => true,
+        };
+        motored
+            || other(spec.max_wind_kn, l.most_wind_kn)
             || other(spec.max_waves_m, l.highest_waves_m)
             || turned(spec.tack_s, l.tack_min, usual.tack_min)
             || turned(spec.gybe_s, l.gybe_min, usual.gybe_min)
@@ -132,6 +156,11 @@ impl Kept {
         spec.max_waves_m = Some(l.highest_waves_m);
         spec.tack_s = Some(l.tack_min * 60.0);
         spec.gybe_s = Some(l.gybe_min * 60.0);
+        let sails = !matches!(spec.boat, BoatSpec::Motor { .. });
+        spec.motor = (l.motor && sails).then_some(MotorSpec {
+            below_kn: l.motor_below_kn,
+            kn: l.motor_kn,
+        });
     }
 }
 
@@ -162,5 +191,10 @@ pub fn set_walls(spec: &RunSpec, cfg: &mut Config) {
     }
     if let Some(s) = spec.gybe_s {
         cfg.jibing_time_s = held(s, turn, usual.gybe_min * 60.0);
+    }
+    if let Some(m) = spec.motor {
+        cfg.use_motor = true;
+        cfg.motor_speed_threshold_kn = held(m.below_kn, MOTOR_BELOW_KN, usual.motor_below_kn);
+        cfg.motor_speed_kn = held(m.kn, MOTOR_KN, usual.motor_kn);
     }
 }

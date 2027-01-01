@@ -7,6 +7,7 @@
 mod common;
 
 mod boat;
+mod bounds;
 mod isochrones;
 mod leave;
 mod limits;
@@ -214,4 +215,18 @@ fn result_summary() -> Summary {
     let s = run_compute(&h, &uniform_w_spec("")).unwrap().summary;
     assert_eq!(s.status, "reached");
     s
+}
+
+/// A page as drawn: every one any test makes is within the host's limits
+/// before anything is cut.
+trait Drawn {
+    fn drawn(&self, env: &Env) -> Node;
+}
+
+impl Drawn for Model {
+    fn drawn(&self, env: &Env) -> Node {
+        let tree = self.tree(env);
+        assert_eq!(bounds::over_limits(&tree), None);
+        tree
+    }
 }

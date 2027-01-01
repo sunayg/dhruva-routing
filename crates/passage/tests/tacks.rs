@@ -200,16 +200,21 @@ fn hormuz_wind_has_no_unsailable_slice() {
 }
 
 #[test]
-fn motor_goes_straight() {
+fn motor_goes_straight_in_light_wind_and_tacks_in_a_good_one() {
     let mut cfg = boat();
     cfg.use_motor = true;
     cfg.motor_speed_kn = 6.0;
     cfg.motor_speed_threshold_kn = 4.0;
     let charts = TestCharts::open();
-    let sky = Sky::steady(90.0, 15.0);
-    let motion = Motion::new(&cfg, &sky, Limits::Walls);
     let mut chart = chart(&charts);
-    assert!(tack(A, B, T0, NONE, &motion, &mut chart).unwrap().is_none());
+    let good = Sky::steady(90.0, 15.0);
+    let motion = Motion::new(&cfg, &good, Limits::Walls);
+    let Mended::Route(route) = mend(&[A, B], T0, &motion, &mut chart).unwrap() else {
+        panic!("shut")
+    };
+    assert!(route.len() > 2);
+    let light = Sky::steady(90.0, 3.0);
+    let motion = Motion::new(&cfg, &light, Limits::Walls);
     let Mended::Route(route) = mend(&[A, B], T0, &motion, &mut chart).unwrap() else {
         panic!("shut")
     };

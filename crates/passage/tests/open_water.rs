@@ -535,6 +535,7 @@ fn strange_numbers_do_not_panic() {
         current_kn: 2.0,
         look_nm: 10.0,
         harbour_nm: f64::NAN,
+        exact: true,
     };
     let mut watch = Count {
         stop_at: Some(2000),

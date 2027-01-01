@@ -49,6 +49,10 @@ pub struct Motion<'a> {
     /// read the weather with.
     open: Option<Config>,
     top_speed_kn: f64,
+    /// [`light_winds`]: below these the boat uses its motor.
+    light_kn: Vec<f64>,
+    /// The settings with no motor, for a boat that has one and sails.
+    sails: Option<Config>,
 }
 
 /// The weather at a place and time.
@@ -198,6 +202,60 @@ fn top_speed(cfg: &Config) -> f64 {
     }
 }
 
+/// For each whole degree off the wind, the true wind below which the boat's
+/// speed is under [`Config::motor_speed_threshold_kn`], kn. Nearer the wind
+/// (or dead before it) than the boat gets along best, the speed is that of
+/// its best tack or gybe: a boat tacks upwind in a good wind, motor or not.
+/// Empty for a boat that uses no motor.
+fn light_winds(cfg: &Config) -> Vec<f64> {
+    let BoatModel::Sail(boat) = &cfg.boat else {
+        return Vec::new();
+    };
+    if !cfg.use_motor {
+        return Vec::new();
+    }
+    let (from, to) = range(cfg);
+    let speed = |deg: usize, tws: f64| {
+        let off = deg as f64;
+        if off < from - 0.5 || off > to + 0.5 {
+            return 0.0;
+        }
+        let off = off.max(from).min(to);
+        let part = if off <= 90.0 {
+            cfg.upwind_efficiency
+        } else {
+            cfg.downwind_efficiency
+        };
+        let best = boat
+            .polars
+            .iter()
+            .filter_map(|p| p.speed(off, tws, false, false).ok())
+            .filter(|v| v.is_finite())
+            .fold(0.0, f64::max);
+        best * part
+    };
+    let mut light = vec![f64::INFINITY; 181];
+    // (the lightest wind that is enough: some tables slow down in a gale)
+    for step in 0..=240u32 {
+        if light.iter().all(|l| l.is_finite()) {
+            break;
+        }
+        let tws = f64::from(step) * 0.25;
+        let speeds: Vec<f64> = (0..=180).map(|deg| speed(deg, tws)).collect();
+        // where the boat makes the most toward the wind, and away from it
+        let gain = |deg: &usize| speeds[*deg] * cos(deg2rad(*deg as f64));
+        let most = |a: &usize, b: &usize| gain(a).abs().total_cmp(&gain(b).abs());
+        let up = (0..=90).max_by(most).unwrap_or(0);
+        let down = (90..=180).max_by(most).unwrap_or(180);
+        for (deg, light) in light.iter_mut().enumerate() {
+            if light.is_infinite() && speeds[deg.clamp(up, down)] >= cfg.motor_speed_threshold_kn {
+                *light = tws;
+            }
+        }
+    }
+    light
+}
+
 impl<'a> Motion<'a> {
     pub fn new(cfg: &'a Config, weather: &'a dyn Weather, limits: Limits) -> Motion<'a> {
         let open = (limits == Limits::Counted).then(|| {
@@ -211,6 +269,11 @@ impl<'a> Motion<'a> {
             weather,
             open,
             top_speed_kn: top_speed(cfg),
+            light_kn: light_winds(cfg),
+            sails: cfg.use_motor.then(|| Config {
+                use_motor: false,
+                ..cfg.clone()
+            }),
         }
     }
 
@@ -282,45 +345,56 @@ impl<'a> Motion<'a> {
                 let b = power_boat_speed(p, wd, heading, 0.0).map_err(refusal)?;
                 (b.stw, b.cog, b.sog, None, false)
             }
-            BoatModel::Sail(_) => {
+            BoatModel::Sail(boat) => {
                 let motoring = || {
                     let (cog, sog) = ground(cfg.motor_speed_kn);
                     (cfg.motor_speed_kn, cog, sog, helm.polar, true)
                 };
-                let (from, to) = range(cfg);
                 let off = twa.abs();
+                let (from, to) = range(cfg);
                 let slack = grace_deg + ANGLE_EPS_DEG;
-                if off >= from - slack && off <= to + slack {
+                if self.light(sea, off) {
+                    motoring()
+                } else if off >= from - slack && off <= to + slack {
                     // the classic's angle has the other sign
                     let asked = (-twa).signum() * off.max(from).min(to);
                     let ctx = Ctx {
-                        cfg,
+                        cfg: self.sails.as_ref().unwrap_or(cfg),
                         weather: self.weather,
                         t_ms: sea.t_ms,
                     };
-                    let mut mask = DataMask::NONE;
-                    let mut unused_s = 0.0;
-                    match best_polar_and_boat_speed(
-                        &ctx,
-                        wd,
-                        asked,
-                        heading,
-                        f64::NAN, // turns are counted by `leg`
-                        &mut mask,
-                        helm.polar,
-                        &mut unused_s,
-                    ) {
-                        Ok((b, polar)) => {
-                            let motor = mask.contains(DataMask::MOTOR_USED);
-                            (b.stw, b.cog, b.sog, polar, motor)
+                    let with = |polar| {
+                        let mut mask = DataMask::NONE;
+                        best_polar_and_boat_speed(
+                            &ctx,
+                            wd,
+                            asked,
+                            heading,
+                            f64::NAN, // turns are counted by `leg`
+                            &mut mask,
+                            polar,
+                            &mut 0.0,
+                        )
+                    };
+                    let mut made = with(helm.polar);
+                    // Below the lightest wind of its table a boat already on
+                    // a polar sails on, slower; so does one not yet on any.
+                    if made.is_err() && helm.polar.is_none() {
+                        for i in 0..boat.polars.len() {
+                            if let Ok(slow) = with(Some(i))
+                                && !made.as_ref().is_ok_and(|(b, _)| b.stw >= slow.0.stw)
+                            {
+                                made = Ok(slow);
+                            }
                         }
+                    }
+                    match made {
+                        Ok((b, polar)) => (b.stw, b.cog, b.sog, polar, false),
                         // a polar that says nothing here is slower than any
                         // motor threshold
                         Err(_) if cfg.use_motor => motoring(),
                         Err(e) => return Err(refusal(e)),
                     }
-                } else if cfg.use_motor {
-                    motoring()
                 } else {
                     return Err(Refusal::OutsideRange);
                 }
@@ -358,14 +432,10 @@ impl<'a> Motion<'a> {
         if !course_deg.is_finite() || sea.current_kn == 0.0 {
             return self.head_with(sea, course_deg, helm, grace_deg);
         }
-        // With no motor, find the heading as if every angle could be
-        // sailed, then ask whether that one can: the course itself may be
-        // outside the range when the heading is not.
-        let probe_deg = if self.cfg.use_motor {
-            grace_deg
-        } else {
-            f64::INFINITY
-        };
+        // Find the heading as if every angle could be sailed, then ask
+        // whether that one can: the course itself may be outside the range
+        // when the heading is not.
+        let probe_deg = f64::INFINITY;
         // the current across the course, + to the right
         let across_kn = sea.current_kn * sin(deg2rad(sea.wd.current_dir_deg - course_deg));
         let mut heading = course_deg;
@@ -564,7 +634,7 @@ impl<'a> Motion<'a> {
     }
 
     /// The angles to the wind the boat may be steered at, from and to: the
-    /// polar's range, or 0–180 for a power boat or a boat using its motor.
+    /// polar's range, or 0–180 for a boat with a motor.
     pub fn range_deg(&self) -> (f64, f64) {
         match &self.cfg.boat {
             BoatModel::Sail(_) if !self.cfg.use_motor => range(self.cfg),
@@ -578,12 +648,16 @@ impl<'a> Motion<'a> {
         self.weather.covers(t_ms, self.cfg.currents)
     }
 
-    /// A power boat, or a sailing boat set to use its motor: it never tacks.
+    /// A power boat: it never tacks.
     pub fn motors(&self) -> bool {
-        match &self.cfg.boat {
-            BoatModel::Sail(_) => self.cfg.use_motor,
-            _ => true,
-        }
+        matches!(self.cfg.boat, BoatModel::Power(_))
+    }
+
+    /// Is the wind so light that the boat uses its motor, `off_deg` off it?
+    fn light(&self, sea: &Sea, off_deg: f64) -> bool {
+        // (`as` holds an angle that is no number to 0)
+        let light_kn = self.light_kn.get(off_deg.round() as usize);
+        light_kn.is_some_and(|&l| !(sea.wd.wind_known && sea.tws_kn >= l))
     }
 
     /// Time lost changing sides: `twa_deg` is the angle to the wind after

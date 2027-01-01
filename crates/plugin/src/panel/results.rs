@@ -66,6 +66,9 @@ impl Shared {
     }
 }
 
+/// The most cells the host takes in a row.
+const MAX_CELLS: usize = 6;
+
 /// The figures, then only what tells this route apart. What is wrong with it
 /// comes last, in one cell: the app marks that one.
 fn list_row(f: &Found, tag: Option<Tag>, shared: &Shared, other_limits: bool) -> UiRow {
@@ -78,9 +81,9 @@ fn list_row(f: &Found, tag: Option<Tag>, shared: &Shared, other_limits: bool) ->
         }
         None => (words(text::NONE_HERE), words(text::NONE_HERE)),
     };
-    let mut detail = vec![Cell::Time(s.departure_ms), arrive, time];
     let short = short_of(s);
-    let mut say = |t: &str| detail.push(words(t));
+    let mut notes = Vec::new();
+    let mut say = |t: &str| notes.push(t.to_string());
     if let Some(t) = tag {
         say(tag_word(t));
     }
@@ -113,8 +116,17 @@ fn list_row(f: &Found, tag: Option<Tag>, shared: &Shared, other_limits: bool) ->
         (false, false) => {}
     }
     let warn = !wrong.is_empty();
+    let mut detail = vec![Cell::Time(s.departure_ms), arrive, time];
+    // The host takes 6 cells a row. The warning keeps the last to itself
+    // (the app marks it); the notes that do not fit share one.
+    let room = MAX_CELLS - detail.len() - usize::from(warn);
+    if notes.len() > room {
+        let rest = notes.split_off(room - 1).join(", ");
+        notes.push(rest);
+    }
+    detail.extend(notes.iter().map(|n| words(n)));
     if warn {
-        say(&wrong.join(", "));
+        detail.push(words(&wrong.join(", ")));
     }
     let top = match top_wind(s) {
         Some((kn, _)) => Cell::Number((kn, Quantity::SpeedKn)),

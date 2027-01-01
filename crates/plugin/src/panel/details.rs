@@ -84,6 +84,13 @@ fn figure(id: &str, title: &str, value: Cell) -> UiRow {
     }
 }
 
+/// How long the legs with the motor on take. (A stay is no leg: the next
+/// one starts again at its place.)
+fn motor_ms(s: &Summary) -> i64 {
+    let legs = s.route.windows(2).filter(|w| w[1].motor);
+    legs.map(|w| w[1].time_ms - w[0].time_ms).sum()
+}
+
 /// `leave`: say when it leaves too. The id is new for each route found, so
 /// that the app brings each into view once.
 fn figures(f: &Found, leave: bool) -> Node {
@@ -108,6 +115,11 @@ fn figures(f: &Found, leave: bool) -> Node {
             Cell::Number((s.distance_nm, Quantity::DistanceNm)),
         ),
     ];
+    let motored = motor_ms(s);
+    if motored > 0 {
+        let min = words(&text::duration(trip_min(0, motored)));
+        list.push(figure("motor", text::UNDER_MOTOR, min));
+    }
     if leave {
         list.insert(0, figure("leave", text::LEAVE, Cell::Time(s.departure_ms)));
     }
@@ -224,10 +236,14 @@ fn hour_rows(f: &Found) -> Vec<UiRow> {
             }
             _ => text::UNDER_WAY,
         };
+        let motored = s.route[i + 1..=to].iter().any(|q| q.motor);
         let mut detail = vec![Cell::Time(p.time_ms)];
         if let Some(tws) = p.tws_kn.filter(|_| s.wind_looked_at) {
             detail.push(words(text::HOUR_WIND));
             detail.push(Cell::Number((tws, Quantity::SpeedKn)));
+        }
+        if motored {
+            detail.push(words(text::MOTORED));
         }
         if unknown {
             detail.push(words(text::DEPTH_NOT_KNOWN));
@@ -257,6 +273,9 @@ impl Model {
         if newer {
             c.push(status("newer", Level::Warning, text::NEWER_WIND));
             c.push(caption("older", text::USED_OLDER));
+        }
+        if env.limits.differ(&f.spec, &env.boat_limits) {
+            c.push(status("limits", Level::Warning, text::OTHER_LIMITS));
         }
         c.push(figures(f, of_many));
         if let Some(over) = &s.over {

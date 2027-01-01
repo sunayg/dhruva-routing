@@ -169,3 +169,23 @@ fn a_short_forecast_does_not_hide_the_limits() {
         assert!(s.message.starts_with(WARN_OVER), "{}", s.message);
     }
 }
+
+/// Wind too light to sail in: the motor takes the boat there sooner, and the
+/// route says which of it was motored.
+#[test]
+fn in_very_light_wind_the_motor_arrives_sooner() {
+    let h = FakeHost::uniform_w();
+    const CALM: &str = r#","wind":{"hand":{"tws_kn":2.0,"from_deg":225.0}}"#;
+    let sailed = run(&h, CALM);
+    let motored = run(
+        &h,
+        &format!(r#"{CALM},"motor":{{"below_kn":3.0,"kn":5.0}}"#),
+    );
+    assert_eq!(motored.status, "reached", "{}", motored.message);
+    assert!(motored.route.iter().skip(1).all(|p| p.motor));
+    assert!(!motored.route[0].motor);
+    assert!(sailed.route.iter().all(|p| !p.motor));
+    assert_eq!(sailed.status, "reached");
+    let (a, b) = (motored.arrival_ms.unwrap(), sailed.arrival_ms.unwrap());
+    assert!(a < b, "{a} {b}");
+}

@@ -88,6 +88,10 @@ pub struct Steps {
     /// Within this far of the start and the goal the steps stay as short as
     /// a harbour mouth asks, nm; 0 for no such care.
     pub harbour_nm: f64,
+    /// Strict steps are sailed just as the proof will sail them, in weak
+    /// current too: slower, but where the wind turns a lot the way found is
+    /// sooner in truth.
+    pub exact: bool,
 }
 
 /// [`Steps::look_nm`], and what it is cut to once a limit has refused a leg
@@ -111,6 +115,7 @@ impl Steps {
             current_kn,
             look_nm: LOOK_NM,
             harbour_nm: 0.0,
+            exact: false,
         }
     }
 
@@ -141,6 +146,7 @@ impl Steps {
             current_kn,
             look_nm: LOOK_NM,
             harbour_nm: 0.0,
+            exact: false,
         }
     }
 }
@@ -538,6 +544,8 @@ struct Sailor<'a, 'm> {
     forecast_ended: bool,
     /// Seconds after leaving that the forecast ends.
     until_s: f64,
+    /// See [`Steps::exact`].
+    exact: bool,
     /// No wind, or over a limit, somewhere.
     refused: bool,
     /// Over a wind or wave limit, somewhere.
@@ -672,7 +680,7 @@ impl Sailor<'_, '_> {
             .max(here.current_kn)
             .max(mid.current_kn)
             .max(end.current_kn);
-        if order.strict && strongest >= STRONG_KN {
+        if order.strict && (self.exact || strongest >= STRONG_KN) {
             let leave_ms = self.time_ms(before_s);
             match sail(self.motion, from, to, leave_ms, helm) {
                 Ok(s) => {
@@ -733,6 +741,7 @@ fn sound(s: &Steps) -> Steps {
         },
         look_nm: or(s.look_nm, LOOK_NM),
         harbour_nm: or(s.harbour_nm, 0.0).min(20.0),
+        exact: s.exact,
     }
 }
 
@@ -931,6 +940,7 @@ fn run(
         current_kn: cx.steps.current_kn,
         forecast_ended: false,
         until_s: (last_covered_ms(motion, depart_ms) - depart_ms) as f64 / 1000.0,
+        exact: cx.steps.exact,
         refused: false,
         over_limit: false,
     };

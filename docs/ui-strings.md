@@ -25,6 +25,9 @@
 | 2 | HIGHEST_WAVES | Highest waves |
 | 2 | TACK_TIME | Time for a tack |
 | 2 | GYBE_TIME | Time for a gybe |
+| 2 | USE_MOTOR | Use motor |
+| 4 | MOTOR_BELOW | Motor when slower than |
+| 3 | MOTOR_SPEED | Speed under motor |
 | 3 | OVER_SHORT | Over your limits |
 | 2 | OVER_FROM | Over from |
 | 4 | WAVES_NOT_CHECKED | Wave limit not checked |
@@ -165,6 +168,8 @@
 | 3 | ACROSS_WIND | Across the wind |
 | 2 | WIND_BEHIND | Wind behind |
 | 2 | UNDER_WAY | Under way |
+| 2 | UNDER_MOTOR | Under motor |
+| 1 | MOTORED | Motor |
 | 3 | DEPTH_NOT_KNOWN | Depth not known |
 | 2 | FINDING_ROUTE | Finding route |
 | 3 | PICK_ANOTHER | Pick another place |

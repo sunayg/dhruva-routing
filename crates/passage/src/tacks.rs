@@ -4,6 +4,7 @@
 //! legs of their own, each passed by the charts' exact check.
 
 use crate::proof::{NO_HELM, sail, wrapped};
+use crate::search::last_covered_ms;
 use crate::{Chart, LegSays, Stop, Track};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use isochrone::hazards::{Segment, SegmentClass};
@@ -32,7 +33,13 @@ const FIRST_ASKED: usize = 3;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mended {
     Route(Vec<LatLon>),
-    Shut { from: LatLon, to: LatLon },
+    /// Sailable this far, and then the forecast ends. (The last leg may need
+    /// to be cut.)
+    Cut(Vec<LatLon>),
+    Shut {
+        from: LatLon,
+        to: LatLon,
+    },
 }
 
 /// One set of boards.
@@ -93,6 +100,18 @@ impl Way<'_, '_, '_> {
     }
 }
 
+/// A little before `at`, where the wind turned: a leg right up to it may be
+/// left, by rounding, with a last few metres that can't be held. (Not by
+/// bearing and distance: to and fro they differ by 0.3 %.)
+fn just_short(from: LatLon, at: LatLon) -> LatLon {
+    const PART: f64 = 0.98;
+    let east = (at.lon_deg - from.lon_deg + 180.0).rem_euclid(360.0) - 180.0;
+    wrapped(LatLon {
+        lat_deg: from.lat_deg + PART * (at.lat_deg - from.lat_deg),
+        lon_deg: from.lon_deg + PART * east,
+    })
+}
+
 /// Boards from `from` to `to`, the first with the wind on starboard or not.
 #[allow(clippy::too_many_arguments)]
 fn boards(
@@ -133,16 +152,26 @@ fn boards(
         } else {
             sea.twd_deg + 180.0
         };
-        let u = motion.best_vmg(&sea, toward, starboard)?.cog_deg;
-        let v = motion.best_vmg(&sea, toward, !starboard)?.cog_deg;
-        // the way left is x along this board and y along the other
-        let (b, ur, vr) = (bearing.to_radians(), u.to_radians(), v.to_radians());
-        let det = sin(ur) * cos(vr) - sin(vr) * cos(ur);
-        if det.is_nan() || det.abs() < 1e-3 {
-            return None;
-        }
-        let x = distance * (sin(b) * cos(vr) - sin(vr) * cos(b)) / det;
+        // in light wind a boat with a motor goes straight on, until the wind
+        // is good again
+        let motored = motion
+            .hold(&sea, bearing, way.out.helm)
+            .is_ok_and(|m| m.motor);
+        let (u, x) = if motored {
+            (bearing, distance)
+        } else {
+            let u = motion.best_vmg(&sea, toward, starboard)?.cog_deg;
+            let v = motion.best_vmg(&sea, toward, !starboard)?.cog_deg;
+            // the way left is x along this board and y along the other
+            let (b, ur, vr) = (bearing.to_radians(), u.to_radians(), v.to_radians());
+            let det = sin(ur) * cos(vr) - sin(vr) * cos(ur);
+            if det.is_nan() || det.abs() < 1e-3 {
+                return None;
+            }
+            (u, distance * (sin(b) * cos(vr) - sin(vr) * cos(b)) / det)
+        };
         let (len, least) = match equal {
+            _ if motored => (x, LEAST_NM),
             Some(_) => (x / f64::from(left.div_ceil(2).max(1)), LEAST_NM),
             None if x >= LEAST_REACH_NM => (way.reach(u, x), LEAST_REACH_NM),
             None => (x, LEAST_REACH_NM),
@@ -156,12 +185,16 @@ fn boards(
         } else {
             flips = 0;
             let mut end = wrapped(gc_destination(way.at, u, len));
-            if let Err(stuck) = sail(motion, way.at, end, way.out.time_ms, way.out.helm) {
+            // (a shorter leg is cut into other slices, and may end sooner yet)
+            for _ in 0..8 {
+                let Err(stuck) = sail(motion, way.at, end, way.out.time_ms, way.out.helm) else {
+                    break;
+                };
                 // the wind moved: the board ends where it can't be held
                 if !stuck.tackable || gc_distance_nm(way.at, stuck.at) < LEAST_NM {
                     return None;
                 }
-                end = wrapped(stuck.at);
+                end = just_short(way.at, stuck.at);
             }
             let there =
                 end != to && gc_distance_nm(end, to) < THERE_NM && way.open(to) && way.go(to);
@@ -173,6 +206,9 @@ fn boards(
             }
             if end == to {
                 return Some(way.out);
+            }
+            if motored {
+                continue;
             }
         }
         starboard = !starboard;
@@ -191,7 +227,7 @@ fn best_boards(
     chart: &mut Chart,
 ) -> Result<Option<Boards>, Stop> {
     let (from, to) = (wrapped(from), wrapped(to));
-    // a motor boat goes where it likes: it never tacks
+    // a power boat goes where it likes: it never tacks
     if motion.motors() || gc_distance_nm(from, to).is_nan() || gc_distance_nm(from, to) < THERE_NM {
         return Ok(None);
     }
@@ -282,6 +318,10 @@ pub(crate) fn mend_watched(
     let mut out = vec![wrapped(first)];
     let (mut time_ms, mut helm) = (depart_ms, NO_HELM);
     let last = route.len() - 1;
+    let covered_ms = last_covered_ms(motion, depart_ms);
+    // upwind a boat makes good about half its speed
+    let ms_per_nm = 3.6e6 / (0.5 * motion.top_speed_kn()).max(1.0);
+    let later = |t: i64, a, b| t.saturating_add((gc_distance_nm(a, b) * ms_per_nm) as i64);
     let mut k = 1;
     while k <= last {
         go_on()?;
@@ -298,11 +338,16 @@ pub(crate) fn mend_watched(
         };
         let shut = Mended::Shut { from: at, to };
         if !stuck.tackable {
-            return Ok(shut);
+            return Ok(if later(time_ms, at, to) > covered_ms {
+                out.push(to);
+                Mended::Cut(out)
+            } else {
+                shut
+            });
         }
         // keep the part before the wind turned
         let mut from = at;
-        let turned = wrapped(stuck.at);
+        let turned = just_short(at, stuck.at);
         if gc_distance_nm(at, turned) > SLIVER_NM
             && gc_distance_nm(turned, to) > SLIVER_NM
             && let Ok(leg) = sail(motion, at, turned, time_ms, helm)
@@ -312,8 +357,6 @@ pub(crate) fn mend_watched(
             (time_ms, helm) = (leg.time_ms, leg.helm);
         }
         // the legs after it that can't be held either are one stretch
-        let ms_per_nm = 3.6e6 / (0.5 * motion.top_speed_kn()).max(1.0);
-        let later = |t: i64, a, b| t.saturating_add((gc_distance_nm(a, b) * ms_per_nm) as i64);
         let mut far = k;
         let mut when = later(time_ms, from, to);
         while far < last {
@@ -342,7 +385,11 @@ pub(crate) fn mend_watched(
             }
         }
         let Some((end, set)) = tacked else {
-            return Ok(shut);
+            return Ok(if later(time_ms, from, to) > covered_ms {
+                Mended::Cut(out)
+            } else {
+                shut
+            });
         };
         out.extend(set.points);
         (time_ms, helm) = (set.time_ms, set.helm);

@@ -150,10 +150,22 @@ fn forty_degrees_is_inside() {
 }
 
 #[test]
-fn a_motor_goes_straight_upwind() {
+fn a_motor_goes_straight_upwind_in_light_wind() {
     let mut cfg = flat();
     cfg.use_motor = true;
     cfg.motor_speed_kn = 5.0;
+    // a good wind: it sails, and has to tack
+    let w = wind(270.0, 12.0);
+    let motion = Motion::new(&cfg, &w, Limits::Walls);
+    let sea = motion.look(MIDDLE, T0).expect("sea");
+    assert_eq!(
+        motion.head(&sea, 270.0, NO_HELM).unwrap_err(),
+        Refusal::OutsideRange
+    );
+    assert!(!motion.head(&sea, 180.0, NO_HELM).unwrap().motor);
+    assert!(!motion.best_vmg(&sea, 270.0, true).unwrap().motor);
+    // it never makes the 7 kn asked for: that is light to this boat
+    cfg.motor_speed_threshold_kn = 7.0;
     let w = wind(270.0, 12.0);
     let motion = Motion::new(&cfg, &w, Limits::Walls);
     let sea = motion.look(MIDDLE, T0).expect("sea");
@@ -475,4 +487,66 @@ fn a_short_last_slice_keeps_the_course() {
         let end = motion.leg(MIDDLE, to, T0, 300.0, NO_HELM);
         assert!(matches!(end, LegEnd::Done(_)), "{k}: {end:?}");
     }
+}
+
+/// Where the table's lightest wind is 4 kn or more, the boat sails on slower
+/// below it, and starts there too.
+#[test]
+fn wind_under_the_polar_still_sails() {
+    let cfg = sail("cruiser-35ft.pol");
+    for kn in [1.5, 2.7, 3.9] {
+        let w = wind(0.0, kn);
+        let motion = Motion::new(&cfg, &w, Limits::Walls);
+        let sea = motion.look(MIDDLE, T0).expect("sea");
+        let first = motion.head(&sea, 90.0, NO_HELM).expect("a start");
+        assert!(first.sog_kn > 0.1 && first.sog_kn < kn + 1.0, "{first:?}");
+        assert!(motion.best_vmg(&sea, 0.0, true).is_some());
+        // and the same as one already sailing
+        let on = Helm {
+            twa_deg: None,
+            polar: first.polar,
+        };
+        assert_eq!(motion.head(&sea, 90.0, on).unwrap(), first);
+    }
+}
+
+/// The motor starts by the speed the boat would make that way: upwind, and
+/// dead downwind, that of its best tack or gybe.
+#[test]
+fn the_motor_starts_below_its_speed() {
+    let mut cfg = sail("cruiser-35ft.pol");
+    cfg.use_motor = true;
+    cfg.motor_speed_kn = 5.0;
+    cfg.motor_speed_threshold_kn = 3.0;
+    let mut sails = sail("cruiser-35ft.pol");
+    sails.use_motor = false;
+    let mut seen = [0, 0];
+    for step in 0..60 {
+        let w = wind(0.0, f64::from(step) * 0.25 + 0.1);
+        let motion = Motion::new(&cfg, &w, Limits::Walls);
+        let plain = Motion::new(&sails, &w, Limits::Walls);
+        let sea = motion.look(MIDDLE, T0).expect("sea");
+        for course in [60.0, 90.0, 120.0] {
+            let made = motion.head(&sea, course, NO_HELM).unwrap();
+            let sailed = plain.head(&sea, course, NO_HELM).map_or(0.0, |m| m.stw_kn);
+            if made.motor {
+                assert!(sailed < 3.3, "{step} {course} {sailed}");
+                assert_eq!(made.stw_kn, 5.0);
+            } else {
+                assert!(sailed > 2.99, "{step} {course} {sailed}");
+                assert_eq!(made.stw_kn, sailed);
+            }
+        }
+        match motion.head(&sea, 0.0, NO_HELM) {
+            Ok(made) => {
+                assert!(made.motor && seen[1] == 0);
+                seen[0] += 1;
+            }
+            Err(e) => {
+                assert_eq!(e, Refusal::OutsideRange);
+                seen[1] += 1;
+            }
+        }
+    }
+    assert!(seen[0] > 5 && seen[1] > 20, "{seen:?}");
 }

@@ -224,6 +224,7 @@ fn pt(i: i64, unchecked: bool) -> RoutePt {
         time_ms: T0 + i * H,
         depth_unchecked: unchecked,
         over: false,
+        motor: false,
         tws_kn: None,
         twd_deg: None,
         twa_deg: None,

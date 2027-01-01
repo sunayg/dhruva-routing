@@ -16,6 +16,7 @@
 mod boat;
 mod compare;
 mod details;
+mod fit;
 mod leave;
 mod limits_page;
 mod plan;
@@ -23,6 +24,8 @@ mod results;
 mod running;
 mod stop;
 mod wind;
+
+pub use fit::fit;
 
 use crate::boat_limits::{self, BoatLimits};
 use crate::fields::covers;
@@ -333,6 +336,14 @@ struct WindId {
 }
 
 impl WindId {
+    fn of(f: &ForecastInfo) -> WindId {
+        WindId {
+            publisher: f.publisher.clone(),
+            model: f.model.clone(),
+            run_time_ms: f.run_time_ms,
+        }
+    }
+
     fn is(&self, f: &ForecastInfo) -> bool {
         self.publisher == f.publisher && self.model == f.model && self.run_time_ms == f.run_time_ms
     }
@@ -559,6 +570,7 @@ fn spec_of(plan: &Plan, env: &Env) -> Option<RunSpec> {
         max_waves_m: None,
         tack_s: None,
         gybe_s: None,
+        motor: None,
     };
     env.limits.apply(&mut spec);
     env.boat_limits.apply(&mut spec);
@@ -756,6 +768,9 @@ pub struct Model {
     every: usize,
     /// The Isochrones switch: the same on every page that has it.
     isochrones: bool,
+    /// What the picked forecast is, to find it again when its id changes or
+    /// it is not listed yet (the app's start).
+    sought: Option<WindId>,
     /// The page as last drawn said that a new trip clears the routes.
     warned: std::cell::Cell<bool>,
 }
@@ -967,6 +982,7 @@ impl Model {
             motor_kn: MOTOR_KN,
             every: 1,
             isochrones: true,
+            sought: None,
             warned: Default::default(),
         }
     }
@@ -1039,17 +1055,17 @@ impl Model {
 
     /// The plan as it is, to keep.
     pub fn kept_plan(&self, env: &Env) -> SavedPlan {
-        let wind = match &self.plan.wind {
+        let picked = match &self.plan.wind {
             WindPick::Field(id) => env.all_winds().find(|f| &f.field_id == id),
             _ => None,
         };
+        let away = matches!(self.plan.wind, WindPick::Field(_));
         SavedPlan {
             plan: self.plan.clone(),
-            wind: wind.map(|f| WindId {
-                publisher: f.publisher.clone(),
-                model: f.model.clone(),
-                run_time_ms: f.run_time_ms,
-            }),
+            // one that is not listed now is kept all the same
+            wind: picked
+                .map(WindId::of)
+                .or_else(|| self.sought.clone().filter(|_| away)),
             planning: matches!(
                 self.view,
                 View::Plan | View::Leave | View::Boat | View::Wind | View::Limits | View::Stop(_)
@@ -1064,12 +1080,27 @@ impl Model {
         if saved.planning {
             self.view = View::Plan;
         }
+        self.sought = saved.wind;
         if let WindPick::Field(id) = &mut self.plan.wind {
-            let now = winds
-                .iter()
-                .find(|f| saved.wind.as_ref().is_some_and(|w| w.is(f)));
-            // none has an empty id, so a gone one stays gone
-            *id = now.map_or_else(String::new, |f| f.field_id.clone());
+            // the field ids start again with the app
+            id.clear();
+        }
+        self.find_wind(winds);
+    }
+
+    /// `winds`: the forecasts listed now. The picked one is looked for under
+    /// the id it has among them; one that is not there has an empty or old
+    /// id, which is said and never swapped for another.
+    pub fn find_wind(&mut self, winds: &[ForecastInfo]) {
+        let WindPick::Field(id) = &mut self.plan.wind else {
+            return;
+        };
+        if let Some(f) = winds.iter().find(|f| &f.field_id == id) {
+            self.sought = Some(WindId::of(f));
+        } else if let Some(w) = &self.sought
+            && let Some(f) = winds.iter().find(|f| w.is(f))
+        {
+            id.clone_from(&f.field_id);
         }
     }
 
@@ -1363,6 +1394,15 @@ impl Model {
         };
         self.restore(&f.spec);
         self.plan.leave_ms = (!f.spec.left_now).then_some(f.spec.departure_ms);
+        if let WindSpec::Field(_) = f.spec.wind {
+            self.sought = compare::its_wind(f, env).map(WindId::of).or_else(|| {
+                Some(WindId {
+                    publisher: f.summary.wind.publisher.clone(),
+                    model: f.summary.wind.model.clone(),
+                    run_time_ms: f.wind_run_ms?,
+                })
+            });
+        }
         self.plan.wind = match f.spec.wind {
             WindSpec::Best => WindPick::Auto,
             WindSpec::Hand { .. } => WindPick::Hand,

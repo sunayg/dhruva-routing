@@ -28,7 +28,7 @@ fn choose(env: &mut Env, b: BoatSpec) {
 fn the_typical_boats_and_a_motor_boat_are_listed_with_none_chosen() {
     let env = first_time();
     let m = on_the_page(&env);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(ids(&t), ["back", "boats", "note_typical", "open"]);
     let l = list(&t, "boats");
     let names: Vec<_> = l.rows.iter().map(|r| r.title.as_str()).collect();
@@ -74,7 +74,7 @@ fn a_motor_boat_has_its_speed() {
     let mut env = first_time();
     choose(&mut env, BoatSpec::Motor { cruise_kn: 6.5 });
     let mut m = on_the_page(&env);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(list(&t, "boats").selected.as_deref(), Some("motor"));
     let UiKind::Number(n) = &find(&t, "speed").unwrap().kind else {
         panic!("a speed");
@@ -102,7 +102,7 @@ fn the_persons_polar_files_are_listed_after_them() {
     let mut env = ready_env();
     env.boats = boats(&files, &["a.pol", "b.pol"]);
     let mut m = on_the_page(&env);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     let l = list(&t, "boats");
     assert_eq!(l.rows.len(), 7);
     assert_eq!(l.rows[5].title, "a.pol");
@@ -120,11 +120,11 @@ fn the_plan_names_the_boat() {
     let mut env = first_time();
     let mut m = Model::new();
     set_to(&mut m, &env);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(detail(&t, "settings", "boat"), "Pick your boat");
     assert_eq!(off_of(&t, "find").as_deref(), Some("Pick your boat"));
     choose(&mut env, BoatSpec::Typical("cat-40".into()));
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(detail(&t, "settings", "boat"), "Catamaran 40 ft");
     assert_eq!(off_of(&t, "find"), None);
 }
@@ -150,7 +150,7 @@ fn every_boat_has_its_two_limits() {
         } else {
             choose(&mut env, b);
         }
-        let t = on_the_page(&env).tree(&env);
+        let t = on_the_page(&env).drawn(&env);
         assert_eq!(
             row_of(&t, "mostWind"),
             (
@@ -195,10 +195,10 @@ fn a_limit_is_saved_for_the_chosen_boat() {
         m.act(&env, "mostWind", UiAction::SetNumber(f64::NAN))
             .is_empty()
     );
-    assert_eq!(row_of(&m.tree(&env), "mostWind").1, 22.0);
+    assert_eq!(row_of(&m.drawn(&env), "mostWind").1, 22.0);
     // another boat has its own
     choose(&mut env, BoatSpec::Typical("cat-40".into()));
-    assert_eq!(row_of(&m.tree(&env), "mostWind").1, 30.0);
+    assert_eq!(row_of(&m.drawn(&env), "mostWind").1, 30.0);
 }
 
 #[test]
@@ -231,9 +231,9 @@ fn unreadable_boat_limits_are_said() {
     let mut env = ready_env();
     env.boat_limits = boat_limits::Kept::load(&files);
     let said = "Limits could not be read. Using the defaults.";
-    let t = on_the_page(&env).tree(&env);
+    let t = on_the_page(&env).drawn(&env);
     assert_eq!(status_text(&t, "limitsBad"), said);
-    assert_eq!(status_text(&Model::new().tree(&env), "limitsBad"), said);
+    assert_eq!(status_text(&Model::new().drawn(&env), "limitsBad"), said);
 }
 
 #[test]
@@ -243,7 +243,7 @@ fn a_sailing_boat_has_its_two_turn_times() {
     let sail = BoatSpec::Typical("sail-30".into());
     choose(&mut env, sail.clone());
     let mut m = on_the_page(&env);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(
         row_of(&t, "tackTime"),
         (
@@ -281,14 +281,67 @@ fn a_sailing_boat_has_its_two_turn_times() {
         m.act(&env, "gybeTime", UiAction::SetNumber(f64::NAN))
             .is_empty()
     );
-    assert_eq!(row_of(&m.tree(&env), "tackTime").1, 3.0);
+    assert_eq!(row_of(&m.drawn(&env), "tackTime").1, 3.0);
 }
 
 #[test]
 fn a_motor_boat_has_no_turn_times() {
     let mut env = ready_env();
     choose(&mut env, BoatSpec::Motor { cruise_kn: 6.5 });
-    let t = on_the_page(&env).tree(&env);
+    let t = on_the_page(&env).drawn(&env);
     assert!(find(&t, "highestWaves").is_some());
     assert!(find(&t, "tackTime").is_none() && find(&t, "gybeTime").is_none());
+}
+
+#[test]
+fn a_sailing_boat_may_use_its_motor() {
+    let env = ready_env();
+    let mut m = on_the_page(&env);
+    let t = m.drawn(&env);
+    let all = ids(&t);
+    let at = all.iter().position(|i| i == "gybeTime").unwrap();
+    assert_eq!(all[at + 1], "useMotor");
+    let UiKind::Toggle(s) = &find(&t, "useMotor").unwrap().kind else {
+        panic!("a switch");
+    };
+    assert_eq!((s.label.as_str(), s.on), ("Use motor", false));
+    assert!(!has(&t, "motorBelow") && !has(&t, "motorKn"));
+    let boat = env.boats.chosen().unwrap();
+    let mut l = boat_limits::BoatLimits {
+        motor: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        m.act(&env, "useMotor", UiAction::SetBool(true)),
+        [Effect::SaveBoatLimits(boat.clone(), l)]
+    );
+
+    let mut env = ready_env();
+    let files = MemFiles::new();
+    boat_limits::save(&files, &boat, l).unwrap();
+    env.boat_limits = boat_limits::Kept::load(&files);
+    let t = m.drawn(&env);
+    for (id, label, value) in [
+        ("motorBelow", "Motor when slower than", 3.0),
+        ("motorKn", "Speed under motor", 5.0),
+    ] {
+        let UiKind::Number(n) = &find(&t, id).unwrap().kind else {
+            panic!("{id}");
+        };
+        assert_eq!((n.label.as_str(), n.value), (label, value));
+        assert!(matches!(n.quantity, Quantity::SpeedKn));
+    }
+    l.motor_below_kn = 2.0;
+    assert_eq!(
+        m.act(&env, "motorBelow", UiAction::SetNumber(2.0)),
+        [Effect::SaveBoatLimits(boat.clone(), l)]
+    );
+}
+
+#[test]
+fn a_motor_boat_has_no_motor_switch() {
+    let mut env = first_time();
+    choose(&mut env, BoatSpec::Motor { cruise_kn: 6.5 });
+    let t = on_the_page(&env).drawn(&env);
+    assert!(!has(&t, "useMotor") && !has(&t, "motorKn"));
 }

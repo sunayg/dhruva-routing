@@ -4,6 +4,13 @@
 
 ## Unreleased
 
+- A sailing boat can use its motor in light wind: **Use motor** on Your boat.
+  The route's page says how long it is **Under motor**, and marks those legs.
+- Fixed: comparing routes could leave the panel stuck, and blank after a
+  restart, when one route had many things to say.
+- Fixed: after a restart the plan could say **Forecast gone** for a forecast
+  that is still on the device.
+- A single route found with other limits than your boat's now says so.
 - Set how long a tack and a gybe take, for each boat.
 - From, To and the stops are kept when the app is closed.
 - Find route comes on as soon as GPS has a fix, also right after a start.

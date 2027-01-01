@@ -151,6 +151,7 @@ impl Model {
                     .all_winds()
                     .find(|f| r.strip_prefix(FIELD) == Some(f.field_id.as_str()))
                 {
+                    self.sought = Some(WindId::of(f));
                     self.plan.wind = WindPick::Field(f.field_id.clone());
                 }
             }

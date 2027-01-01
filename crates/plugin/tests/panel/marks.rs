@@ -263,7 +263,7 @@ fn a_place_the_run_would_refuse_is_said_at_once() {
         let from = m.plan().from.unwrap();
         for (at, id, label) in [(from, "fromLand", "From"), (there(), "toLand", "To")] {
             env.bad = vec![(at, why)];
-            let t = m.tree(&env);
+            let t = m.drawn(&env);
             assert_eq!(status_text(&t, id), end_line);
             // said in the line, so not under the button too
             assert_eq!(off_of(&t, "find").as_deref(), Some(""));
@@ -272,7 +272,7 @@ fn a_place_the_run_would_refuse_is_said_at_once() {
             assert_eq!(p.label, format!("{label}: {mark}"));
         }
         env.bad = vec![(FIRST, why)];
-        let t = m.tree(&env);
+        let t = m.drawn(&env);
         assert!(!has(&t, "fromLand") && !has(&t, "toLand"));
         assert_eq!(detail(&t, "stops", "stop0"), format!("Cowes, {stop_line}"));
         assert_eq!(row_of(&t, "stops", "stop0").level, Level::Warning);
@@ -281,7 +281,7 @@ fn a_place_the_run_would_refuse_is_said_at_once() {
         assert!(!one(&m, &env, "to").bad);
         // the stop's own page says it too
         m.act(&env, "stops", UiAction::PickRow("stop0".into()));
-        assert_eq!(status_text(&m.tree(&env), "moveLand"), stop_line);
+        assert_eq!(status_text(&m.drawn(&env), "moveLand"), stop_line);
     }
 }
 
@@ -300,11 +300,11 @@ fn round_marks_and_gate_ends_are_bad_only_on_land() {
         for why in [Verdict::TooShallow, Verdict::TooClose] {
             env.bad = refused(vec![FIRST, second()], why);
             assert_eq!(m.why_off(&env), None, "{kind}");
-            let t = m.tree(&env);
+            let t = m.drawn(&env);
             assert_eq!(row_of(&t, "stops", "stop0").level, Level::Info, "{kind}");
             assert!(m.places(&env).iter().all(|p| !p.bad), "{kind}");
             m.act(&env, "stops", UiAction::PickRow("stop0".into()));
-            let t = m.tree(&env);
+            let t = m.drawn(&env);
             assert!(!has(&t, "moveLand") && !has(&t, "secondLand"), "{kind}");
             m.act(&env, "back", UiAction::Press);
         }
@@ -319,7 +319,7 @@ fn round_marks_and_gate_ends_are_bad_only_on_land() {
     m.act(&env, "stops", UiAction::PickRow("stop0".into()));
     m.act(&env, "second", place(second(), None));
     env.bad = vec![(second(), Verdict::OnLand)];
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(status_text(&t, "secondLand"), "On land. Move it");
     assert!(!has(&t, "moveLand"));
 }
@@ -350,25 +350,25 @@ fn drags_on<'a>(t: &'a Node, id: &str) -> Option<&'a str> {
 fn the_places_set_can_be_dragged_on_the_chart() {
     let env = ready_env();
     let mut m = Model::new();
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     // the boat is not moved, and there is nothing at To yet
     assert_eq!((drags_on(&t, "from"), drags_on(&t, "to")), (None, None));
     set_to(&mut m, &env);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(
         (drags_on(&t, "from"), drags_on(&t, "to")),
         (None, Some("limits"))
     );
     assert_eq!(drags_on(&t, "addStop"), None);
     m.act(&env, "from", named(50.1, -5.1, None));
-    assert_eq!(drags_on(&m.tree(&env), "from"), Some("limits"));
+    assert_eq!(drags_on(&m.drawn(&env), "from"), Some("limits"));
     m.act(&env, "addStop", place(FIRST, None));
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(drags_on(&t, "move"), Some("limits"));
     m.act(&env, "kind", UiAction::PickRow("gate".into()));
-    assert_eq!(drags_on(&m.tree(&env), "second"), None);
+    assert_eq!(drags_on(&m.drawn(&env), "second"), None);
     m.act(&env, "second", place(second(), None));
-    assert_eq!(drags_on(&m.tree(&env), "second"), Some("limits"));
+    assert_eq!(drags_on(&m.drawn(&env), "second"), Some("limits"));
 }
 
 #[test]
@@ -386,7 +386,7 @@ fn a_problem_page_has_nothing_to_drag() {
         }],
         false,
     );
-    assert_eq!(drags_on(&m.tree(&env), "to"), None);
+    assert_eq!(drags_on(&m.drawn(&env), "to"), None);
 }
 
 /// A drag comes as a place with no name.

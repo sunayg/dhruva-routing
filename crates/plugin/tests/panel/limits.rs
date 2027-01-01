@@ -35,7 +35,7 @@ fn text_of(t: &Node, id: &str) -> String {
 #[test]
 fn the_limits_are_on_one_page() {
     let env = ready_env();
-    let t = on_the_page(&env).tree(&env);
+    let t = on_the_page(&env).drawn(&env);
     assert_eq!(
         ids(&t),
         [
@@ -91,7 +91,7 @@ fn a_change_is_kept() {
             unreadable: false,
         }
     );
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(
         text_of(&t, "depthNote"),
         "Never less than your chart's safety depth"
@@ -102,7 +102,7 @@ fn a_change_is_kept() {
     assert!(m.act(&env, "off", UiAction::SetNumber(f64::NAN)).is_empty());
     m.act(&env, "back", UiAction::Press);
     assert_eq!(
-        detail(&m.tree(&env), "settings", "limits"),
+        detail(&m.drawn(&env), "settings", "limits"),
         "0.5 nm off land, your chart's safety depth"
     );
 }

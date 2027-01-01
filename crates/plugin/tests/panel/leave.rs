@@ -13,7 +13,7 @@ fn on_page(env: &Env) -> Model {
 
 /// The control's moment and its hints.
 fn when(m: &Model, env: &Env) -> (i64, Vec<(String, String)>) {
-    let t = m.tree(env);
+    let t = m.drawn(env);
     let n = find(&t, "when").expect("the control");
     let UiKind::DateTime(d) = &n.kind else {
         panic!("a date and time");
@@ -35,7 +35,7 @@ fn pick(m: &mut Model, env: &Env, ms: i64) {
 fn the_page_is_one_control_the_app_draws() {
     let env = ready_env();
     let mut m = on_page(&env);
-    let t = m.tree(&env);
+    let t = m.drawn(&env);
     assert_eq!(ids(&t), ["back", "when", "caption", "done"]);
     assert_eq!(button(&t, "back").label, "‹ When to leave");
     // now: the plugin's own moment
@@ -48,12 +48,12 @@ fn the_page_is_one_control_the_app_draws() {
     assert_eq!(when(&m, &env).0, T0 + 31 * H);
     assert_eq!(hint(&m, &env, "now").as_deref(), Some("no"));
     m.act(&env, "done", UiAction::Press);
-    assert!(has(&m.tree(&env), "find"));
+    assert!(has(&m.drawn(&env), "find"));
 }
 
 /// All the page holds, written out: a node has no `Debug`.
 fn written(m: &Model, env: &Env) -> String {
-    let t = m.tree(env);
+    let t = m.drawn(env);
     let (title, line, warns) = caption_of(m, env);
     format!(
         "{:?} {} {:?} {title} {line} {warns}",
@@ -111,7 +111,7 @@ fn until_is_the_winds_end_and_absent_without_one() {
 
 /// The caption's row: its title, its detail and whether it warns.
 fn caption_of(m: &Model, env: &Env) -> (String, String, bool) {
-    let t = m.tree(env);
+    let t = m.drawn(env);
     let r = &list(&t, "caption").rows[0];
     (
         r.title.clone(),
@@ -159,7 +159,7 @@ fn the_caption_says_how_long_or_why_not() {
     );
     // Now with no end to the wind: nothing to say
     pick(&mut m, &none, T0);
-    assert_eq!(ids(&m.tree(&none)), ["back", "when", "done"]);
+    assert_eq!(ids(&m.drawn(&none)), ["back", "when", "done"]);
 }
 
 #[test]

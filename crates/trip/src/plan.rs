@@ -159,6 +159,8 @@ fn apply_crossing(route: &mut Vec<RoutePoint>, c: &Crossing) -> Option<i64> {
         route.truncate(segment + 2);
         return route.last().map(|p| p.time_ms);
     }
+    // what the leg was sailed on is told at its end
+    let data_mask = route.get(segment + 1).map_or(0, |p| p.data_mask);
     route.truncate(segment + 1);
     let prev = route.last_mut()?;
     // the leg is cut at the crossing: its time and fuel are the part sailed
@@ -190,7 +192,7 @@ fn apply_crossing(route: &mut Vec<RoutePoint>, c: &Crossing) -> Option<i64> {
         jibed: false,
         sail_plan_changed: false,
         depth_unchecked: false,
-        data_mask: 0,
+        data_mask,
     });
     Some(time_ms)
 }

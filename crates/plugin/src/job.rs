@@ -35,6 +35,7 @@ use isochrone::config::{BoatModel, Config};
 use isochrone::geo::{LatLon, gc_distance_nm};
 use isochrone::hazards::Hazards;
 use isochrone::hazards::SegmentClass;
+use isochrone::position::DataMask;
 use isochrone::propagate::Counts;
 use isochrone::result::{BlockReason, Finish, FuelField, RoutePoint, Warning};
 use isochrone::weather::Weather;
@@ -283,6 +284,18 @@ pub struct RunSpec {
     /// The boat's time for a gybe, seconds; as `tack_s`.
     #[serde(default)]
     pub gybe_s: Option<f64>,
+    /// A sailing boat's motor for light wind. None: it only sails (and so
+    /// did every plan from before there was one).
+    #[serde(default)]
+    pub motor: Option<MotorSpec>,
+}
+
+/// When a sailing boat motors, and how fast, knots.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MotorSpec {
+    pub below_kn: f64,
+    pub kn: f64,
 }
 
 /// One forecast, for the panel's "Wind: …" line and its choice.
@@ -321,6 +334,9 @@ pub struct RoutePt {
     /// The leg into this point is over the boat's wind or wave limit.
     #[serde(default)]
     pub over: bool,
+    /// The leg into this point was under motor, or part of it.
+    #[serde(default)]
+    pub motor: bool,
     /// The leg that leaves this point: true wind and the boat's speed.
     /// `None` at the last point.
     #[serde(default)]
@@ -760,6 +776,7 @@ fn route_points(legs: &[trip::LegResult]) -> Vec<RoutePt> {
             time_ms: p.time_ms,
             depth_unchecked: p.depth_unchecked,
             over,
+            motor: DataMask(p.data_mask).contains(DataMask::MOTOR_USED),
             tws_kn: p.leg.map(|l| l.tws_kn),
             twd_deg: p.leg.map(|l| l.twd_deg),
             twa_deg: p.leg.map(|l| l.twa_deg),
@@ -1372,6 +1389,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
     if matches!(status, "blocked" | "no-way")
         && wind_looked_at
         && !matches!(spec.boat, BoatSpec::Motor { .. })
+        && spec.motor.is_none()
         && weather.wind(start, spec.departure_ms).is_some_and(calm)
     {
         status = "needs-wind";

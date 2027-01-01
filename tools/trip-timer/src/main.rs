@@ -11,14 +11,16 @@ use dhruva_engine::plugins::chart_query::{ChartData, ChartQuery, Limits};
 use dhruva_plugin_protocol as p;
 use host::{Counts, Host};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm};
-use routing_plugin::job::{self, BatchSpec, BoatSpec, Done, Pos, RunSpec, WaypointSpec, WindSpec};
+use routing_plugin::job::{
+    self, BatchSpec, BoatSpec, Done, MotorSpec, Pos, RunSpec, WaypointSpec, WindSpec,
+};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
 const USAGE: &str = "usage: trip-timer synth|cm93 <trip>|all [--leaving N (1-6, default 3)]
-  [--boat sail|motor] [--out FILE] [--time-limit S (default 900)]
+  [--boat sail|motor|both] [--out FILE] [--time-limit S (default 900)]
   [--tile-ms MS (synth only, default 6.5)] [--where]";
 
 /// Between two leaving times.
@@ -35,6 +37,8 @@ struct Args {
     trips: Vec<String>,
     leaving: usize,
     motor: bool,
+    /// A sailing boat that motors in light wind.
+    both: bool,
     out: Option<String>,
     limit_s: f64,
     tile_ms: f64,
@@ -47,6 +51,7 @@ fn args() -> Result<Args, String> {
         trips: Vec::new(),
         leaving: 3,
         motor: false,
+        both: false,
         out: None,
         limit_s: 900.0,
         tile_ms: 6.5,
@@ -80,7 +85,11 @@ fn args() -> Result<Args, String> {
                 a.motor = match v.as_str() {
                     "sail" => false,
                     "motor" => true,
-                    _ => return Err("--boat is sail or motor".into()),
+                    "both" => {
+                        a.both = true;
+                        false
+                    }
+                    _ => return Err("--boat is sail, motor or both".into()),
                 };
             }
             "--out" => a.out = Some(v),
@@ -241,6 +250,10 @@ fn run_trip(args: &Args, world: &Arc<World>, name: &str) -> Result<Timed, String
             via: Vec::new(),
             waypoints: waypoints.clone(),
             delta_time_s: None,
+            motor: args.both.then_some(MotorSpec {
+                below_kn: 3.0,
+                kn: 5.0,
+            }),
             currents: trip.currents,
             waves: false,
             wind: WindSpec::Best,
@@ -398,7 +411,7 @@ fn run_trip(args: &Args, world: &Arc<World>, name: &str) -> Result<Timed, String
     let json = json!({
         "trip": name,
         "charts": if args.real { "cm93" } else { "synth" },
-        "boat": if args.motor { "motor" } else { "sail" },
+        "boat": if args.motor { "motor" } else if args.both { "both" } else { "sail" },
         "moved_nm": round(moved_nm),
         "tiles_built": tiles,
         "calls": counts_json(total),

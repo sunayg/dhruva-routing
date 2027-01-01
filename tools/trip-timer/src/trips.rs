@@ -13,7 +13,7 @@ const HOUR_MS: f64 = 3_600_000.0;
 const MS_PER_KN: f64 = 0.514444;
 const DAYS: f64 = 16.0;
 
-pub const NAMES: [&str; 16] = [
+pub const NAMES: [&str; 20] = [
     // the design's six (§3)
     "harbour",
     "mumbai-coast",
@@ -32,6 +32,11 @@ pub const NAMES: [&str; 16] = [
     "newport-stop",
     "tide",
     "over-limit",
+    // a real forecast: NOAA's GFS of 2027-01-01 00 UTC, light in places
+    "gfs-goa",
+    "gfs-mangalore",
+    "gfs-kochi",
+    "gfs-chennai",
 ];
 
 pub struct Trip {
@@ -156,6 +161,17 @@ fn forecast(
         ));
     }
     out
+}
+
+/// The wind of a real forecast, 0.5 degree, 3-hourly, ten days.
+fn real() -> Vec<(FieldInfo, GridSet)> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/wgrid/gfs-india-2027-01-01.wgrid"
+    );
+    let bytes = std::fs::read(path).expect("the forecast in testdata");
+    let grid = Grid::parse(&bytes).expect("a well formed grid");
+    vec![field(FieldQuantity::WindMps, &grid)]
 }
 
 struct Rng(u64);
@@ -332,6 +348,15 @@ pub fn get(name: &str) -> Option<Trip> {
             );
             t.currents = true;
             t
+        }
+        "gfs-goa" | "gfs-mangalore" | "gfs-kochi" | "gfs-chennai" => {
+            let to = match name {
+                "gfs-goa" => ll(15.45, 73.70),
+                "gfs-mangalore" => ll(12.85, 74.70),
+                "gfs-kochi" => ll(9.95, 76.10),
+                _ => ll(13.10, 80.35),
+            };
+            plain(ll(18.85, 72.75), to, real())
         }
         // 35 kn on the beam, over the boat's 30: there is no way within it
         "over-limit" => {
