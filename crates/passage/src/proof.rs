@@ -174,12 +174,25 @@ pub(crate) fn sail(
 
 /// When `route` arrives, sailed as the proof sails it; `None` if it can't.
 pub(crate) fn arrival(motion: &Motion, route: &[LatLon], depart_ms: i64) -> Option<i64> {
+    arrival_watched(motion, route, depart_ms, &mut || Ok(())).unwrap_or(None)
+}
+
+/// [`arrival`], asking `go_on` before each leg.
+pub(crate) fn arrival_watched(
+    motion: &Motion,
+    route: &[LatLon],
+    depart_ms: i64,
+    go_on: &mut dyn FnMut() -> Result<(), Stop>,
+) -> Result<Option<i64>, Stop> {
     let (mut time_ms, mut helm) = (depart_ms, NO_HELM);
     for w in route.windows(2) {
-        let leg = sail(motion, wrapped(w[0]), wrapped(w[1]), time_ms, helm).ok()?;
+        go_on()?;
+        let Ok(leg) = sail(motion, wrapped(w[0]), wrapped(w[1]), time_ms, helm) else {
+            return Ok(None);
+        };
         (time_ms, helm) = (leg.time_ms, leg.helm);
     }
-    Some(time_ms)
+    Ok(Some(time_ms))
 }
 
 /// Sail `points` leaving at `depart_ms`, cutting legs longer than an hour,
