@@ -406,6 +406,33 @@ fn a_run_sets_the_run_panel_the_isochrones_then_the_result_and_the_route() {
     assert!(kit.faults().is_empty());
 }
 
+/// The panel's time hints, by name.
+fn time_hints(kit: &Kit) -> Vec<(String, String)> {
+    let mut hints = panel(kit).hints.clone();
+    hints.retain(|(k, _)| k.starts_with("time-"));
+    hints
+}
+
+#[test]
+fn the_app_takes_the_picked_routes_times_and_loses_them_with_the_route() {
+    let d = dir("kp-times");
+    let mut kit = ready(&d);
+    assert_eq!(time_hints(&kit), []);
+    let s = run_job(&mut kit, 14);
+    let route = &s.route;
+    let want = [
+        ("time-from", route.first().unwrap().time_ms.to_string()),
+        ("time-to", route.last().unwrap().time_ms.to_string()),
+        ("time-at", "route".to_string()),
+    ]
+    .map(|(k, v)| (k.to_string(), v));
+    assert_eq!(time_hints(&kit), want);
+    assert_eq!(warnings(&kit), Vec::<String>::new());
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+    press(&mut kit, "clear");
+    assert_eq!(time_hints(&kit), []);
+}
+
 #[test]
 fn unknown_depth_legs_are_dashed_in_caution_on_the_chart() {
     let d = dir("kp-dash");
@@ -1161,7 +1188,12 @@ fn a_forecast_gone_from_the_store_is_gone_here_too() {
 
     let mut kit = builder(&d.0).start().unwrap();
     leave_at(&mut kit, T0);
-    assert!(find(&panel(&kit), "nowind").is_some(), "{:?}", texts(&kit));
+    assert!(
+        has(&kit, "fclack"),
+        "{:?} {:?}",
+        ids(&kit),
+        find(&panel(&kit), "to")
+    );
     assert_eq!(line(&kit, "wind"), None);
     assert!(!d.0.join("wind.json").exists());
     assert!(!d.0.join("wind/0.bin").exists());
@@ -1951,6 +1983,38 @@ fn done_with_the_wind_there_ends_the_block() {
     assert!(line(&kit, "wind").unwrap().contains("GFS"));
     let off = find(&panel(&kit), "find").unwrap().off.clone();
     assert_ne!(off.as_deref(), Some("Needs wind"));
+}
+
+/// The forecast is only with the plugin that got it: no copy is kept here.
+#[test]
+fn after_a_download_a_route_is_found_and_a_forecast_deleted_then_is_gone() {
+    let d = dir("fc-route");
+    {
+        let polar = read("testdata/polars/cruiser-35ft.pol");
+        let mut kit = builder(&d.0)
+            .picked_file("cruiser-35ft.pol", polar)
+            .start()
+            .unwrap();
+        set_to(&mut kit);
+        kit.supply_offers(false, &[offered("o1", "GFS")]).unwrap();
+        press(&mut kit, "fcget");
+        seed(&mut kit);
+        kit.fields_changed().unwrap();
+        kit.supply_event(SupplyEvent::Done).unwrap();
+        pick_polar(&mut kit);
+        press(&mut kit, "find");
+        let started = kit.started_jobs();
+        assert_eq!(started.len(), 1, "{:?}", texts(&kit));
+        started[0].result.clone().expect("the job ran to its end");
+        let s = summary(&mut kit);
+        assert_eq!(s.status, "reached", "{}", s.message);
+        assert!(!d.0.join("wind.json").exists() && !d.0.join("wind").exists());
+    }
+    // the store is empty now, as after Delete in the plugin that got it
+    let mut kit = builder(&d.0).start().unwrap();
+    kit.fields_changed().unwrap();
+    press(&mut kit, "edit");
+    assert!(has(&kit, "fclack"), "{:?}", texts(&kit));
 }
 
 #[test]
