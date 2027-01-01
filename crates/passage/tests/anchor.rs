@@ -192,6 +192,10 @@ fn the_anchorage_is_checked_to_the_swing() {
     // 66 m north, in the next cell
     charts.rocks.push((ll(15.0015, 65.3005), 0.001));
     assert_eq!(check(&charts), (true, false));
+    // a wreck in deep water is shallow enough at its very place only
+    let mut wreck = TestCharts::open();
+    wreck.banks.push((at, 0.01, 8.0));
+    assert_eq!(check(&wreck), (true, false));
 }
 
 /// Two legs north with a wait between, `for_ms` after the boat gets there.

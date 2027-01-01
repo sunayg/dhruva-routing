@@ -67,6 +67,8 @@ fn warning_lines(s: &Summary) -> Vec<String> {
     for w in &s.warnings {
         let line = match w.code.as_str() {
             "depth-not-checked" | "night-arrival" | "route-hits-hazard" => continue,
+            // a row of its own, with the time
+            "currents-end" => continue,
             // said with the arrival, in one line
             "night-departure" if leaves_dark(s) => continue,
             "night-departure" => text::LEAVES_DARK.to_string(),
@@ -382,6 +384,14 @@ impl Model {
         }
         if s.waves_unchecked && f.spec.max_waves_m.is_some() {
             c.push(caption("wavesnot", text::WAVES_NOT_CHECKED));
+        }
+        let ended = s.warnings.iter().find(|w| w.code == "currents-end");
+        if let Some(at_ms) = ended.and_then(|w| w.time_ms) {
+            let row = UiRow {
+                value: Some(Cell::Time(at_ms)),
+                ..pick_row("currents", text::NO_CURRENTS_AFTER, Vec::new(), true)
+            };
+            c.push(facts("currentsend", "", vec![row]));
         }
         if let Some(nm) = short {
             let to = f.spec.end_name.as_deref().unwrap_or(text::THAT_PLACE);

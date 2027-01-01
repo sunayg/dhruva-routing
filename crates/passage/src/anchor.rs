@@ -4,7 +4,7 @@
 
 use crate::strip::{CHECK, COARSE, FINE, OPEN};
 use crate::{Chart, Stop};
-use isochrone::geo::LatLon;
+use isochrone::geo::{LatLon, gc_destination};
 use isochrone::hazards::{CheckOptions, Segment, SegmentClass};
 use libm::floor;
 
@@ -12,6 +12,8 @@ use libm::floor;
 pub(crate) const MIN_WAIT_MS: i64 = 1_800_000;
 /// The room to swing, in deepest depths.
 const SWING: f64 = 5.0;
+/// It is shallow enough this far round the place too, m.
+const ROUND_M: f64 = 30.0;
 
 /// A stay at anchor on a way.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,27 +80,48 @@ impl Chart<'_> {
     }
 
     /// May the boat lie at anchor here? Charted and clear at the safe depth
-    /// all round the swing, and no deeper than `deepest_m` at the place.
+    /// all round the swing, no shape in it, and no deeper than `deepest_m`
+    /// at the place and round it (a wreck in deep water is no anchorage).
     pub fn anchorage(&mut self, at: LatLon, deepest_m: f64) -> Result<bool, Stop> {
         let safe = self.options;
         if !self.active() || !deeper(deepest_m, safe.min_depth_m) {
             return Ok(false);
         }
-        let ask = |options: CheckOptions| {
-            let here = Segment { from: at, to: at };
-            match self.hazards.check_segments(&[here], &options)[..] {
-                [answer] => Ok(answer.class),
-                _ => Err(Stop::NoAnswer),
+        let ask = |legs: &[Segment], options: CheckOptions, class: SegmentClass| {
+            let answers = self.hazards.check_segments(legs, &options);
+            if answers.len() != legs.len() {
+                return Err(Stop::NoAnswer);
             }
+            Ok(answers.iter().all(|a| a.class == class))
         };
+        let round =
+            |m: f64| (0..8).map(move |k| gc_destination(at, 45.0 * f64::from(k), m / 1852.0));
+        let swing_m = safe.clearance_m.max(SWING * deepest_m);
+        let here = Segment { from: at, to: at };
         let swing = CheckOptions {
-            clearance_m: safe.clearance_m.max(SWING * deepest_m),
+            clearance_m: swing_m,
             ..safe
         };
+        if !ask(&[here], swing, SegmentClass::Clear)? {
+            return Ok(false);
+        }
+        // a shape tests the leg itself, and takes no distance off it
+        let spokes: Vec<Segment> = round(swing_m).map(|to| Segment { from: at, to }).collect();
+        let bare = CheckOptions {
+            clearance_m: 0.0,
+            ..safe
+        };
+        if spokes.iter().any(|s| self.keeps_out(s.from, s.to))
+            || !ask(&spokes, bare, SegmentClass::Clear)?
+        {
+            return Ok(false);
+        }
+        let mut places = vec![here];
+        places.extend(round(ROUND_M).map(|p| Segment { from: p, to: p }));
         let shallow = CheckOptions {
             min_depth_m: deepest_m,
             clearance_m: 0.0,
         };
-        Ok(ask(swing)? == SegmentClass::Clear && ask(shallow)? == SegmentClass::Shallow)
+        ask(&places, shallow, SegmentClass::Shallow)
     }
 }

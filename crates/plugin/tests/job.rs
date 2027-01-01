@@ -578,6 +578,50 @@ fn asking_for_currents_with_none_covering_the_departure_warns_no_currents() {
     assert!(codes(&s).iter().all(|c| *c != "no-currents"));
 }
 
+/// The currents run out on the way, the wind does not: the route still
+/// arrives, and says from when on it has no currents.
+#[test]
+fn currents_that_end_first_do_not_end_the_route() {
+    use dhruva_plugin_sdk::dhruva::plugin::fields::{FieldLevel, FieldQuantity};
+    use isochrone::wgrid::{Grid, Quantity};
+    const H: i64 = 3_600_000;
+    let mut h = FakeHost::uniform_w();
+    // half a knot to the east: u of the four corners, then v, each time
+    let values = [[0.25f32; 4], [0.0; 4]].concat().repeat(3);
+    let cur = Grid::new(
+        Quantity::Current,
+        [45.0, -10.0, 55.0, 0.0],
+        2,
+        2,
+        vec![T0 - H, T0, T0 + 3 * H],
+        values,
+    )
+    .unwrap();
+    let (mut info, set) = wind_field("c1", &cur, T0 - 6 * H);
+    info.meta.quantity = FieldQuantity::CurrentMps;
+    info.meta.level = FieldLevel::Surface;
+    h.fields.push(info);
+    h.sets.push(("c1".into(), set));
+
+    let plain = run(&h, &uniform_w_spec("")).unwrap();
+    let s = run(&h, &uniform_w_spec(r#","currents":true"#)).unwrap();
+    assert_eq!(s.status, "reached", "{}", s.message);
+    assert!(s.arrival_ms > Some(T0 + 3 * H), "past the currents' end");
+    assert!(
+        s.arrival_ms < plain.arrival_ms,
+        "they helped while they lasted"
+    );
+    let w = s.warnings.iter().find(|w| w.code == "currents-end");
+    assert_eq!(
+        w.and_then(|w| w.time_ms),
+        Some(T0 + 3 * H),
+        "{:?}",
+        s.warnings
+    );
+    // not asked for, or long enough: nothing to say
+    assert!(codes(&plain).iter().all(|c| *c != "currents-end"));
+}
+
 // ------------------------------------------------------------ B4: data for the panel
 
 #[test]

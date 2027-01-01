@@ -481,6 +481,8 @@ pub struct FieldWeather {
     /// Currents were asked for, but no current run covers the departure.
     /// The job turns this into a warning.
     pub no_currents: bool,
+    /// When the currents used end.
+    pub currents_end_ms: Option<i64>,
     /// Bytes of the copies held.
     pub bytes: u64,
     /// The first step the run can start from: the latest first step of the
@@ -687,6 +689,7 @@ impl FieldWeather {
         let (area, clipped) = read_area(start, end)?;
         let mut notes = Vec::new();
         let mut no_currents = false;
+        let mut currents_end_ms = None;
         if clipped {
             notes.push(text::AREA_CUT.to_string());
         }
@@ -805,6 +808,7 @@ impl FieldWeather {
             match p.quantity {
                 Quantity::Wind => grids = Some(GridWeather::new(g).map_err(bad)?),
                 Quantity::Current => {
+                    currents_end_ms = g.step_times_ms.last().copied();
                     grids = Some(
                         grids
                             .take()
@@ -833,6 +837,7 @@ impl FieldWeather {
             used,
             notes,
             no_currents,
+            currents_end_ms,
             bytes,
             starts_ms,
         })
@@ -860,7 +865,10 @@ impl Weather for FieldWeather {
         self.grids.current_polar(at, t_ms)
     }
 
-    fn covers(&self, t_ms: i64, with_current: bool) -> Coverage {
-        self.grids.covers(t_ms, with_current)
+    /// The wind's end is the forecast's end. Currents that end before it (a
+    /// few days, often) count as none from there on, as where there are
+    /// none, and the job says so.
+    fn covers(&self, t_ms: i64, _with_current: bool) -> Coverage {
+        self.grids.covers(t_ms, false)
     }
 }

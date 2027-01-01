@@ -1487,6 +1487,14 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
         );
     }
     let mut route = route_points(&out.legs);
+    if let (Some(end), Some(last)) = (weather.currents_end_ms, route.last())
+        && last.time_ms > end
+    {
+        warnings.push(WarningOut {
+            time_ms: Some(end),
+            ..out_warning("currents-end", text::NO_CURRENTS_AFTER.into())
+        });
+    }
     let waves_unchecked = out.legs.iter().any(|l| l.waves_unchecked);
 
     // what can be said about each leg is asked again of the route itself,
