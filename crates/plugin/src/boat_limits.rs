@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The most wind and the highest waves of each boat (routing method design
-//! §6). The plugin keeps them, one pair for a boat.
+//! §6), and how long a tack and a gybe take it. The plugin keeps them, one
+//! set for a boat.
 
 use crate::job::{BoatSpec, RunSpec};
 use crate::keep::Files;
@@ -13,12 +14,19 @@ const FILE: &str = "boat-limits.json";
 pub const WIND_KN: (f64, f64, f64) = (10.0, 60.0, 1.0);
 /// Least, most and step of the wave limit, metres.
 pub const WAVES_M: (f64, f64, f64) = (0.5, 15.0, 0.5);
+/// Least, most and step of the time for a tack or a gybe, minutes. Not
+/// less: a turn that costs nearly nothing is taken every few hundred metres.
+pub const TURN_MIN: (f64, f64, f64) = (0.5, 15.0, 0.5);
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct BoatLimits {
     pub most_wind_kn: f64,
     pub highest_waves_m: f64,
+    /// Time for a tack, minutes.
+    pub tack_min: f64,
+    /// Time for a gybe, minutes.
+    pub gybe_min: f64,
 }
 
 impl Default for BoatLimits {
@@ -26,6 +34,8 @@ impl Default for BoatLimits {
         BoatLimits {
             most_wind_kn: 30.0,
             highest_waves_m: 4.0,
+            tack_min: 1.0,
+            gybe_min: 1.0,
         }
     }
 }
@@ -45,6 +55,8 @@ impl BoatLimits {
         BoatLimits {
             most_wind_kn: held(self.most_wind_kn, WIND_KN, usual.most_wind_kn),
             highest_waves_m: held(self.highest_waves_m, WAVES_M, usual.highest_waves_m),
+            tack_min: held(self.tack_min, TURN_MIN, usual.tack_min),
+            gybe_min: held(self.gybe_min, TURN_MIN, usual.gybe_min),
         }
     }
 }
@@ -100,7 +112,17 @@ impl Kept {
     pub fn differ(&self, spec: &RunSpec) -> bool {
         let l = self.of(&spec.boat);
         let other = |a: Option<f64>, b: f64| a.is_none_or(|a| (a - b).abs() > 1e-6);
-        other(spec.max_wind_kn, l.most_wind_kn) || other(spec.max_waves_m, l.highest_waves_m)
+        // a plan from before there were turn times used the usual ones, and
+        // a motor boat never turns
+        let usual = BoatLimits::default();
+        let turns = !matches!(spec.boat, BoatSpec::Motor { .. });
+        let turned = |s: Option<f64>, min: f64, usual: f64| {
+            turns && (s.unwrap_or(usual * 60.0) - min * 60.0).abs() > 1e-6
+        };
+        other(spec.max_wind_kn, l.most_wind_kn)
+            || other(spec.max_waves_m, l.highest_waves_m)
+            || turned(spec.tack_s, l.tack_min, usual.tack_min)
+            || turned(spec.gybe_s, l.gybe_min, usual.gybe_min)
     }
 
     /// Puts the limits of the request's boat in it.
@@ -108,6 +130,8 @@ impl Kept {
         let l = self.of(&spec.boat);
         spec.max_wind_kn = Some(l.most_wind_kn);
         spec.max_waves_m = Some(l.highest_waves_m);
+        spec.tack_s = Some(l.tack_min * 60.0);
+        spec.gybe_s = Some(l.gybe_min * 60.0);
     }
 }
 
@@ -131,5 +155,12 @@ pub fn set_walls(spec: &RunSpec, cfg: &mut Config) {
     }
     if let Some(m) = spec.max_waves_m {
         cfg.max_swell_m = held(m, WAVES_M, usual.highest_waves_m);
+    }
+    let turn = (TURN_MIN.0 * 60.0, TURN_MIN.1 * 60.0, TURN_MIN.2 * 60.0);
+    if let Some(s) = spec.tack_s {
+        cfg.tacking_time_s = held(s, turn, usual.tack_min * 60.0);
+    }
+    if let Some(s) = spec.gybe_s {
+        cfg.jibing_time_s = held(s, turn, usual.gybe_min * 60.0);
     }
 }

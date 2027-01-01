@@ -263,7 +263,7 @@ fn a_tack_costs_a_minute() {
     let cfg = flat();
     let w = wind(0.0, 12.0);
     let motion = Motion::new(&cfg, &w, Limits::Walls);
-    assert_eq!(motion.turn_s(), 60.0);
+    assert_eq!(motion.turn_s(40.0), 60.0);
     let to = gc_destination(MIDDLE, 270.0, 3.0);
     let helm = |twa| Helm {
         twa_deg: Some(twa),
@@ -423,7 +423,44 @@ fn top_speed_and_turn_time() {
     cfg.tacking_time_s = 90.0;
     let motion = Motion::new(&cfg, &w, Limits::Walls);
     assert_eq!(motion.top_speed_kn(), 8.0);
-    assert_eq!(motion.turn_s(), 90.0);
+    assert_eq!(motion.turn_s(40.0), 90.0);
+}
+
+#[test]
+fn a_tack_and_a_gybe_each_take_their_own_time() {
+    let mut cfg = flat();
+    cfg.tacking_time_s = 90.0;
+    cfg.jibing_time_s = 240.0;
+    let w = wind(0.0, 12.0);
+    let motion = Motion::new(&cfg, &w, Limits::Walls);
+    // by the angle to the wind after the turn, on either side
+    assert_eq!(
+        [40.0, -89.0, 90.0, -150.0].map(|a| motion.turn_s(a)),
+        [90.0, 90.0, 240.0, 240.0]
+    );
+    // and a leg charges the same: on to a beat, on to a run
+    let helm = |twa| Helm {
+        twa_deg: Some(twa),
+        polar: Some(0),
+    };
+    let cost_s = |course_deg: f64, before: f64, after: f64| {
+        let to = gc_destination(MIDDLE, course_deg, 2.0);
+        let time = |h| match motion.leg(MIDDLE, to, T0, 300.0, h) {
+            LegEnd::Done(s) => (s.arrival_ms - T0) as f64 / 1000.0,
+            other => panic!("{other:?}"),
+        };
+        time(helm(before)) - time(helm(after))
+    };
+    // steering 300 the wind is on starboard, 60° off; 210 is 150° off, starboard
+    assert_eq!(cost_s(300.0, -60.0, 60.0), 90.0);
+    assert_eq!(cost_s(210.0, -150.0, 150.0), 240.0);
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let mut cfg = flat();
+        cfg.tacking_time_s = bad;
+        cfg.jibing_time_s = bad;
+        let motion = Motion::new(&cfg, &w, Limits::Walls);
+        assert_eq!([motion.turn_s(40.0), motion.turn_s(150.0)], [60.0, 60.0]);
+    }
 }
 
 /// The last slice of a leg may be a few metres long. The course from there

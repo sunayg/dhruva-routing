@@ -416,16 +416,16 @@ fn five_metres_apart() {
 }
 
 /// A search that cannot end well, as the first sketch of a trip would be.
-fn gives_up(sky: &Sky) -> (f64, Vec<u32>, bool) {
+/// `most`: the most points it may take to see that there is no way (a count,
+/// not a time: a busy computer must not fail it).
+fn gives_up(sky: &Sky, most: u64) -> (f64, Vec<u32>, bool) {
     let end = gc_destination(A, 90.0, 60.0);
     let hint = grid(A, end);
     let steps = Steps::sketch(60.0, hint.cell_nm(), 0.0);
     let mut watch = Count::default();
-    let began = Instant::now();
     let found = run_with(&boat(), sky, &hint, (A, end), &steps, &mut Yes, &mut watch);
     println!("gave up after {} points", watch.taken);
-    let took = began.elapsed().as_secs_f64();
-    assert!(cfg!(debug_assertions) || took < 2.0, "{took} s");
+    assert!(watch.taken <= most, "{} points", watch.taken);
     match found {
         Found::None {
             nearest_nm,
@@ -439,14 +439,14 @@ fn gives_up(sky: &Sky) -> (f64, Vec<u32>, bool) {
 
 #[test]
 fn flat_calm_gives_up() {
-    let (_, reached, forecast_ended) = gives_up(&Sky::new(|_, _| (0.0, 0.0)));
+    let (_, reached, forecast_ended) = gives_up(&Sky::new(|_, _| (0.0, 0.0)), 10);
     assert!(reached.len() <= 1 && !forecast_ended);
 }
 
 #[test]
 fn wind_dies_halfway_gives_up() {
     let sky = Sky::new(|p, _| (0.0, if p.lon_deg > 66.5 { 0.0 } else { 15.0 }));
-    let (nearest_nm, reached, forecast_ended) = gives_up(&sky);
+    let (nearest_nm, reached, forecast_ended) = gives_up(&sky, 60_000);
     assert!((20.0..40.0).contains(&nearest_nm), "{nearest_nm}");
     assert!(reached.len() > 100 && !forecast_ended);
 }
@@ -457,7 +457,7 @@ fn forecast_too_short_says_so() {
         wind: |_, _| (0.0, 15.0),
         hours: 3.0,
     };
-    let (nearest_nm, reached, forecast_ended) = gives_up(&sky);
+    let (nearest_nm, reached, forecast_ended) = gives_up(&sky, 2_500);
     assert!(forecast_ended && !reached.is_empty());
     assert!((20.0..60.0).contains(&nearest_nm), "{nearest_nm}");
 }

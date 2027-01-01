@@ -277,6 +277,12 @@ pub struct RunSpec {
     /// The boat's highest waves, metres; as `max_wind_kn`.
     #[serde(default)]
     pub max_waves_m: Option<f64>,
+    /// The boat's time for a tack, seconds; as `max_wind_kn`. None: 60 s.
+    #[serde(default)]
+    pub tack_s: Option<f64>,
+    /// The boat's time for a gybe, seconds; as `tack_s`.
+    #[serde(default)]
+    pub gybe_s: Option<f64>,
 }
 
 /// One forecast, for the panel's "Wind: …" line and its choice.

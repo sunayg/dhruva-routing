@@ -20,7 +20,7 @@ use isochrone::end_line::{End, LineGeom};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use isochrone::hazards::{CheckOptions, Hazards, MaskRequest, Segment, SegmentCheck};
 use isochrone::mask::Mask;
-use isochrone::motion::{Helm, Limits, Motion, Refusal};
+use isochrone::motion::{Helm, Limits, Motion, Refusal, is_tack};
 use isochrone::position::DataMask;
 use isochrone::propagate::Counts;
 use isochrone::result::{
@@ -1561,7 +1561,7 @@ fn written(
             waves_missing |= next.sailed.max_hs_m.is_none();
         }
         let turned = into.is_some_and(|l| l.sailed.turns > 0);
-        let upwind = into.is_some_and(|l| l.sailed.end.twa_deg.is_some_and(|a| a.abs() < 90.0));
+        let upwind = into.is_some_and(|l| l.sailed.end.twa_deg.is_some_and(is_tack));
         if into.is_some_and(|l| l.sailed.motor_s > 0.0) {
             data = DataMask::MOTOR_USED;
         }

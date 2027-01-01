@@ -22,6 +22,15 @@ fn limits(most_wind_kn: f64, highest_waves_m: f64) -> BoatLimits {
     BoatLimits {
         most_wind_kn,
         highest_waves_m,
+        ..BoatLimits::default()
+    }
+}
+
+fn turning(tack_min: f64, gybe_min: f64) -> BoatLimits {
+    BoatLimits {
+        tack_min,
+        gybe_min,
+        ..BoatLimits::default()
     }
 }
 
@@ -145,4 +154,82 @@ fn the_walls_are_the_runs_limits() {
 fn todays_search_does_not_take_them_yet() {
     let cfg = config_for(&spec(r#","max_wind_kn":25.0,"max_waves_m":2.5"#), model());
     assert_eq!((cfg.max_true_wind_kn, cfg.max_swell_m), (50.0, 20.0));
+}
+
+#[test]
+fn each_boat_keeps_its_turn_times() {
+    let files = MemFiles::new();
+    let sail = typical("sail-30");
+    assert_eq!(load(&files, &sail), turning(1.0, 1.0));
+    save(&files, &sail, turning(2.5, 6.0)).unwrap();
+    assert_eq!(load(&files, &sail), turning(2.5, 6.0));
+    assert_eq!(load(&files, &typical("sail-35")), turning(1.0, 1.0));
+    // a file from before there were turn times
+    let files = MemFiles::new();
+    files
+        .write(
+            "boat-limits.json",
+            br#"{"motor":{"most_wind_kn":20,"highest_waves_m":2}}"#,
+        )
+        .unwrap();
+    assert!(!Kept::load(&files).unreadable);
+    assert_eq!(load(&files, &motor(8.0)), limits(20.0, 2.0));
+}
+
+#[test]
+fn turn_times_out_of_range_are_held() {
+    for (set, kept) in [
+        ((0.0, -1.0), (0.5, 0.5)),
+        ((99.0, 99.0), (15.0, 15.0)),
+        ((f64::NAN, f64::INFINITY), (1.0, 1.0)),
+        ((0.5, 15.0), (0.5, 15.0)),
+    ] {
+        assert_eq!(turning(set.0, set.1).held(), turning(kept.0, kept.1));
+    }
+}
+
+#[test]
+fn the_turn_times_are_the_runs() {
+    let files = MemFiles::new();
+    let sail = typical("sail-30");
+    save(&files, &sail, turning(2.5, 6.0)).unwrap();
+    let mut s = spec("");
+    s.boat = sail;
+    Kept::load(&files).apply(&mut s);
+    assert_eq!((s.tack_s, s.gybe_s), (Some(150.0), Some(360.0)));
+    let mut cfg = Config::new_route_defaults(model());
+    set_walls(&s, &mut cfg);
+    assert_eq!((cfg.tacking_time_s, cfg.jibing_time_s), (150.0, 360.0));
+    // held here too
+    (s.tack_s, s.gybe_s) = (Some(0.0), Some(f64::NAN));
+    set_walls(&s, &mut cfg);
+    assert_eq!((cfg.tacking_time_s, cfg.jibing_time_s), (30.0, 60.0));
+    // an old plan has none: the settings stay, and the search takes 60 s
+    let mut cfg = Config::new_route_defaults(model());
+    set_walls(&spec(""), &mut cfg);
+    assert_eq!((cfg.tacking_time_s, cfg.jibing_time_s), (0.0, 0.0));
+}
+
+#[test]
+fn a_changed_turn_time_makes_an_old_result_differ() {
+    let files = MemFiles::new();
+    let sail = typical("sail-30");
+    let mut s = spec("");
+    s.boat = sail.clone();
+    Kept::load(&files).apply(&mut s);
+    assert!(!Kept::load(&files).differ(&s));
+    // a plan saved before there were turn times used the usual ones
+    let mut old = s.clone();
+    (old.tack_s, old.gybe_s) = (None, None);
+    assert!(!Kept::load(&files).differ(&old));
+    for l in [turning(2.0, 1.0), turning(1.0, 2.0)] {
+        save(&files, &sail, l).unwrap();
+        assert!(Kept::load(&files).differ(&s), "{l:?}");
+        assert!(Kept::load(&files).differ(&old), "{l:?}");
+    }
+    // a motor boat never turns: nothing of it differs
+    let mut m = spec("");
+    m.boat = motor(8.0);
+    Kept::load(&files).apply(&mut m);
+    assert!(!Kept::load(&files).differ(&m));
 }

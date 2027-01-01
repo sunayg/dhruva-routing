@@ -2,7 +2,7 @@
 //! Your boat: a typical one, a motor boat or a polar file.
 
 use super::*;
-use crate::boat_limits::{WAVES_M, WIND_KN};
+use crate::boat_limits::{TURN_MIN, WAVES_M, WIND_KN};
 use crate::typical::TYPICAL;
 
 const MOTOR: &str = "motor";
@@ -73,6 +73,23 @@ impl Model {
                 WAVES_M,
                 Quantity::HeightM,
             ));
+            // a motor boat never tacks or gybes
+            if !env.motor() {
+                c.push(number(
+                    "tackTime",
+                    text::TACK_TIME,
+                    l.tack_min,
+                    TURN_MIN,
+                    Quantity::DurationMin,
+                ));
+                c.push(number(
+                    "gybeTime",
+                    text::GYBE_TIME,
+                    l.gybe_min,
+                    TURN_MIN,
+                    Quantity::DurationMin,
+                ));
+            }
         }
         if env.boat_limits.unreadable {
             c.push(status("limitsBad", Level::Warning, text::LIMITS_UNREADABLE));
@@ -109,15 +126,18 @@ impl Model {
                     cruise_kn: self.motor_kn,
                 })]
             }
-            ("mostWind" | "highestWaves", UiAction::SetNumber(v)) if v.is_finite() => {
+            ("mostWind" | "highestWaves" | "tackTime" | "gybeTime", UiAction::SetNumber(v))
+                if v.is_finite() =>
+            {
                 let Some(boat) = env.boats.chosen() else {
                     return Vec::new();
                 };
                 let mut l = env.boat_limits.of(&boat);
-                if id == "mostWind" {
-                    l.most_wind_kn = v;
-                } else {
-                    l.highest_waves_m = v;
+                match id {
+                    "mostWind" => l.most_wind_kn = v,
+                    "highestWaves" => l.highest_waves_m = v,
+                    "tackTime" => l.tack_min = v,
+                    _ => l.gybe_min = v,
                 }
                 vec![Effect::SaveBoatLimits(boat, l.held())]
             }

@@ -23,6 +23,8 @@
 | 8 | LIMITS_UNREADABLE | Limits could not be read. Using the defaults. |
 | 2 | MOST_WIND | Most wind |
 | 2 | HIGHEST_WAVES | Highest waves |
+| 2 | TACK_TIME | Time for a tack |
+| 2 | GYBE_TIME | Time for a gybe |
 | 3 | OVER_SHORT | Over your limits |
 | 2 | OVER_FROM | Over from |
 | 4 | WAVES_NOT_CHECKED | Wave limit not checked |

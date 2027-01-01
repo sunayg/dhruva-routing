@@ -930,7 +930,6 @@ fn run(
     store.cells = Cells::new(1024);
     let top_kn = motion.top_speed_kn();
     let (from_deg, to_deg) = motion.range_deg();
-    let turn_s = motion.turn_s();
     let mut nearest_nm = f64::INFINITY;
 
     let start = rounded(cx.start);
@@ -1047,7 +1046,13 @@ fn run(
                 side = if first.twa_deg > 0.0 { 1 } else { -1 };
             }
             let turned = point.side != 0 && side != point.side;
-            let leave_s = t_s + if turned { turn_s } else { 0.0 };
+            // (a tack or a gybe, by the course sailed after it)
+            let turn_s = if turned {
+                sailor.motion.turn_s(first.twa_deg)
+            } else {
+                0.0
+            };
+            let leave_s = t_s + turn_s;
             // do not work out a step that will end in a cell already taken
             if !hop {
                 let guess = gc_destination(p, first.cog_deg, order.length_nm);

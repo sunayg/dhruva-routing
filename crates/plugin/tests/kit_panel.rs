@@ -829,6 +829,10 @@ fn a_boats_limits_are_kept_and_sent() {
             .unwrap();
         kit.ui("routing", "highestWaves", UiAction::SetNumber(2.5))
             .unwrap();
+        kit.ui("routing", "tackTime", UiAction::SetNumber(2.5))
+            .unwrap();
+        kit.ui("routing", "gybeTime", UiAction::SetNumber(6.0))
+            .unwrap();
         assert!(kit.problems().is_empty(), "{:?}", kit.problems());
         assert_eq!(warnings(&kit), Vec::<String>::new());
     }
@@ -838,6 +842,7 @@ fn a_boats_limits_are_kept_and_sent() {
     let s = started_spec(&kit);
     assert_eq!(s["max_wind_kn"], 25.0);
     assert_eq!(s["max_waves_m"], 2.5);
+    assert_eq!((&s["tack_s"], &s["gybe_s"]), (&150.0.into(), &360.0.into()));
 }
 
 #[test]

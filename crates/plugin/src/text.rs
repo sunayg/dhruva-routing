@@ -91,6 +91,8 @@ pub fn new_trip(n: usize) -> String {
 pub const LIMITS_UNREADABLE: &str = "Limits could not be read. Using the defaults.";
 pub const MOST_WIND: &str = "Most wind";
 pub const HIGHEST_WAVES: &str = "Highest waves";
+pub const TACK_TIME: &str = "Time for a tack";
+pub const GYBE_TIME: &str = "Time for a gybe";
 
 // over the boat's limits (routing method design §6)
 /// On the chart button.
@@ -674,6 +676,8 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("LIMITS_UNREADABLE", LIMITS_UNREADABLE),
         c("MOST_WIND", MOST_WIND),
         c("HIGHEST_WAVES", HIGHEST_WAVES),
+        c("TACK_TIME", TACK_TIME),
+        c("GYBE_TIME", GYBE_TIME),
         c("OVER_SHORT", OVER_SHORT),
         c("OVER_FROM", OVER_FROM),
         c("WAVES_NOT_CHECKED", WAVES_NOT_CHECKED),

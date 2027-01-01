@@ -557,6 +557,8 @@ fn spec_of(plan: &Plan, env: &Env) -> Option<RunSpec> {
         end_name: plan.to_name.clone(),
         max_wind_kn: None,
         max_waves_m: None,
+        tack_s: None,
+        gybe_s: None,
     };
     env.limits.apply(&mut spec);
     env.boat_limits.apply(&mut spec);

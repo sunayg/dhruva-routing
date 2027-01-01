@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- Set how long a tack and a gybe take, for each boat.
 - From, To and the stops are kept when the app is closed.
 - Find route comes on as soon as GPS has a fix, also right after a start.
 - A stop added after Change is kept when the app is closed.

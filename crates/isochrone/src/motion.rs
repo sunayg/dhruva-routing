@@ -133,6 +133,12 @@ pub struct Helm {
     pub polar: Option<usize>,
 }
 
+/// A turn that ends with the wind forward of the beam went through the
+/// wind: a tack. Any other is a gybe.
+pub fn is_tack(twa_deg: f64) -> bool {
+    twa_deg.abs() < 90.0
+}
+
 /// The side the wind is on: 1 starboard, −1 port, `None` for neither (head
 /// to wind, dead before it, or not a number).
 fn side(twa_deg: f64) -> Option<i8> {
@@ -505,7 +511,7 @@ impl<'a> Motion<'a> {
                 if let Some(now) = side(made.twa_deg) {
                     if sailed.end.twa_deg.and_then(side).is_some_and(|w| w != now) {
                         sailed.turns += 1;
-                        lost_s += self.turn_s();
+                        lost_s += self.turn_s(made.twa_deg);
                     }
                     sailed.end.twa_deg = Some(made.twa_deg);
                 }
@@ -580,10 +586,16 @@ impl<'a> Motion<'a> {
         }
     }
 
-    /// Time lost in a tack or a gybe.
-    pub fn turn_s(&self) -> f64 {
-        if self.cfg.tacking_time_s > 0.0 {
+    /// Time lost changing sides: `twa_deg` is the angle to the wind after
+    /// the turn, which says if it was a tack or a gybe ([`is_tack`]).
+    pub fn turn_s(&self, twa_deg: f64) -> f64 {
+        let set = if is_tack(twa_deg) {
             self.cfg.tacking_time_s
+        } else {
+            self.cfg.jibing_time_s
+        };
+        if set.is_finite() && set > 0.0 {
+            set
         } else {
             60.0
         }

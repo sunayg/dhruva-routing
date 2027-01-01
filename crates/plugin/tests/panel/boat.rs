@@ -209,6 +209,7 @@ fn the_limits_are_in_the_request() {
     let l = boat_limits::BoatLimits {
         most_wind_kn: 25.0,
         highest_waves_m: 2.5,
+        ..Default::default()
     };
     boat_limits::save(&files, &env.boats.chosen().unwrap(), l).unwrap();
     env.boat_limits = boat_limits::Kept::load(&files);
@@ -233,4 +234,61 @@ fn unreadable_boat_limits_are_said() {
     let t = on_the_page(&env).tree(&env);
     assert_eq!(status_text(&t, "limitsBad"), said);
     assert_eq!(status_text(&Model::new().tree(&env), "limitsBad"), said);
+}
+
+#[test]
+fn a_sailing_boat_has_its_two_turn_times() {
+    let files = MemFiles::new();
+    let mut env = ready_env();
+    let sail = BoatSpec::Typical("sail-30".into());
+    choose(&mut env, sail.clone());
+    let mut m = on_the_page(&env);
+    let t = m.tree(&env);
+    assert_eq!(
+        row_of(&t, "tackTime"),
+        (
+            "Time for a tack".into(),
+            1.0,
+            (0.5, 15.0, 0.5),
+            Quantity::DurationMin
+        )
+    );
+    assert_eq!(
+        row_of(&t, "gybeTime"),
+        (
+            "Time for a gybe".into(),
+            1.0,
+            (0.5, 15.0, 0.5),
+            Quantity::DurationMin
+        )
+    );
+    let all = ids(&t);
+    let at = all.iter().position(|i| i == "highestWaves").unwrap();
+    assert_eq!(all[at + 1..at + 3], ["tackTime", "gybeTime"]);
+    let fx = m.act(&env, "tackTime", UiAction::SetNumber(3.0));
+    let [Effect::SaveBoatLimits(b, l)] = &fx[..] else {
+        panic!("{fx:?}");
+    };
+    assert_eq!((b, l.tack_min, l.gybe_min), (&sail, 3.0, 1.0));
+    boat_limits::save(&files, b, *l).unwrap();
+    env.boat_limits = boat_limits::Kept::load(&files);
+    let fx = m.act(&env, "gybeTime", UiAction::SetNumber(0.0));
+    let [Effect::SaveBoatLimits(_, l)] = &fx[..] else {
+        panic!("{fx:?}");
+    };
+    assert_eq!((l.tack_min, l.gybe_min), (3.0, 0.5));
+    assert!(
+        m.act(&env, "gybeTime", UiAction::SetNumber(f64::NAN))
+            .is_empty()
+    );
+    assert_eq!(row_of(&m.tree(&env), "tackTime").1, 3.0);
+}
+
+#[test]
+fn a_motor_boat_has_no_turn_times() {
+    let mut env = ready_env();
+    choose(&mut env, BoatSpec::Motor { cruise_kn: 6.5 });
+    let t = on_the_page(&env).tree(&env);
+    assert!(find(&t, "highestWaves").is_some());
+    assert!(find(&t, "tackTime").is_none() && find(&t, "gybeTime").is_none());
 }

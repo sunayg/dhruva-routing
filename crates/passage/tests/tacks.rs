@@ -260,3 +260,42 @@ fn a_shut_stretch_starts_a_new_round() {
         assert!(out.route.is_empty());
     }
 }
+
+/// A whole trip straight into or away from the wind: how many of its points
+/// are tacks or gybes, each leg proved again.
+fn turns(wind_from_deg: f64, tack_s: f64, gybe_s: f64) -> usize {
+    let mut cfg = boat();
+    cfg.tacking_time_s = tack_s;
+    cfg.jibing_time_s = gybe_s;
+    let sky = Sky::steady(wind_from_deg, 15.0);
+    let charts = TestCharts::open();
+    let kept = BlockCache::new();
+    let under = KeptBlocks {
+        inner: &charts,
+        kept: &kept,
+    };
+    let req = Request::new(A, B, T0, cfg.clone());
+    let (out, _) = route_counted(&req, &sky, &under, &kept, &mut Ctl::default());
+    let out = out.expect("an outcome");
+    assert!(matches!(out.finish, Finish::Reached));
+    let motion = Motion::new(&cfg, &sky, Limits::Walls);
+    let points: Vec<LatLon> = out.route.iter().map(|p| p.at).collect();
+    sail(&motion, &points).expect("every leg");
+    out.route.iter().filter(|p| p.tacked || p.jibed).count()
+}
+
+#[test]
+fn a_slow_tack_means_fewer_tacks() {
+    // B is due east of A: a dead beat
+    let (quick, slow) = (turns(90.0, 60.0, 60.0), turns(90.0, 600.0, 60.0));
+    assert!(slow >= 1 && slow < quick, "{slow} against {quick}");
+    assert_eq!(turns(90.0, 60.0, 600.0), quick);
+}
+
+#[test]
+fn a_slow_gybe_means_fewer_gybes() {
+    // a dead run
+    let (quick, slow) = (turns(270.0, 60.0, 60.0), turns(270.0, 60.0, 600.0));
+    assert!(slow >= 1 && slow < quick, "{slow} against {quick}");
+    assert_eq!(turns(270.0, 600.0, 60.0), quick);
+}
