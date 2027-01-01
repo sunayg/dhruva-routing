@@ -10,7 +10,7 @@ use isochrone::weather::Coverage;
 
 /// No two points of a route are farther apart in time than this, ms.
 const LONGEST_MS: i64 = 3_600_000;
-const SLICE_S: f64 = 300.0;
+pub(crate) const SLICE_S: f64 = 300.0;
 /// Legs in one call of the charts.
 const BATCH: usize = 10_000;
 /// No route has more legs than this.

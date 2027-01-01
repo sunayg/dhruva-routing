@@ -858,8 +858,10 @@ impl Job<'_, '_> {
         let mut width = 1.0;
         let mut look_nm = LOOK_NM;
         let mut current_kn = self.current_kn;
-        // the arrival in the narrower strip
-        let mut narrower: Option<i64> = None;
+        // the track in the narrower strip
+        let mut narrower: Option<Track> = None;
+        // more room was tried, and did not help
+        let mut roomy = false;
         let mut last = NONE;
         for round in 0..MOST_ROUNDS {
             seen.fixed = hint.bytes();
@@ -979,21 +981,28 @@ impl Job<'_, '_> {
             // hemmed in by the strip?
             let late = (track.arrival_ms - self.departure_ms) as f64
                 > 1.03 * (line.arrival_ms - self.departure_ms) as f64;
-            let helped = narrower.is_none_or(|was| {
-                (was - track.arrival_ms) as f64
+            let helped = narrower.as_ref().is_none_or(|was| {
+                (was.arrival_ms - track.arrival_ms) as f64
                     > 0.01 * (track.arrival_ms - self.departure_ms) as f64
             });
+            roomy |= !helped;
             if !cut
                 && width < 4.0
-                && helped
+                && !roomy
                 && round + 2 < MOST_ROUNDS
                 && (late || along_edge(&strip, &track.points) > 0.1)
             {
-                narrower = Some(track.arrival_ms);
+                narrower = Some(track);
                 width *= 2.0;
                 tally.widened += 1;
                 continue;
             }
+
+            // more room is not always better: keep the sooner
+            let track = match narrower.take() {
+                Some(was) if !cut && was.arrival_ms < track.arrival_ms => was,
+                _ => track,
+            };
 
             // room for what shaping may add
             let points = if cut {

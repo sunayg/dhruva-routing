@@ -10,9 +10,10 @@
 
 use crate::Stop;
 use crate::hint::{Hint, HintGrid};
+use crate::proof::SLICE_S;
 use isochrone::end_line::{End, LineGeom};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
-use isochrone::motion::{Helm, Made, Motion, Refusal, Sea};
+use isochrone::motion::{Helm, LegEnd, Made, Motion, Refusal, Sea};
 use isochrone::weather::Coverage;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -593,7 +594,8 @@ impl Sailor<'_, '_> {
         from: LatLon,
         here: &Sea,
         first: Made,
-        leave_s: f64,
+        // before and after any turn
+        (before_s, leave_s): (f64, f64),
         order: Order,
         helm: Helm,
     ) -> Step {
@@ -648,6 +650,25 @@ impl Sailor<'_, '_> {
             )
         {
             return Step::Turned;
+        }
+        // In strong current, sail it just as the proof will: a few minutes'
+        // error there is another tide farther on, and a leg that cannot be
+        // held.
+        let mut t_s = t_s;
+        let strongest = here.current_kn.max(mid.current_kn).max(end.current_kn);
+        if order.strict && strongest >= STRONG_KN {
+            let leave_ms = self.time_ms(before_s);
+            match self.motion.leg(from, to, leave_ms, SLICE_S, helm) {
+                LegEnd::Done(s) => {
+                    t_s = before_s + s.arrival_ms.saturating_sub(leave_ms) as f64 / 1000.0;
+                }
+                LegEnd::Turned { .. } => return Step::Turned,
+                LegEnd::Refused(Refusal::OutsideRange | Refusal::NoSpeed) => return Step::Turned,
+                LegEnd::Refused(e) => {
+                    self.refused |= of_the_boat(e);
+                    return Step::No;
+                }
+            }
         }
         // a long step: the wind and the sea between those three places too
         let apart_nm = order.look_nm.min(made.sog_kn).max(0.5);
@@ -1058,7 +1079,7 @@ fn run(
                     length_nm: order.length_nm * part,
                     ..order
                 };
-                match sailor.step(p, &here, first, leave_s, order, helm) {
+                match sailor.step(p, &here, first, (t_s, leave_s), order, helm) {
                     Step::To(r) => {
                         // into a shape: try shorter, to go round it
                         let end = cx.crosses(p, r.to).map_or(r.to, |(at, _)| at);
