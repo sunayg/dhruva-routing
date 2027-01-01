@@ -163,7 +163,7 @@ fn run_with(
 
 fn run(sky: &Sky, start: LatLon, end: LatLon) -> (Found, Count) {
     let hint = grid(start, end);
-    let steps = Steps::fine(gc_distance_nm(start, end), false);
+    let steps = Steps::fine(gc_distance_nm(start, end), 0.0);
     let mut watch = Count::default();
     let found = run_with(
         &boat(),
@@ -258,7 +258,7 @@ fn goes_round_a_closed_cell_wall() {
         lon += 0.01;
     }
     hint.measure(A, end);
-    let steps = Steps::sketch(60.0, hint.cell_nm(), false);
+    let steps = Steps::sketch(60.0, hint.cell_nm(), 0.0);
     let mut judge = HintClear {
         hint: &hint,
         start: A,
@@ -289,7 +289,7 @@ fn a_shut_arrival_does_not_block_a_slower_one() {
         gap: 66.15,
     };
     let hint = grid(A, end);
-    let steps = Steps::fine(30.0, false);
+    let steps = Steps::fine(30.0, 0.0);
     let mut watch = Count::default();
     let t = track(run_with(
         &boat(),
@@ -336,7 +336,7 @@ fn across_180() {
     let sky = Sky::new(|_, _| (0.0, 15.0));
     let (start, end) = (ll(-17.8, 177.4), ll(-13.8, -171.8));
     let hint = grid(start, end);
-    let steps = Steps::sketch(gc_distance_nm(start, end), hint.cell_nm(), false);
+    let steps = Steps::sketch(gc_distance_nm(start, end), hint.cell_nm(), 0.0);
     let mut judge = HintClear {
         hint: &hint,
         start,
@@ -368,7 +368,7 @@ fn a_line_is_a_goal_only_crossed_the_right_way() {
     let sky = Sky::new(|_, _| (0.0, 15.0));
     let end = gc_destination(A, 90.0, 20.0);
     let hint = grid(A, end);
-    let steps = Steps::fine(20.0, false);
+    let steps = Steps::fine(20.0, 0.0);
     let cfg = boat();
     let motion = Motion::new(&cfg, &sky, Limits::Walls);
     let go = |forward_deg| {
@@ -419,7 +419,7 @@ fn five_metres_apart() {
 fn gives_up(sky: &Sky) -> (f64, Vec<u32>, bool) {
     let end = gc_destination(A, 90.0, 60.0);
     let hint = grid(A, end);
-    let steps = Steps::sketch(60.0, hint.cell_nm(), false);
+    let steps = Steps::sketch(60.0, hint.cell_nm(), 0.0);
     let mut watch = Count::default();
     let began = Instant::now();
     let found = run_with(&boat(), sky, &hint, (A, end), &steps, &mut Yes, &mut watch);
@@ -475,7 +475,7 @@ fn stops_when_told() {
         &sky,
         &hint,
         (A, end),
-        &Steps::fine(25.0, false),
+        &Steps::fine(25.0, 0.0),
         &mut Yes,
         &mut watch,
     );
@@ -505,7 +505,7 @@ fn held_bytes_never_pass_the_budget() {
         &sky,
         &hint,
         (A, end),
-        &Steps::fine(25.0, false),
+        &Steps::fine(25.0, 0.0),
         &mut Yes,
         &mut watch,
     );
@@ -531,7 +531,8 @@ fn strange_numbers_do_not_panic() {
         shortest_nm: -1.0,
         near_land_nm: f64::INFINITY,
         heading_step_deg: 0.0,
-        strong_current: true,
+        current_kn: 2.0,
+        look_nm: 10.0,
     };
     let mut watch = Count {
         stop_at: Some(2000),
@@ -558,8 +559,8 @@ fn times_over_mumbai_to_chennai_distance() {
         let hint = grid(start, end);
         let d = gc_distance_nm(start, end);
         for (kind, steps) in [
-            ("sketch", Steps::sketch(d, hint.cell_nm(), false)),
-            ("fine", Steps::fine(d, false)),
+            ("sketch", Steps::sketch(d, hint.cell_nm(), 0.0)),
+            ("fine", Steps::fine(d, 0.0)),
         ] {
             let mut judge = HintClear {
                 hint: &hint,
@@ -613,7 +614,7 @@ fn every_leg_handed_back_was_judged_as_it_is() {
     let hint = grid(start, end);
     let mut judge = Noted::default();
     let mut watch = Count::default();
-    let steps = Steps::fine(gc_distance_nm(start, end), false);
+    let steps = Steps::fine(gc_distance_nm(start, end), 0.0);
     let t = track(run_with(
         &boat(),
         &sky,
@@ -635,7 +636,7 @@ fn over_the_limit_is_a_wall_or_a_cost() {
     let hint = grid(A, end);
     let mut cfg = boat();
     cfg.max_true_wind_kn = 20.0;
-    let steps = Steps::fine(30.0, false);
+    let steps = Steps::fine(30.0, 0.0);
     let go = |limits| {
         let motion = Motion::new(&cfg, &sky, limits);
         let mut watch = Count::default();

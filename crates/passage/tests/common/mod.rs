@@ -2,5 +2,7 @@
 //! Support for passage's tests.
 
 pub mod charts;
+pub mod go;
 pub mod sail;
 pub mod sky;
+pub mod tide;

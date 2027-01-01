@@ -67,13 +67,25 @@ pub struct Steps {
     /// The shortest step near land and closed cells.
     pub near_land_nm: f64,
     pub heading_step_deg: f64,
-    /// The current reaches 1 kn somewhere: keep a point for each hour.
-    pub strong_current: bool,
+    /// The fastest current expected, kn. From 1 kn on, a point is kept
+    /// for each part of an hour, and not only for each place.
+    pub current_kn: f64,
+    /// The weather is looked at no farther apart than this along a step,
+    /// and no more than an hour's sailing, so that no narrow gale is
+    /// jumped over.
+    pub look_nm: f64,
 }
+
+/// [`Steps::look_nm`], and what it is cut to once a limit has refused a leg
+/// that a search let pass.
+pub(crate) const LOOK_NM: f64 = 10.0;
+pub(crate) const LOOK_CLOSE_NM: f64 = 2.0;
+/// From this much current on, arriving sooner is not always better, kn.
+pub(crate) const STRONG_KN: f64 = 1.0;
 
 impl Steps {
     /// The sketch of a trip of `trip_nm` on a grid of `cell_nm` cells.
-    pub fn sketch(trip_nm: f64, cell_nm: f64, strong_current: bool) -> Steps {
+    pub fn sketch(trip_nm: f64, cell_nm: f64, current_kn: f64) -> Steps {
         let longest_nm = trip_nm / 40.0;
         let shortest_nm = longest_nm.min(cell_nm * 0.5).max(0.05);
         Steps {
@@ -81,18 +93,20 @@ impl Steps {
             shortest_nm,
             near_land_nm: shortest_nm,
             heading_step_deg: 10.0,
-            strong_current,
+            current_kn,
+            look_nm: LOOK_NM,
         }
     }
 
     /// The fine search.
-    pub fn fine(trip_nm: f64, strong_current: bool) -> Steps {
+    pub fn fine(trip_nm: f64, current_kn: f64) -> Steps {
         Steps {
             longest_nm: trip_nm / 120.0,
             shortest_nm: 0.05,
             near_land_nm: 0.25,
             heading_step_deg: 5.0,
-            strong_current,
+            current_kn,
+            look_nm: LOOK_NM,
         }
     }
 }
@@ -163,6 +177,8 @@ fn wrap_180(deg: f64) -> f64 {
 /// Under less wind than this a boat does not sail, kn. (The polar's speeds
 /// run on below its lightest wind and give way in a flat calm.)
 const CALM_KN: f64 = 1.0;
+/// The part of an hour a point is kept for in strong current, s.
+const BUCKET_S: f32 = 3600.0;
 /// A slower step than this is no step, kn.
 const LEAST_KN: f64 = 0.3;
 /// A step takes no longer than this, unless that cuts it by over a quarter.
@@ -408,6 +424,8 @@ struct Order {
     /// The length may not be cut.
     whole: bool,
     strict: bool,
+    /// See [`Steps::look_nm`].
+    look_nm: f64,
 }
 
 struct Sailor<'a, 'm> {
@@ -501,6 +519,18 @@ impl Sailor<'_, '_> {
         {
             return Step::Turned;
         }
+        // a long step: the wind and the sea between those three places too
+        let apart_nm = order.look_nm.min(made.sog_kn).max(0.5);
+        let parts = (length / apart_nm).ceil().min(64.0) as u32;
+        if parts > 2 {
+            for k in 1..parts {
+                let f = f64::from(k) / f64::from(parts);
+                let at = gc_destination(from, made.cog_deg, length * f);
+                if self.look(at, leave_s + (t_s - leave_s) * f).is_none() {
+                    return Step::No;
+                }
+            }
+        }
         let over = [here.over, mid.over, end.over]
             .iter()
             .filter(|&&o| o)
@@ -523,7 +553,12 @@ fn sound(s: &Steps) -> Steps {
         shortest_nm: or(s.shortest_nm, 0.05).clamp(0.01, longest_nm),
         near_land_nm: or(s.near_land_nm, 0.25).clamp(0.01, longest_nm),
         heading_step_deg: or(s.heading_step_deg, 5.0).clamp(1.0, 45.0),
-        strong_current: s.strong_current,
+        current_kn: if s.current_kn.is_finite() {
+            s.current_kn.clamp(0.0, 30.0)
+        } else {
+            0.0
+        },
+        look_nm: or(s.look_nm, LOOK_NM),
     }
 }
 
@@ -570,8 +605,8 @@ impl Search<'_> {
         let middle_deg = (row + 0.5) * side_nm / 60.0;
         let wide = libm::cos(middle_deg.to_radians());
         let col = (f64::from(p.lon) * 60.0 * wide / side_nm).floor();
-        let hour = if self.steps.strong_current {
-            (p.t_s / 3600.0) as u64
+        let hour = if self.steps.current_kn >= STRONG_KN {
+            (p.t_s / BUCKET_S) as u64
         } else {
             0
         };
@@ -898,7 +933,9 @@ fn run(
                 sailor.forecast_ended = true;
                 return Ok(());
             }
-            let speed = top_kn + sailor.current_kn;
+            // the fastest current the caller saw, so that the best way
+            // is not put off until the search has met it too
+            let speed = top_kn + sailor.current_kn.max(cx.steps.current_kn);
             let to_go_s = if to_go == 0.0 {
                 0.0
             } else {
@@ -961,6 +998,7 @@ fn run(
                 length_nm: goal_nm,
                 whole: true,
                 strict,
+                look_nm: cx.steps.look_nm,
             };
             let hop = matches!(cx.aim, Aim::Point(_));
             sail(&mut sailor, &mut store, order, hop, judge, watch)?;
@@ -989,6 +1027,7 @@ fn run(
                 length_nm: step_nm,
                 whole: false,
                 strict,
+                look_nm: cx.steps.look_nm,
             };
             sail(&mut sailor, &mut store, order, false, judge, watch)?;
         }

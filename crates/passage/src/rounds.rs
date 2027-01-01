@@ -4,10 +4,11 @@
 //! round it, and prove the result. What the proof refuses is shut, and a new
 //! round starts.
 
+use crate::search::{LOOK_CLOSE_NM, LOOK_NM, STRONG_KN};
 use crate::{
     Arrivals, BlockCache, Chart, Found, Hint, HintClear, HintGrid, Judge, KeptBlocks, LegSays,
     Steps, Stop, Strip, Track, Unproved, Verdict, Watch, fronts,
-    proof::{Proved, arrival},
+    proof::{Proved, arrival, wrapped},
     prove, search,
     straighten::straighten_watched,
     tacks::{Mended, mend_watched},
@@ -19,7 +20,7 @@ use isochrone::end_line::{End, LineGeom};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use isochrone::hazards::{CheckOptions, Hazards, MaskRequest, Segment, SegmentCheck};
 use isochrone::mask::Mask;
-use isochrone::motion::{Helm, Limits, Motion};
+use isochrone::motion::{Helm, Limits, Motion, Refusal};
 use isochrone::position::DataMask;
 use isochrone::propagate::Counts;
 use isochrone::result::{
@@ -455,7 +456,8 @@ struct Job<'a, 'm> {
     target: LatLon,
     departure_ms: i64,
     trip_nm: f64,
-    strong_current: bool,
+    /// The fastest current the first look found, kn.
+    current_kn: f64,
 }
 
 const NO_HELM: Helm = Helm {
@@ -500,6 +502,7 @@ impl Job<'_, '_> {
         chart: &mut Chart,
         seen: &mut Seen,
         follows: bool,
+        look_nm: f64,
         tally: &mut Tally,
     ) -> Result<Result<Track, End_>, Stop> {
         let mut closed = false;
@@ -510,7 +513,8 @@ impl Job<'_, '_> {
         loop {
             seen.cancelled()?;
             hint.measure(self.start, self.target);
-            let steps = Steps::sketch(self.trip_nm, hint.cell_nm(), self.strong_current);
+            let mut steps = Steps::sketch(self.trip_nm, hint.cell_nm(), self.current_kn);
+            steps.look_nm = look_nm;
             tally.sketches += 1;
             sketches += 1;
             seen.begin(SKETCH_SHARE);
@@ -578,19 +582,31 @@ impl Job<'_, '_> {
     ) -> Result<Mended, Stop> {
         let (motion, leave) = (self.motion, self.departure_ms);
         let mut go_on = || seen.cancelled();
-        let plain = mend_watched(track, leave, motion, chart, &mut go_on)?;
+        let line = match self.goal {
+            End::Line { a, b, forward_deg } => LineGeom::new(a, b, forward_deg),
+            End::Point(_) => None,
+        };
+        let line = line.as_ref();
+        let plain = ended(line, mend_watched(track, leave, motion, chart, &mut go_on)?);
+        let last = track.last().copied();
         let mut open = |chart: &mut Chart, a: LatLon, b: LatLon| {
-            shut.iter().all(|s| off_nm(s.at, a, b) > s.nm) && {
-                let ask = chart.wants(hint, a, b);
-                !matches!(chart.leg(a, b, ask), LegSays::Shut { .. })
-            }
+            // a line is crossed by the last leg and by no other, the right way
+            line.is_none_or(|l| l.crossing(a, b).is_some() == (Some(b) == last))
+                && shut.iter().all(|s| off_nm(s.at, a, b) > s.nm)
+                && {
+                    let ask = chart.wants(hint, a, b);
+                    !matches!(chart.leg(a, b, ask), LegSays::Shut { .. })
+                }
         };
         let cut = straighten_watched(track, leave, motion, chart, &mut open, &mut go_on)?;
         if cut == track {
             return Ok(plain);
         }
         Ok(
-            match (mend_watched(&cut, leave, motion, chart, &mut go_on)?, plain) {
+            match (
+                ended(line, mend_watched(&cut, leave, motion, chart, &mut go_on)?),
+                plain,
+            ) {
                 (Mended::Route(cut), Mended::Route(plain))
                     if arrival(motion, &plain, leave) < arrival(motion, &cut, leave) =>
                 {
@@ -612,8 +628,12 @@ impl Job<'_, '_> {
         let mut sketch: Option<Track> = None;
         let mut shut: Vec<Shut> = Vec::new();
         let mut strict = false;
+        // a leg was refused, so steps must stay strict
+        let mut must = false;
         let mut follows = true;
         let mut width = 1.0;
+        let mut look_nm = LOOK_NM;
+        let mut current_kn = self.current_kn;
         // the arrival in the narrower strip
         let mut narrower: Option<i64> = None;
         let mut last = NONE;
@@ -622,7 +642,7 @@ impl Job<'_, '_> {
             seen.room(0)?;
             let line = match &sketch {
                 Some(line) => line,
-                None => match self.sketch(&mut hint, chart, seen, follows, tally)? {
+                None => match self.sketch(&mut hint, chart, seen, follows, look_nm, tally)? {
                     Ok(track) => {
                         seen.draw(&hint, Some(&track));
                         sketch.insert(track)
@@ -657,7 +677,13 @@ impl Job<'_, '_> {
             );
             seen.fixed = hint.bytes() + strip.bytes();
             seen.room(0)?;
-            let mut steps = Steps::fine(self.trip_nm, self.strong_current);
+            // a narrow race the first look missed
+            current_kn = current_kn.max(current_along(self.motion, line));
+            // in strong tide, steps end where the wind turns, from the first:
+            // tacks put in afterwards cost hours there (docs/DECISIONS.md)
+            strict |= !must && current_kn >= STRONG_KN;
+            let mut steps = Steps::fine(self.trip_nm, current_kn);
+            steps.look_nm = look_nm;
             steps.longest_nm = steps.longest_nm.max(0.2);
             tally.fine += 1;
             seen.begin(FINE_SHARE);
@@ -686,6 +712,12 @@ impl Job<'_, '_> {
                     };
                     if forecast_ended {
                         return Ok(last);
+                    }
+                    // strict steps may find no way where tacks would
+                    if strict && !must {
+                        strict = false;
+                        must = true;
+                        continue;
                     }
                     // more room, then without what was closed, so that a
                     // coarse cell hides nothing; each with a fresh sketch
@@ -728,8 +760,18 @@ impl Job<'_, '_> {
                 Mended::Route(points) => points,
                 Mended::Shut { from, to } => {
                     tally.unheld += 1;
+                    // it may be a limit: see better, and sketch again
+                    if look_nm > LOOK_CLOSE_NM
+                        && over_limit(self.motion, from, to, track.arrival_ms, self.departure_ms)
+                    {
+                        look_nm = LOOK_CLOSE_NM;
+                        sketch = None;
+                        narrower = None;
+                        last = NONE;
+                        continue;
+                    }
                     shut_middle(&mut shut, from, to, [self.start, self.target]);
-                    strict = true;
+                    (strict, must) = (true, true);
                     last = NONE;
                     continue;
                 }
@@ -754,13 +796,42 @@ impl Job<'_, '_> {
                 }
                 Err(Unproved::NotSailable { at, .. }) => {
                     tally.not_sailable += 1;
+                    look_nm = LOOK_CLOSE_NM;
                     shut_at(&mut shut, at, SHUT_NM, [self.start, self.target]);
-                    strict = true;
+                    (strict, must) = (true, true);
                 }
             }
             last = NONE;
         }
         Ok(last)
+    }
+}
+
+/// For a goal line: the route as far as its first crossing the right way,
+/// which is where it ends. One that never crosses so (tacks that came at
+/// the line from beyond it) is shut on its last leg.
+fn ended(line: Option<&LineGeom>, mended: Mended) -> Mended {
+    let (Some(line), Mended::Route(points)) = (line, &mended) else {
+        return mended;
+    };
+    let mut points = points.clone();
+    let first = points
+        .windows(2)
+        .enumerate()
+        .find_map(|(i, w)| line.crossing(w[0], w[1]).map(|c| (i, c.at)));
+    match first {
+        Some((i, at)) => {
+            // the crossing itself, if the leg does not end there already
+            if gc_distance_nm(points[i + 1], wrapped(at)) > 0.002 {
+                points[i + 1] = wrapped(at);
+            }
+            points.truncate(i + 2);
+            Mended::Route(points)
+        }
+        None => match points[..] {
+            [.., from, to] => Mended::Shut { from, to },
+            _ => mended,
+        },
     }
 }
 
@@ -777,8 +848,9 @@ fn along_edge(strip: &Strip, points: &[LatLon]) -> f64 {
     if all > 0.0 { edge / all } else { 0.0 }
 }
 
-/// Is the current 1 kn or more anywhere near the trip while it lasts?
-fn strong_current(motion: &Motion, a: LatLon, b: LatLon, depart_ms: i64) -> bool {
+/// The fastest current near the trip while it lasts, as far as 36 places
+/// at 12 times show it, kn.
+fn strong_current(motion: &Motion, a: LatLon, b: LatLon, depart_ms: i64) -> f64 {
     let east = (b.lon_deg - a.lon_deg + 180.0).rem_euclid(360.0) - 180.0;
     let margin = (0.2 * (b.lat_deg - a.lat_deg).abs().max(east.abs())).max(0.1);
     let span = |from: f64, to: f64, k: u32| {
@@ -787,16 +859,62 @@ fn strong_current(motion: &Motion, a: LatLon, b: LatLon, depart_ms: i64) -> bool
     };
     // twice as long as at half the top speed, hours
     let hours = (4.0 * gc_distance_nm(a, b) / motion.top_speed_kn().max(1.0)).clamp(12.0, 480.0);
-    (0..12u32).any(|t| {
+    let mut most = 0.0f64;
+    for t in 0..12u32 {
         let t_ms = depart_ms.saturating_add((hours * f64::from(t) / 11.0 * 3.6e6) as i64);
-        (0..36u32).any(|k| {
+        for k in 0..36u32 {
             let p = LatLon {
                 lat_deg: span(a.lat_deg, b.lat_deg, k / 6).clamp(-89.0, 89.0),
                 lon_deg: (span(a.lon_deg, a.lon_deg + east, k % 6) + 180.0).rem_euclid(360.0)
                     - 180.0,
             };
-            motion.look(p, t_ms).is_ok_and(|s| s.current_kn >= 1.0)
-        })
+            if let Ok(s) = motion.look(p, t_ms) {
+                most = most.max(s.current_kn);
+            }
+        }
+    }
+    most
+}
+
+/// The fastest current on the sketch, at the times round when the boat is
+/// there, kn.
+fn current_along(motion: &Motion, sketch: &Track) -> f64 {
+    let took_ms = sketch.arrival_ms.saturating_sub(sketch.depart_ms);
+    let length: f64 = sketch
+        .points
+        .windows(2)
+        .map(|w| gc_distance_nm(w[0], w[1]))
+        .sum();
+    let mut most = 0.0f64;
+    let mut done = 0.0;
+    for w in sketch.points.windows(2) {
+        let (bearing, nm) = gc_inverse(w[0], w[1]);
+        let parts = (nm / 2.0).ceil().clamp(1.0, 500.0) as u32;
+        for k in 0..parts {
+            let f = f64::from(k) / f64::from(parts);
+            let at = gc_destination(w[0], bearing, nm * f);
+            let share = (done + nm * f) / length.max(1e-9);
+            let t_ms = sketch.depart_ms + (took_ms as f64 * share) as i64;
+            for off_h in [-3, 0, 3] {
+                if let Ok(s) = motion.look(at, t_ms.saturating_add(off_h * 3_600_000)) {
+                    most = most.max(s.current_kn);
+                }
+            }
+        }
+        done += nm;
+    }
+    most
+}
+
+/// Is a wind or wave limit what stops the leg, looked at mile by mile?
+fn over_limit(motion: &Motion, from: LatLon, to: LatLon, arrival_ms: i64, depart_ms: i64) -> bool {
+    let (bearing, nm) = gc_inverse(from, to);
+    let parts = nm.ceil().clamp(1.0, 2000.0) as u32;
+    let span_ms = arrival_ms.saturating_sub(depart_ms);
+    (0..=parts).any(|k| {
+        let at = gc_destination(from, bearing, nm * f64::from(k) / f64::from(parts));
+        (0..=8)
+            .any(|t| motion.look(at, depart_ms + span_ms / 8 * t).err() == Some(Refusal::OverLimit))
     })
 }
 
@@ -910,7 +1028,7 @@ fn run(
             target,
             departure_ms: req.departure_ms,
             trip_nm,
-            strong_current: strong_current(&motion, start, target, req.departure_ms),
+            current_kn: strong_current(&motion, start, target, req.departure_ms),
         };
         job.rounds(&mut chart, &mut seen, tally)
     } else {
