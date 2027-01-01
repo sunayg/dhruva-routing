@@ -426,7 +426,7 @@ dependencies = [
 [[package]]
 name = "dhruva-grib"
 version = "0.2.0"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=80670edeeeb6770c7fea371523ce6a581140daf2#80670edeeeb6770c7fea371523ce6a581140daf2"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=b0386e845d2d4ef69e05c349f37747e1b8cdcdcd#b0386e845d2d4ef69e05c349f37747e1b8cdcdcd"
 dependencies = [
  "bzip2",
  "fieldglass-aec",

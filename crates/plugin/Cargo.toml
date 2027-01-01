@@ -20,7 +20,7 @@ test-probe = []
 # The SDK, test kit and host are pinned by git rev (the app's forecasts between plugins, plugin API 0.2.0; re-pin to main once it merges).
 dhruva-plugin-sdk = { git = "https://github.com/sunayg/dhruva-nav", rev = "edbf3dd767d296a706bf004f24219dc8a457d859" }
 # The GRIB reader, a library built into the plugin.
-dhruva-grib = { git = "https://github.com/sunayg/dhruva-nav", rev = "80670edeeeb6770c7fea371523ce6a581140daf2" }
+dhruva-grib = { git = "https://github.com/sunayg/dhruva-nav", rev = "b0386e845d2d4ef69e05c349f37747e1b8cdcdcd" }
 isochrone = { path = "../isochrone" }
 passage = { path = "../passage" }
 polar = { path = "../polar" }
