@@ -308,9 +308,11 @@ fn row_no_room() {
         line(open_file::says_refused("gfs.grb2", Refused::NoRoom)),
         said
     );
+    // one the field store has no room for is too much by itself
     let mut d = done(None);
     d.not_shared = Some(NotShared::NoRoom);
-    assert_eq!(Outcome::Opened(d).says(true), [Say::Line(said.into())]);
+    let words = "gfs.grb2 holds too much. Try a smaller area or fewer days. Not opened.";
+    assert_eq!(Outcome::Opened(d).says(true), [Say::Line(words.into())]);
 }
 
 #[test]

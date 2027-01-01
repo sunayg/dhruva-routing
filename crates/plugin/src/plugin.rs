@@ -298,13 +298,21 @@ fn open_picked(job: u64) -> open_file::Outcome {
     // the host lets go of the picked file, and the folder's list is read anew
     drop(picked);
     drop(opened);
-    let Outcome::Opened(mut done) = outcome else {
+    let Outcome::Opened(done) = outcome else {
         return outcome;
     };
     open_file::Watch::progress(&mut watch, Some(0.9), text::DRAWING_FILE);
-    SHARING.with(|s| s.borrow_mut().retry());
-    share_first(Some(done.id.clone()), None);
-    done.not_shared = SHARING.with(|s| s.borrow().not_shared(&done.id));
+    let wanted = MODEL.with(|m| m.borrow().wanted_file());
+    let mut opened = OpenedFiles::load(&folder);
+    let (outcome, reports) = SHARING.with(|s| {
+        let s = &mut s.borrow_mut();
+        open_file::publish(&mut opened, s, &HostPublish, done, wanted, now_ms())
+    });
+    drop(opened);
+    reports.iter().for_each(shared);
+    let Outcome::Opened(mut done) = outcome else {
+        return outcome;
+    };
     if done.wind && done.not_shared.is_none() {
         done.away = !use_file(&done.id);
     }

@@ -369,7 +369,21 @@ impl Sharing {
                     .filter(|id| self.shared.contains(*id))
                     .cloned()
                     .collect();
-                match self.put(files, store, &mine, &o, &mut turn, &mut r) {
+                let went = loop {
+                    let went = self.put(files, store, &mine, &o, &mut turn, &mut r);
+                    // The store keeps a field that is on the chart, and counts
+                    // fields without dropping any: for a file that goes first
+                    // we make the room ourselves.
+                    let full = matches!(went, Went::Not(NotShared::NoRoom));
+                    if !full || !first.contains(id) {
+                        break went;
+                    }
+                    match self.make_way(store, first, &order[at + 1..], &mut r) {
+                        Some(now) => mine = now,
+                        None => break went,
+                    }
+                };
+                match went {
                     Went::In => {}
                     Went::Later => {
                         r.pending = true;
@@ -414,6 +428,31 @@ impl Sharing {
         self.finish(files, &mut r);
         r.gone.extend(gone);
         r
+    }
+
+    /// Takes the fields of one of `others` out of the store, the last of
+    /// them that has any; it stays kept. The store's list after that, or
+    /// `None` if there was nothing to take out.
+    fn make_way(
+        &mut self,
+        store: &dyn Publish,
+        first: &[String],
+        others: &[String],
+        r: &mut Report,
+    ) -> Option<Vec<FieldInfo>> {
+        let mine = list_mine(store).ok()?;
+        let has = |id: &String| mine.iter().any(|f| &f.meta.dataset == id);
+        let victim = others
+            .iter()
+            .rev()
+            .find(|id| !first.contains(id) && has(id))?;
+        for f in mine.iter().filter(|f| &f.meta.dataset == victim) {
+            // one that cannot be removed would be tried for ever
+            store.remove(&f.id).ok()?;
+            r.changed = true;
+        }
+        self.shared.remove(victim);
+        list_mine(store).ok()
     }
 
     /// Remembers a file that is wholly in the store, and under which ids.

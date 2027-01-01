@@ -4,9 +4,13 @@
 //!
 //! The job's glue is in `plugin.rs`. Everything here is plain Rust.
 
+use crate::fields::covers;
 use crate::opened::{MAX_FILE_BYTES, Opened, OpenedFiles, Refused};
-use crate::share_files::NotShared;
+use crate::share_files::{NotShared, Publish, Report, Sharing};
 use crate::text;
+use dhruva_plugin_sdk::dhruva::plugin::fields::Bbox;
+use grib::grids::Quantity;
+use isochrone::geo::LatLon;
 
 /// What the file window offers.
 pub const EXTENSIONS: [&str; 6] = ["grb", "grb2", "grib", "grib2", "gz", "bz2"];
@@ -156,7 +160,8 @@ impl Outcome {
             Outcome::Opened(d) => {
                 let mut out = Vec::new();
                 match d.not_shared {
-                    Some(NotShared::NoRoom) => out.push(says_no_room(&d.name)),
+                    // not kept by [`publish`]
+                    Some(NotShared::NoRoom) => out.push(says_refused(&d.name, Refused::TooMuch)),
                     Some(NotShared::NotAllowed) => {
                         out.push(Say::Line(text::file_not_allowed(&d.name)))
                     }
@@ -255,4 +260,88 @@ pub fn open(
             why: Refused::NotSaved,
         },
     }
+}
+
+/// Puts a file just kept into the field store, before every other. One there
+/// is no room for is then too much by itself: it is not kept. `wanted`: the
+/// file that goes first when this one does not stay. The reports are for the
+/// caller to act on.
+pub fn publish(
+    files: &mut OpenedFiles,
+    sharing: &mut Sharing,
+    store: &dyn Publish,
+    mut done: Done,
+    wanted: Option<String>,
+    now_ms: i64,
+) -> (Outcome, Vec<Report>) {
+    sharing.retry();
+    let first = [done.id.clone()];
+    let mut reports = vec![sharing.sync(files, store, &first, now_ms, &mut || true)];
+    done.not_shared = sharing.not_shared(&done.id);
+    let why = if done.not_shared == Some(NotShared::NoRoom) {
+        Refused::TooMuch
+    } else if files.get(&done.id).is_none() {
+        // found damaged as it was read back
+        Refused::NotSaved
+    } else {
+        return (Outcome::Opened(done), reports);
+    };
+    reports.push(sharing.remove(files, store, &done.id, now_ms));
+    // what made way for it goes back
+    let wanted: Vec<String> = wanted.into_iter().collect();
+    reports.push(sharing.sync(files, store, &wanted, now_ms, &mut || true));
+    let name = done.name;
+    (Outcome::Refused { name, why }, reports)
+}
+
+/// A kept file, as the panel lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kept {
+    pub id: String,
+    pub name: String,
+    pub wind: bool,
+    pub waves: bool,
+    pub currents: bool,
+    /// When its last part ends.
+    pub ends_ms: i64,
+    /// Where its wind is, or where it has none, what it has: south, west,
+    /// north, east.
+    pub areas: Vec<[f64; 4]>,
+    /// Not in the field store for lack of room: it is not used.
+    pub no_room: bool,
+}
+
+impl Kept {
+    /// Has it anything over this place?
+    pub fn reaches(&self, at: LatLon) -> bool {
+        self.areas.iter().any(|a| {
+            let area = Bbox {
+                south_deg: a[0],
+                west_deg: a[1],
+                north_deg: a[2],
+                east_deg: a[3],
+            };
+            covers(&area, at)
+        })
+    }
+}
+
+/// The kept files, newest opened first. Only the list is read, no field.
+pub fn kept(files: &OpenedFiles, sharing: &Sharing) -> Vec<Kept> {
+    let one = |o: &Opened| {
+        let wind = o.has_wind();
+        let areas = o.parts.iter();
+        let areas = areas.filter(|p| !wind || p.quantity == Quantity::Wind);
+        Kept {
+            id: o.id.clone(),
+            name: o.name.clone(),
+            wind,
+            waves: o.has_waves(),
+            currents: o.has_currents(),
+            ends_ms: o.ends_ms(),
+            areas: areas.map(|p| p.area).collect(),
+            no_room: sharing.not_shared(&o.id) == Some(NotShared::NoRoom),
+        }
+    };
+    files.list().iter().map(one).collect()
 }

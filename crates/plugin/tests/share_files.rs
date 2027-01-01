@@ -12,7 +12,8 @@ use dhruva_plugin_sdk::dhruva::plugin::types::HostError;
 use grib_build::{HOUR_MS, Msg, REF_MS, file};
 use routing_plugin::job::ForecastInfo;
 use routing_plugin::keep::{Files, MemFiles};
-use routing_plugin::opened::OpenedFiles;
+use routing_plugin::open_file::{self, Done, Outcome};
+use routing_plugin::opened::{OpenedFiles, Refused};
 use routing_plugin::panel::{Env, Model, WindPick};
 use routing_plugin::share_files::{ME, NotShared, Publish, Report, Sharing};
 use std::cell::{Cell, RefCell};
@@ -31,6 +32,8 @@ struct Store {
     publishes: Cell<u32>,
     replaces: Cell<u32>,
     fail: RefCell<Option<HostError>>,
+    /// Datasets on the chart: the engine drops none of them for room.
+    shown: RefCell<Vec<String>>,
 }
 
 impl Store {
@@ -43,6 +46,7 @@ impl Store {
             publishes: Cell::new(0),
             replaces: Cell::new(0),
             fail: RefCell::default(),
+            shown: RefCell::default(),
         }
     }
 
@@ -141,7 +145,10 @@ impl Publish for Store {
             }
             let victim = all
                 .iter()
-                .find(|f| f.0.meta.dataset != meta.dataset)
+                .find(|f| {
+                    f.0.meta.dataset != meta.dataset
+                        && !self.shown.borrow().contains(&f.0.meta.dataset)
+                })
                 .map(|f| f.0.meta.dataset.clone());
             let Some(victim) = victim else {
                 return Err(HostError::TooLarge);
@@ -557,4 +564,91 @@ fn a_new_pick_of_the_plan_tries_again() {
     assert_eq!(store.datasets(), sorted(&[&old]));
     sync(&mut s, &mut f, &store, &[&new]);
     assert_eq!(store.datasets(), sorted(&[&new]));
+}
+
+/// The engine drops no field that is on the chart, and counts fields without
+/// dropping any: the file that goes first still gets in, and the others stay
+/// kept.
+#[test]
+fn the_file_that_goes_first_gets_the_room_of_our_others() {
+    for shown in [true, false] {
+        let mem = MemFiles::new();
+        let mut f = OpenedFiles::load(&mem);
+        let old = open(&mut f, 1.0, 2, NOW);
+        let store = Store::new();
+        let mut s = Sharing::new();
+        sync(&mut s, &mut f, &store, &[]);
+        let new = open(&mut f, 2.0, 2, NOW + 1);
+        if shown {
+            store.budget.set(3 * STEP);
+            store.shown.borrow_mut().push(old.clone());
+        } else {
+            store.most.set(1);
+        }
+        s.retry();
+        let r = sync(&mut s, &mut f, &store, &[&new]);
+        assert_eq!(store.datasets(), sorted(&[&new]), "shown {shown}");
+        assert_eq!(r.not_shared, [(old.clone(), NotShared::NoRoom)]);
+        assert_eq!(f.list().len(), 2);
+        let calls = store.calls();
+        sync(&mut s, &mut f, &store, &[&new]);
+        assert_eq!(store.calls(), calls);
+    }
+}
+
+fn opened_done(f: &OpenedFiles, id: &str) -> Done {
+    Done {
+        id: id.into(),
+        name: f.get(id).unwrap().name.clone(),
+        unread: None,
+        wind: true,
+        waves: false,
+        currents: false,
+        ends_ms: f.get(id).unwrap().ends_ms(),
+        away: false,
+        not_shared: None,
+    }
+}
+
+/// With all the room it is still too much: it is not opened, and what was
+/// there before is there again.
+#[test]
+fn a_file_too_much_for_the_store_by_itself_is_not_opened() {
+    let mem = MemFiles::new();
+    let mut f = OpenedFiles::load(&mem);
+    let old = open(&mut f, 1.0, 1, NOW);
+    let store = Store::new();
+    store.budget.set(3 * STEP);
+    let mut s = Sharing::new();
+    sync(&mut s, &mut f, &store, &[]);
+    let big = open(&mut f, 2.0, 4, NOW + 1);
+    let done = opened_done(&f, &big);
+    let (outcome, _) = open_file::publish(&mut f, &mut s, &store, done, None, NOW);
+    assert_eq!(
+        outcome,
+        Outcome::Refused {
+            name: "2.grb2".into(),
+            why: Refused::TooMuch
+        }
+    );
+    assert!(f.get(&big).is_none(), "not kept");
+    assert_eq!(f.list().len(), 1);
+    assert_eq!(store.datasets(), sorted(&[&old]));
+    assert_eq!(s.not_shared(&old), None);
+}
+
+#[test]
+fn a_kept_file_without_room_is_said_to_be_so() {
+    let mem = MemFiles::new();
+    let mut f = OpenedFiles::load(&mem);
+    let old = open(&mut f, 1.0, 2, NOW);
+    let new = open(&mut f, 2.0, 2, NOW + 1);
+    let store = Store::new();
+    store.budget.set(3 * STEP);
+    let mut s = Sharing::new();
+    sync(&mut s, &mut f, &store, &[]);
+    let kept = open_file::kept(&f, &s);
+    let said: Vec<_> = kept.iter().map(|k| (k.id.clone(), k.no_room)).collect();
+    assert_eq!(said, [(new, false), (old, true)]);
+    assert!(kept[1].wind && !kept[1].waves && !kept[1].currents);
 }
