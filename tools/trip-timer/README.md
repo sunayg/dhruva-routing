@@ -6,8 +6,8 @@ limits: 100 requests a second and the CPU budget. Then it checks every route
 again: each leg (and each leg of the draft route) by the exact chart check,
 and each leg sailed in 300 s slices by `Motion::leg`.
 
-Its own Cargo workspace: not part of the plugin's build, and CI does not
-build it. The wind is made up by formula. Times are of native code; the
+Its own Cargo workspace: not part of the plugin's build. CI builds it and
+runs one tiny trip, so that it does not fall behind the job. The wind is made up by formula. Times are of native code; the
 plugin runs as WebAssembly, which is slower.
 
 ## Run
@@ -45,8 +45,10 @@ search counted. `nm`, `hours`, `turns` (tacks and gybes) and `points` are of
 the first leaving time. At the end: the result, `clear` or `BAD <class>`,
 `sailable` or `NOT`.
 
-The exit code is 1 if anything is `BAD` or `NOT`, and 2 if a trip could not
-be run. A trip with no route is not an error; read the result column.
+The exit code is 1 if anything is `BAD` or `NOT`, or if any leaving time of
+any trip was not reached (no route, part of one, a time limit); a route over
+the limits counts as reached. It is 2 if a trip could not be run and
+nothing else was wrong.
 
 The search's tally (sketches, fine searches, chart failures) is not shown:
 the job does not hand it out.

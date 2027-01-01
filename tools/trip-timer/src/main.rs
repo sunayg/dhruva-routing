@@ -187,6 +187,8 @@ struct Timed {
     row: String,
     json: Value,
     wrong: bool,
+    /// A leaving time was not reached (over limits is reached).
+    short: bool,
 }
 
 fn run_trip(args: &Args, world: &Arc<World>, name: &str) -> Result<Timed, String> {
@@ -248,6 +250,8 @@ fn run_trip(args: &Args, world: &Arc<World>, name: &str) -> Result<Timed, String
             end_name: None,
             max_wind_kn: Some(MOST_WIND_KN),
             max_waves_m: Some(HIGHEST_WAVES_M),
+            tack_s: None,
+            gybe_s: None,
         })
         .collect();
     let batch = BatchSpec { runs: runs.clone() };
@@ -402,7 +406,13 @@ fn run_trip(args: &Args, world: &Arc<World>, name: &str) -> Result<Timed, String
         "tally": Value::Null,
         "leaving": leavings,
     });
-    Ok(Timed { row, json, wrong })
+    let short = leavings.len() < runs.len() || leavings.iter().any(|l| l["status"] != "reached");
+    Ok(Timed {
+        row,
+        json,
+        wrong,
+        short,
+    })
 }
 
 fn main() {
@@ -441,7 +451,7 @@ fn main() {
         match run_trip(&args, &world, name) {
             Ok(t) => {
                 println!("{}", t.row);
-                wrong |= t.wrong;
+                wrong |= t.wrong || t.short;
                 if let Some(f) = &mut file {
                     writeln!(f, "{}", t.json).unwrap_or_else(|e| fail(format!("--out: {e}")));
                 }

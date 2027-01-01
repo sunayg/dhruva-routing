@@ -44,5 +44,9 @@ jobs:
       # Nothing here counts the new search's work.
       - name: Work counts
         run: cargo test --release -p golden --test work_counts
+      # trip-timer is its own workspace (own lock file), so nothing above
+      # builds it: build it and run one tiny trip. It exits 1 unless reached.
+      - name: Trip timer
+        run: cargo run --release --locked --manifest-path tools/trip-timer/Cargo.toml -- synth newport --leaving 1
       - name: wasm32-wasip2 build
         run: cargo build --release --target wasm32-wasip2 -p polar -p isochrone -p trip -p passage
