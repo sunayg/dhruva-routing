@@ -54,7 +54,6 @@ fn manifest_names_the_seven_permissions_and_no_network() {
         names,
         [
             "chart_query",
-            "fields_publish",
             "fields_read",
             "files",
             "position",
@@ -87,7 +86,6 @@ fn each_reason_says_what_for() {
     let m = manifest();
     for (name, why) in [
         ("chart_query", "Keeps routes off land and shallows"),
-        ("fields_publish", "Draws the files you open"),
         ("files", "Your boat's polar file and GRIB files"),
         ("position", "To start a route at the boat"),
         ("propose", "The route it finds"),
