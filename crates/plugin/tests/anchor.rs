@@ -136,6 +136,7 @@ fn pt(lon_deg: f64, hours: f64) -> RoutePt {
         depth_unchecked: false,
         over: false,
         motor: false,
+        dead_run: false,
         anchored: false,
         tws_kn: Some(10.0),
         twd_deg: None,

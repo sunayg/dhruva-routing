@@ -29,6 +29,8 @@ impl DataMask {
     pub const GRIB_CURRENT: DataMask = DataMask(8);
     pub const NIGHT_TIME: DataMask = DataMask(64);
     pub const MOTOR_USED: DataMask = DataMask(128);
+    /// Nearer to dead before the wind than the boat is steered else.
+    pub const DEAD_RUN: DataMask = DataMask(512);
     /// Power boat: the profile has a wave table or wave limits but the
     /// weather has no wave height at the point. New; the classic has no
     /// power boats.

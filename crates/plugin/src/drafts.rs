@@ -98,6 +98,11 @@ pub fn route_draft(s: &Summary, spec: &RunSpec) -> Option<DraftRoute> {
         Some(over) => format!("{} · {note}", over.line(spec)),
         None => note,
     };
+    let note = if crate::job::dead_runs(&s.route).is_empty() {
+        note
+    } else {
+        format!("{} · {note}", text::DEAD_DOWNWIND)
+    };
     let mut note: String = note.chars().take(room).collect();
     note.push_str(" · ");
     note.push_str(&way);

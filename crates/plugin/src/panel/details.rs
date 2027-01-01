@@ -171,6 +171,15 @@ fn figures(f: &Found, leave: bool) -> Node {
             },
         );
     }
+    if !job::dead_runs(&s.route).is_empty() {
+        list.insert(
+            0,
+            UiRow {
+                value: Some(words(text::DEAD_DOWNWIND)),
+                ..pick_row("deadrun", "", Vec::new(), true)
+            },
+        );
+    }
     if s.over.is_some() {
         list.insert(
             0,
@@ -232,6 +241,22 @@ fn over_rows(s: &Summary, over: &Over) -> Vec<UiRow> {
         }
         was = w[1].over;
     }
+    start_rows("o", text::OVER_FROM, starts)
+}
+
+/// Where and when each stretch sailed dead downwind starts, and its risk.
+fn dead_run_rows(s: &Summary) -> Vec<Node> {
+    let starts = job::dead_runs(&s.route);
+    if starts.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        facts("deadat", "", start_rows("d", text::DEAD_DOWNWIND, starts)),
+        caption("deadrisk", text::DEAD_DOWNWIND_RISK),
+    ]
+}
+
+fn start_rows(id: &str, title: &str, starts: Vec<(Pos, i64)>) -> Vec<UiRow> {
     let row = |(i, (at, ms)): (usize, (Pos, i64))| {
         let at = Cell::Position(LatLon {
             lat_deg: at.lat_deg,
@@ -239,7 +264,7 @@ fn over_rows(s: &Summary, over: &Over) -> Vec<UiRow> {
         });
         UiRow {
             value: Some(Cell::Time(ms)),
-            ..pick_row(&format!("o{i}"), text::OVER_FROM, vec![at], false)
+            ..pick_row(&format!("{id}{i}"), title, vec![at], false)
         }
     };
     let most = MAX_STOP_ROWS;
@@ -367,6 +392,7 @@ impl Model {
         if let Some(over) = &s.over {
             c.push(facts("overat", "", over_rows(s, over)));
         }
+        c.extend(dead_run_rows(s));
         // a way checked and clear is not a warning: small print, with no
         // sign or bold, which a status has
         let line = text::way_line(&s.way);

@@ -22,7 +22,7 @@ use isochrone::end_line::{End, LineGeom};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use isochrone::hazards::{CheckOptions, Hazards, MaskRequest, Segment, SegmentCheck};
 use isochrone::mask::Mask;
-use isochrone::motion::{Helm, Limits, Motion, Refusal, is_tack};
+use isochrone::motion::{Helm, LegEnd, Limits, Motion, Refusal, is_tack};
 use isochrone::position::DataMask;
 use isochrone::propagate::Counts;
 use isochrone::result::{
@@ -666,6 +666,18 @@ fn weighed_ms(proved: &Proved) -> i64 {
 }
 
 impl End_ {
+    /// No way, though the forecast reached and the charts answered.
+    fn none(&self) -> bool {
+        matches!(
+            self,
+            End_::No {
+                forecast_ended: false,
+                no_answer: false,
+                ..
+            }
+        )
+    }
+
     /// Stopped by the forecast's end.
     fn unfinished(&self) -> bool {
         matches!(
@@ -721,6 +733,9 @@ struct Job<'a, 'm> {
     current_kn: f64,
     /// The boat may wait at anchor in water no deeper than this, m.
     anchor_deepest_m: Option<f64>,
+    /// A last look with courses dead before the wind, in short steps round
+    /// the ends only.
+    dead_runs: bool,
 }
 
 /// A run of the rounds with waits at anchor.
@@ -1240,7 +1255,7 @@ impl Job<'_, '_> {
         let Some(deepest_m) = self.anchor_deepest_m else {
             return Ok(first);
         };
-        if !self.held_back(&first, chart, seen) {
+        if self.dead_runs || !self.held_back(&first, chart, seen) {
             return Ok(first);
         }
         tally.anchored_runs += 1;
@@ -1306,6 +1321,9 @@ impl Job<'_, '_> {
         let mut harbour_nm = 0.0;
         // then shorter still, where the charts are in doubt
         let mut tight_nm = 0.0;
+        if self.dead_runs {
+            (harbour_nm, tight_nm) = (HARBOUR_CARE_NM, TIGHT_NM);
+        }
         let mut width = 1.0;
         let mut look_nm = LOOK_NM;
         let mut current_kn = self.current_kn;
@@ -1377,6 +1395,7 @@ impl Job<'_, '_> {
             steps.longest_nm = steps.longest_nm.max(0.2);
             steps.harbour_nm = harbour_nm;
             steps.tight_nm = tight_nm;
+            steps.through = self.dead_runs;
             steps.exact = exact;
             if let Some(a) = anchoring {
                 steps.anchor_deepest_m = Some(a.deepest_m);
@@ -1438,6 +1457,10 @@ impl Job<'_, '_> {
                                 .all(|&e| gc_distance_nm(s.at, e) > crate::strip::END_NM)
                         });
                         continue;
+                    }
+                    // (there is room to gybe farther out)
+                    if self.dead_runs {
+                        return Ok(last);
                     }
                     // strict steps may find no way where tacks would
                     if strict && !must {
@@ -1907,6 +1930,15 @@ fn run(
     };
     let coverage = motion.covers(req.departure_ms);
     let counted = Motion::new(&cfg, weather, Limits::Counted);
+    // a boat is not steered nearer to dead before the wind than its settings
+    // say, but a channel may ask for it where there is no room to gybe
+    let mut run_cfg = cfg.clone();
+    run_cfg.to_deg = 180.0;
+    let run_walls = Motion::new(&run_cfg, weather, Limits::Walls);
+    let may_run =
+        matches!(cfg.boat, BoatModel::Sail(_)) && run_walls.range_deg() != motion.range_deg();
+    let run_counted = Motion::new(&run_cfg, weather, Limits::Counted);
+    let mut runs = false;
     let end = if coverage == Coverage::Covered {
         let mut job = Job {
             motion: &motion,
@@ -1922,6 +1954,7 @@ fn run(
                     && m.is_finite()
                     && m > options.min_depth_m
             }),
+            dead_runs: false,
         };
         // an end the charts have shut in is told at once, not after a
         // search of all the water there is
@@ -1929,39 +1962,59 @@ fn run(
         let shut_in = enclosed(&mut chart, start, target)
             || (ends_at_point && enclosed(&mut chart, target, start));
         held.set(chart.bytes());
-        let walls = if charts_stopped.get() {
+        let starts_over =
+            allow_over && motion.look(start, req.departure_ms).err() == Some(Refusal::OverLimit);
+        let mut end = if charts_stopped.get() {
             Err(Stop::Cancelled)
-        } else if shut_in {
-            Ok(NONE)
-        } else if allow_over
-            && motion.look(start, req.departure_ms).err() == Some(Refusal::OverLimit)
-        {
-            // over a limit before it starts: no way stays under them
+        } else if shut_in || starts_over {
+            // (over a limit before it starts: no way stays under them)
             Ok(NONE)
         } else {
             job.rounds(&mut chart, &mut seen, tally)
         };
+        let none = |end: &Result<End_, Stop>| end.as_ref().is_ok_and(End_::none);
+        // did a limit stop it anywhere? If not, the same would come of it
+        let limited = |seen: &Seen, tally: &Tally| {
+            allow_over
+                && !shut_in
+                && (starts_over || seen.limit_refused || tally.not_sailable + tally.unheld > 0)
+        };
         // no way under the limits: once more, counting the time over them
-        match walls {
-            Ok(End_::No {
-                forecast_ended: false,
-                no_answer: false,
-                ..
-            }) if allow_over && !shut_in => {
-                job.motion = &counted;
-                // limits no longer stop it: what does is said afresh
-                seen.boat_refused = false;
-                job.rounds(&mut chart, &mut seen, tally)
-            }
+        if none(&end) && limited(&seen, tally) {
+            job.motion = &counted;
+            // limits no longer stop it: what does is said afresh
+            seen.boat_refused = false;
+            end = job.rounds(&mut chart, &mut seen, tally);
+        } else if allow_over && !shut_in && seen.limit_refused {
             // the forecast ended first, but a limit was in the way: a
             // short forecast must not hide what going over it would do
-            Ok(first) if allow_over && !shut_in && seen.limit_refused && first.unfinished() => {
-                job.motion = &counted;
-                job.rounds(&mut chart, &mut seen, tally)
-                    .map(|again| if again.beats(&first) { again } else { first })
-            }
-            walls => walls,
+            end = match end {
+                Ok(first) if first.unfinished() => {
+                    job.motion = &counted;
+                    job.rounds(&mut chart, &mut seen, tally)
+                        .map(|again| if again.beats(&first) { again } else { first })
+                }
+                end => end,
+            };
         }
+        // no way but, maybe, through a gap with no room to gybe
+        if none(&end) && may_run && !shut_in && chart.doubted() {
+            let said = (seen.boat_refused, seen.walled_in, seen.limit_refused);
+            job.dead_runs = true;
+            if !starts_over {
+                job.motion = &run_walls;
+                end = job.rounds(&mut chart, &mut seen, tally);
+            }
+            if none(&end) && limited(&seen, tally) {
+                job.motion = &run_counted;
+                end = job.rounds(&mut chart, &mut seen, tally);
+            }
+            runs = end.as_ref().is_ok_and(|e| !e.none());
+            if !runs {
+                (seen.boat_refused, seen.walled_in, seen.limit_refused) = said;
+            }
+        }
+        end
     } else {
         Ok(NONE)
     };
@@ -2047,7 +2100,21 @@ fn run(
                 complete: true,
             });
             // (`motion` would refuse to say how a leg over a limit is sailed)
-            written(&cfg, weather, &counted, &proved, &mut out);
+            if runs {
+                written(&run_cfg, weather, &run_counted, &proved, &mut out);
+                // the legs the boat is not steered on else
+                for (i, l) in proved.legs().iter().enumerate() {
+                    let (a, b) = (proved.points()[i], proved.points()[i + 1]);
+                    if !matches!(
+                        counted.leg(a, b, l.depart_ms, 300.0, l.helm),
+                        LegEnd::Done(_)
+                    ) {
+                        mark_into(&mut out.route, b, l.sailed.arrival_ms);
+                    }
+                }
+            } else {
+                written(&cfg, weather, &counted, &proved, &mut out);
+            }
             *limited = limits_of(&proved);
             seen.fraction = 1.0;
             seen.say(proved.arrival_ms());
@@ -2135,6 +2202,15 @@ fn limits_of(proved: &Proved) -> Limited {
         over.max_hs_m = max_hs_m;
     }
     limited
+}
+
+/// Marks the point a leg ends at as reached by a dead run.
+fn mark_into(route: &mut [RoutePoint], at: LatLon, time_ms: i64) {
+    for p in route {
+        if p.at == at && p.time_ms == time_ms && !p.anchored {
+            p.data_mask |= DataMask::DEAD_RUN.0;
+        }
+    }
 }
 
 /// The route points of a proved route, with what `isochrone::run` says of

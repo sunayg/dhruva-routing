@@ -112,6 +112,9 @@ pub struct Steps {
     /// The step where the charts leave the water in doubt ([`Judge::tight`]),
     /// nm, for a channel narrower than the other steps' cells; 0 for none.
     pub tight_nm: f64,
+    /// In those steps try long straight legs on many courses too, for a gap
+    /// narrower than their cells.
+    pub through: bool,
     /// Strict steps are sailed just as the proof will sail them, in weak
     /// current too: slower, but where the wind turns a lot the way found is
     /// sooner in truth.
@@ -144,6 +147,7 @@ impl Steps {
             look_nm: LOOK_NM,
             harbour_nm: 0.0,
             tight_nm: 0.0,
+            through: false,
             exact: false,
             anchor_deepest_m: None,
             before_s: f64::INFINITY,
@@ -178,6 +182,7 @@ impl Steps {
             look_nm: LOOK_NM,
             harbour_nm: 0.0,
             tight_nm: 0.0,
+            through: false,
             exact: false,
             anchor_deepest_m: None,
             before_s: f64::INFINITY,
@@ -314,6 +319,9 @@ const WAIT_S: f64 = 3600.0;
 /// The step in and round a harbour, nm: its cells are half as wide, about
 /// 60 m, which a mouth with a clearance kept off both sides still holds.
 const HARBOUR_STEP_NM: f64 = 0.08;
+/// The legs tried through a gap, nm, and the degrees between their courses.
+const THROUGH_NM: [f64; 2] = [0.1, 0.2];
+const THROUGH_DEG: f64 = 2.5;
 /// A point this near the forecast's end in time is late, s.
 const LATE_S: f64 = 3600.0;
 /// A slower step than this is no step, kn.
@@ -851,6 +859,7 @@ fn sound(s: &Steps) -> Steps {
         look_nm: or(s.look_nm, LOOK_NM),
         harbour_nm: or(s.harbour_nm, 0.0).min(20.0),
         tight_nm: or(s.tight_nm, 0.0),
+        through: s.through,
         exact: s.exact,
         anchor_deepest_m: s.anchor_deepest_m,
         before_s: if s.before_s.is_nan() {
@@ -1428,6 +1437,27 @@ fn run(
                 look_nm: cx.steps.look_nm,
             };
             step_to(&mut sailor, &mut store, order, false, judge, watch)?;
+        }
+        // a gap of a few metres is narrower than the cells: long straight
+        // legs from many places, on many courses, go through it
+        if cx.steps.through && step_nm <= 1.5 * cx.steps.tight_nm {
+            for length_nm in THROUGH_NM {
+                let mut angle = from_deg;
+                while angle <= to_deg {
+                    for aim_deg in [here.twd_deg + angle, here.twd_deg - angle] {
+                        let order = Order {
+                            aim_deg: aim_deg.rem_euclid(360.0),
+                            course: false,
+                            length_nm,
+                            whole: true,
+                            strict,
+                            look_nm: cx.steps.look_nm,
+                        };
+                        step_to(&mut sailor, &mut store, order, false, judge, watch)?;
+                    }
+                    angle += THROUGH_DEG;
+                }
+            }
         }
     }
 

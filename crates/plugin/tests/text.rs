@@ -18,6 +18,7 @@ fn from_the_design(name: &str) -> bool {
             "TYPICAL_SPEEDS",
             // the approved design of waiting at anchor
             "ANCHOR_CHECK",
+            "DEAD_DOWNWIND_RISK",
             "NO_WIND_HERE",
             "ROUTES_FULL",
             "ON_LAND_PICK",
@@ -176,4 +177,12 @@ fn text_names_no_plugin_and_no_utc() {
         // its time says which it is
         assert!(name == "route_to" || !t.contains("UTC"), "{name}: {t}");
     }
+}
+
+#[test]
+fn no_way_with_no_distance_off_names_none() {
+    assert_eq!(
+        routing_plugin::text::no_way_to("Roscoff", 0.0),
+        "No way found to Roscoff. The routes tried crossed land or shallow water."
+    );
 }

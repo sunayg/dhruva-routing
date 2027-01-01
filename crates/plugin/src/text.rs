@@ -352,6 +352,10 @@ pub const MOTORED: &str = "Motor";
 pub const AT_ANCHOR: &str = "At anchor";
 pub const ANCHOR: &str = "Anchor";
 pub const ANCHOR_TO: &str = "to";
+/// A stretch sailed dead downwind for there is no other way through, and
+/// what it risks.
+pub const DEAD_DOWNWIND: &str = "Dead downwind";
+pub const DEAD_DOWNWIND_RISK: &str = "No room to gybe there. Take care: the boom may swing across.";
 pub const ANCHOR_CHECK: &str = "Check the depth, the bottom and no-anchoring areas on the chart.";
 pub fn anchor_mark(min: i64) -> String {
     format!("Anchor {}", trip::thin::format_stay(min * 60))
@@ -363,6 +367,9 @@ pub fn percent(f: f32) -> String {
 }
 pub const PICK_ANOTHER: &str = "Pick another place";
 pub fn no_way_to(to: &str, off_nm: f64) -> String {
+    if off_nm < 0.05 {
+        return format!("No way found to {to}. The routes tried crossed land or shallow water.");
+    }
     format!(
         "No way found to {to}. The routes tried came closer than {off_nm:.1} nm to land, or \
          into shallow water."
@@ -849,6 +856,8 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("ANCHOR", ANCHOR),
         c("ANCHOR_TO", ANCHOR_TO),
         c("ANCHOR_CHECK", ANCHOR_CHECK),
+        c("DEAD_DOWNWIND", DEAD_DOWNWIND),
+        c("DEAD_DOWNWIND_RISK", DEAD_DOWNWIND_RISK),
         ("anchor_mark", anchor_mark(240)),
         c("DEPTH_NOT_KNOWN", DEPTH_NOT_KNOWN),
         c("FINDING_ROUTE", FINDING_ROUTE),

@@ -341,6 +341,10 @@ pub struct RoutePt {
     /// The leg into this point was under motor, or part of it.
     #[serde(default)]
     pub motor: bool,
+    /// The leg into this point is sailed dead downwind, or nearly, for there
+    /// is no other way through.
+    #[serde(default)]
+    pub dead_run: bool,
     /// The boat waited at anchor here: the point before is when it arrived,
     /// this one when it leaves, and between them is no leg (see [`legs`]).
     #[serde(default)]
@@ -386,6 +390,19 @@ pub fn waits(route: &[RoutePt]) -> Vec<Wait> {
             },
             from_ms: w[0].time_ms,
             to_ms: w[1].time_ms,
+        })
+        .collect()
+}
+
+/// Where and when each stretch sailed dead downwind starts.
+pub fn dead_runs(route: &[RoutePt]) -> Vec<(Pos, i64)> {
+    let first = |i: usize| route[i].dead_run && !route[i - 1].dead_run;
+    (1..route.len())
+        .filter(|&i| first(i))
+        .map(|i| &route[i - 1])
+        .map(|p| {
+            let (lat_deg, lon_deg) = (p.lat_deg, p.lon_deg);
+            (Pos { lat_deg, lon_deg }, p.time_ms)
         })
         .collect()
 }
@@ -827,6 +844,7 @@ pub fn route_points(legs: &[trip::LegResult]) -> Vec<RoutePt> {
             depth_unchecked: sailed && p.depth_unchecked,
             over: sailed && over,
             motor: sailed && DataMask(p.data_mask).contains(DataMask::MOTOR_USED),
+            dead_run: sailed && DataMask(p.data_mask).contains(DataMask::DEAD_RUN),
             anchored: p.anchored,
             tws_kn: p.leg.map(|l| l.tws_kn),
             twd_deg: p.leg.map(|l| l.twd_deg),

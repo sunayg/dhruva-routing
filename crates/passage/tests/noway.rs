@@ -7,7 +7,9 @@ use common::charts::{Box4, Channel, TestCharts, ll};
 use common::go::{go, sound};
 use common::sky::T0;
 use common::tide::{Tide, tidal_boat};
-use isochrone::result::{Finish, Outcome};
+use isochrone::geo::{gc_destination, gc_distance_nm};
+use isochrone::position::DataMask;
+use isochrone::result::{Finish, Outcome, RoutePoint};
 use isochrone::run::Request;
 
 fn narrows(width_nm: f64) -> TestCharts {
@@ -111,4 +113,47 @@ fn a_bent_channel_narrower_than_the_harbour_steps() {
         sound(&req, &sky, &charts, &out);
         assert!(charts.calls() < 400, "{}", charts.calls());
     }
+}
+
+/// Two rocks leave 8 m once the distance off is kept, on a course 170
+/// degrees off the wind: more than a boat is steered at else, and no room
+/// to gybe. A last resort runs dead before the wind there.
+#[test]
+fn a_gap_that_must_be_run_through() {
+    const OFF_M: f64 = 185.2;
+    let bends = [
+        ll(50.3054, -30.1750),
+        ll(50.3236, -30.1739),
+        ll(50.3295, -30.1777),
+        ll(50.3312, -30.1732),
+        ll(50.3350, -30.1660),
+    ];
+    let mut charts = TestCharts::open();
+    charts.channel = Some(Channel {
+        area: Box4(50.317, -30.25, 50.37, -30.10),
+        line: bends.to_vec(),
+        width_nm: 0.2 + 400.0 / 1852.0,
+    });
+    let gap = gc_destination(bends[2], 59.0, 0.17);
+    for side_deg in [145.0, -35.0] {
+        let off_nm = 0.03 + (OFF_M + 4.0) / 1852.0;
+        charts
+            .rocks
+            .push((gc_destination(gap, side_deg, off_nm), 0.03));
+    }
+    let mut cfg = tidal_boat();
+    cfg.hazard.min_depth_m = 10.0;
+    cfg.hazard.clearance_m = OFF_M;
+    let mut req = Request::new(bends[0], bends[4], T0, cfg);
+    let sky = Tide::still(225.0, 12.0);
+    let (out, tally, s) = go(&req, &sky, &charts);
+    println!("gap: {s:.1} s, {} calls, {tally:?}", charts.calls());
+    req.config.to_deg = 180.0;
+    sound(&req, &sky, &charts, &out);
+    assert!(charts.calls() < 400, "{}", charts.calls());
+    // and the route says where
+    let dead = |p: &&RoutePoint| DataMask(p.data_mask).contains(DataMask::DEAD_RUN);
+    let marked: Vec<_> = out.route.iter().filter(dead).collect();
+    assert!(!marked.is_empty() && marked.len() < out.route.len() - 1);
+    assert!(marked.iter().any(|p| gc_distance_nm(p.at, gap) < 0.3));
 }

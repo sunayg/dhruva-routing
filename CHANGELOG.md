@@ -10,6 +10,8 @@
   The route's page says how long it is **Under motor**, and marks those legs.
 - Routes are found through narrower channels near the start and the end, and
   "No way found" comes much sooner.
+- Where the only way through leaves no room to gybe, a sailing boat's route may
+  run **Dead downwind**. It says so, and where.
 - With **Use currents** on, a trip longer than the currents forecast goes on
   without them, and says from when, where it used to stop short.
 - Fixed: comparing routes could leave the panel stuck, and blank after a

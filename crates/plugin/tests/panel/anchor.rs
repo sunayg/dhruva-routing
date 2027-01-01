@@ -82,6 +82,7 @@ fn pt(i: usize, time_ms: i64, anchored: bool) -> RoutePt {
         over: false,
         // (a wait is never under motor, whatever its points say)
         motor: true,
+        dead_run: false,
         anchored,
         tws_kn: Some(8.0),
         twd_deg: None,
@@ -147,6 +148,27 @@ fn text_of(c: &Cell) -> &str {
         Cell::Text(t) => t,
         other => panic!("{other:?}"),
     }
+}
+
+/// A way that only a dead run goes through says so, where, and its risk.
+#[test]
+fn a_route_says_where_it_runs_dead_downwind() {
+    let mut env = with_waits(&[30]);
+    let mut f = env.routes.all()[0].clone();
+    for p in &mut f.summary.route[1..] {
+        p.dead_run = !p.anchored;
+    }
+    let from = f.summary.route[0].time_ms;
+    env.routes = Default::default();
+    env.routes.add(f).unwrap();
+    let t = shown().drawn(&env);
+    let low = row_of(&t, "figures", "deadrun");
+    assert_eq!(text_of(low.value.as_ref().unwrap()), "Dead downwind");
+    let rows = &list(&t, "deadat").rows;
+    assert_eq!(rows[0].title, "Dead downwind");
+    assert!(matches!(rows[0].value, Some(Cell::Time(ms)) if ms == from));
+    assert!(matches!(rows[0].detail.as_slice(), [Cell::Position(_)]));
+    assert!(all_texts(&t).iter().any(|s| s.contains("No room to gybe")));
 }
 
 #[test]
