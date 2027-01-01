@@ -8,3 +8,6 @@ publish = false
 [dependencies]
 isochrone = { path = "../isochrone" }
 libm = "0.2"
+
+[dev-dependencies]
+trip = { path = "../trip" }
