@@ -609,3 +609,14 @@ fn a_refused_file_or_one_without_wind_stays_on_the_page() {
         }
     }
 }
+
+#[test]
+fn a_model_named_with_its_centre_alone_has_no_source_line() {
+    let named = kept("file-a", "gfs.grb2", Some("NCEP GFS"));
+    let env = with_files(vec![named]);
+    let mut m = going(&env);
+    open(&mut m, &env, "wind");
+    let t = m.drawn(&env);
+    let texts = all_texts(&t);
+    assert!(!texts.iter().any(|x| x.contains("NCEP")), "{texts:?}");
+}

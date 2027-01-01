@@ -24,9 +24,9 @@ pub(super) fn age_and_end(f: &ForecastInfo) -> [Cell; 3] {
     ]
 }
 
-/// A forecast's source in full, where its name is only the start of it.
+/// A forecast's source in full, where its name is followed by who made it.
 pub(super) fn source_line(id: &str, source: &str) -> Option<Node> {
-    (text::short_model(source) != source).then(|| caption(id, source))
+    source.contains(" · ").then(|| caption(id, source))
 }
 
 impl Model {
