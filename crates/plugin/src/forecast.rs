@@ -182,8 +182,15 @@ impl Forecast {
 
     pub fn offers(&mut self, ask: u64, metered: bool, unanswered: u32, list: Vec<Offer>) {
         // an answer to what was needed before is nothing now
-        let stale = self.pending || self.ask != Some(ask);
-        if stale || matches!(self.phase, Phase::Downloading { .. }) {
+        if self.pending || self.ask != Some(ask) {
+            return;
+        }
+        // The same ask's offers again: the network changed, nothing else.
+        if let Phase::Offers(offers)
+        | Phase::Downloading { offers, .. }
+        | Phase::Failed { offers, .. } = &mut self.phase
+        {
+            offers.metered = metered;
             return;
         }
         let list = list
