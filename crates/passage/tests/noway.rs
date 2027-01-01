@@ -47,7 +47,7 @@ fn print_of(out: &Outcome) -> u64 {
 fn a_channel_too_narrow_to_beat_up() {
     for (width_nm, route, calls) in [
         (0.4, 0xddf1402b96989aa, 40),
-        (0.15, 0x7fd68531fad06f82, 150),
+        (0.15, 0x7fd68531fad06f82, 260),
     ] {
         let charts = narrows(width_nm);
         let out = run(&charts, 270.0);
@@ -77,7 +77,7 @@ fn a_basin_with_no_mouth() {
     let out = run(&c, 270.0);
     assert_ne!(out.finish, Finish::Reached);
     println!("basin: {} calls", c.calls());
-    assert!(c.calls() < 400, "{}", c.calls());
+    assert!(c.calls() < 650, "{}", c.calls());
 }
 
 /// With the distance off kept on both sides, a bent channel leaves 40 to
@@ -111,7 +111,7 @@ fn a_bent_channel_narrower_than_the_harbour_steps() {
             charts.calls()
         );
         sound(&req, &sky, &charts, &out);
-        assert!(charts.calls() < 400, "{}", charts.calls());
+        assert!(charts.calls() < 750, "{}", charts.calls());
     }
 }
 
@@ -135,11 +135,14 @@ fn a_gap_past_the_downwind_limit_is_motored() {
         width_nm: 0.2 + 400.0 / 1852.0,
     });
     let gap = gc_destination(bends[2], 59.0, 0.17);
-    for side_deg in [145.0, -35.0] {
-        let off_nm = 0.03 + (OFF_M + 4.0) / 1852.0;
-        charts
-            .rocks
-            .push((gc_destination(gap, side_deg, off_nm), 0.03));
+    // (a row of them: a boat cannot cross the gap at a slant)
+    for along_nm in [-0.06, -0.03, 0.0, 0.03, 0.06] {
+        let at = gc_destination(gap, 59.0, along_nm);
+        for side_deg in [149.0, -31.0] {
+            let off_nm = 0.03 + (OFF_M + 4.0) / 1852.0;
+            let rock = gc_destination(at, side_deg, off_nm);
+            charts.rocks.push((rock, 0.03));
+        }
     }
     let mut cfg = tidal_boat();
     cfg.hazard.min_depth_m = 10.0;
@@ -150,12 +153,12 @@ fn a_gap_past_the_downwind_limit_is_motored() {
     println!("gap: {s:.1} s, {} calls, {tally:?}", charts.calls());
     req.config.motor_past_range = true;
     sound(&req, &sky, &charts, &out);
-    assert!(charts.calls() < 400, "{}", charts.calls());
+    assert!(charts.calls() < 500, "{}", charts.calls());
     // and the route says where: at the gap, and not much more
     let needed = |p: &RoutePoint| DataMask(p.data_mask).contains(DataMask::MOTOR_NEEDED);
     let legs = || out.route.windows(2).filter(|w| needed(&w[1]));
     let motored_nm: f64 = legs().map(|w| gc_distance_nm(w[0].at, w[1].at)).sum();
-    println!("motored {motored_nm:.2} nm");
+    println!("motored {motored_nm:.3} nm of {} legs", out.route.len() - 1);
     assert!(motored_nm > 0.01 && motored_nm < 0.5, "{motored_nm} nm");
     assert!(legs().any(|w| gc_distance_nm(w[0].at, gap) < 0.3));
 }

@@ -171,7 +171,7 @@ fn a_route_says_where_it_needs_the_motor() {
     assert!(
         all_texts(&t)
             .iter()
-            .any(|s| s.starts_with("Too narrow to sail"))
+            .any(|s| s.starts_with("Can't be sailed"))
     );
 }
 
@@ -180,8 +180,9 @@ fn a_route_says_how_long_at_anchor_and_each_wait() {
     let env = with_waits(&[250, 30]);
     let t = shown().drawn(&env);
     let row = row_of(&t, "figures", "anchor");
-    assert_eq!(row.title, "At anchor");
-    assert_eq!(text_of(row.value.as_ref().unwrap()), "4 h 40 min");
+    // named in the value: a folded panel shows the values alone
+    assert_eq!(row.title, "");
+    assert_eq!(text_of(row.value.as_ref().unwrap()), "Anchor 4 h 40 min");
 
     let waits = &list(&t, "waits").rows;
     assert_eq!(waits.len(), 2);
@@ -210,13 +211,15 @@ fn motor_time_and_the_stops_leave_a_wait_out() {
     let t = shown().drawn(&env);
     // two legs of an hour, and not the four at anchor
     let motor = row_of(&t, "figures", "motor").value.as_ref().unwrap();
-    assert_eq!(text_of(motor), "2 h");
+    assert_eq!(text_of(motor), "Motor 2 h");
     // not one of the trip's own stops
     assert!(!has(&t, "stopsat"));
-    // no row of hour by hour stands at a point with no leg
-    for row in &list(&t, "hourrows").rows {
-        assert_eq!(row.title, "Across the wind");
-    }
+    // hour by hour has the wait, from when and how long, in its place
+    let rows = &list(&t, "hourrows").rows;
+    let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+    assert_eq!(titles, ["Across the wind", "Anchor", "Across the wind"]);
+    assert!(matches!(rows[1].detail.as_slice(), [Cell::Time(ms)] if *ms == T0 + H));
+    assert_eq!(text_of(rows[1].value.as_ref().unwrap()), "4 h");
 }
 
 #[test]

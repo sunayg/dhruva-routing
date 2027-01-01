@@ -670,10 +670,14 @@ pub struct Miss {
     pub message: String,
     /// The technical reason, shown only when asked for.
     pub detail: Option<String>,
+    /// Where, if it is one place.
+    pub at: Option<Pos>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum ProblemKind {
+    /// Only the motor gets through, here, and it is not to be used.
+    NeedsMotor(Option<Pos>),
     /// `land`: land or depth is what blocks it.
     NoWay {
         land: bool,
@@ -1159,6 +1163,7 @@ impl Model {
         let (text, kind) = match misses.first() {
             Some(m) => match m.status.as_str() {
                 "blocked" => (String::new(), ProblemKind::NoWay { land: true }),
+                "needs-motor" => (String::new(), ProblemKind::NeedsMotor(m.at)),
                 "no-way" => (String::new(), ProblemKind::NoWay { land: false }),
                 s => {
                     let kind = BadEnd::of(s).map_or(ProblemKind::Other, ProblemKind::BadEnd);
@@ -1454,6 +1459,7 @@ impl Model {
             }
             ("edit", UiAction::Press) => self.view = View::Plan,
             ("limits", UiAction::Press) => self.view = View::Limits,
+            ("boat", UiAction::Press) => self.view = View::Boat,
             ("to", UiAction::SetPosition(p)) => {
                 self.plan.to = Some(pos(p.at));
                 self.plan.to_name = clean_name(p.name);

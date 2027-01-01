@@ -135,16 +135,6 @@ pub(crate) struct Leg {
     pub helm: Helm,
 }
 
-impl Leg {
-    /// How long it is motored for want of another way, s.
-    pub fn motor_needed_s(&self) -> f64 {
-        self.parts
-            .iter()
-            .map(|(_, l)| l.sailed.motor_needed_s)
-            .sum()
-    }
-}
-
 /// A drawn leg that cannot be sailed.
 pub(crate) struct Stuck {
     /// From here on.

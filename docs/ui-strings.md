@@ -171,15 +171,16 @@
 | 3 | ACROSS_WIND | Across the wind |
 | 2 | WIND_BEHIND | Wind behind |
 | 2 | UNDER_WAY | Under way |
-| 2 | UNDER_MOTOR | Under motor |
 | 1 | MOTORED | Motor |
-| 2 | AT_ANCHOR | At anchor |
 | 1 | ANCHOR | Anchor |
 | 1 | ANCHOR_TO | to |
 | 11 | ANCHOR_CHECK | Check the depth, the bottom and no-anchoring areas on the chart. |
 | 3 | MOTOR_NEEDED | Needs the motor |
-| 8 | MOTOR_NEEDED_WHY | Too narrow to sail there with this wind. |
+| 8 | MOTOR_NEEDED_WHY | Can't be sailed in this wind and tide. |
+| 7 | only_by_motor | No way to Roscoff under sail alone |
+| 9 | ONLY_BY_MOTOR_HOW | Turn on Use motor, or change the Downwind limit. |
 | 3 | anchor_mark | Anchor 4 h |
+| 3 | motor_for | Motor 2 h |
 | 3 | DEPTH_NOT_KNOWN | Depth not known |
 | 2 | FINDING_ROUTE | Finding route |
 | 3 | PICK_ANOTHER | Pick another place |

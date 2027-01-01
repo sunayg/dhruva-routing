@@ -150,15 +150,16 @@ fn figures(f: &Found, leave: bool) -> Node {
             Cell::Number((s.distance_nm, Quantity::DistanceNm)),
         ),
     ];
+    // (named in the value: a folded panel shows the values alone)
     let motored = motor_ms(s);
     if motored > 0 {
-        let min = words(&text::duration(trip_min(0, motored)));
-        list.push(figure("motor", text::UNDER_MOTOR, min));
+        let min = words(&text::motor_for(trip_min(0, motored)));
+        list.push(figure("motor", "", min));
     }
     let anchored = anchor_ms(s);
     if anchored > 0 {
-        let min = words(&text::duration(trip_min(0, anchored)));
-        list.push(figure("anchor", text::AT_ANCHOR, min));
+        let min = words(&text::anchor_mark(trip_min(0, anchored)));
+        list.push(figure("anchor", "", min));
     }
     // in the figures too: a low panel shows nothing else, and must not pass
     // the forecast's end off as an arrival
@@ -313,7 +314,7 @@ fn wind_facts(f: &Found) -> Option<Node> {
 
 /// A row about every two hours: how the boat sails, the wind and its speed.
 /// A row stands for every leg up to the next one, so it says the depth is
-/// not known if that is so of any of them.
+/// not known if that is so of any of them. Each wait at anchor has its own.
 fn hour_rows(f: &Found) -> Vec<UiRow> {
     let s = &f.summary;
     let mut starts = Vec::new();
@@ -325,6 +326,7 @@ fn hour_rows(f: &Found) -> Vec<UiRow> {
         last = p.time_ms;
         starts.push(i);
     }
+    let waits = job::waits(&s.route);
     let motor = matches!(f.spec.boat, BoatSpec::Motor { .. });
     let mut out = Vec::new();
     for (k, &i) in starts.iter().enumerate().take(MAX_HOUR_ROWS) {
@@ -363,6 +365,23 @@ fn hour_rows(f: &Found) -> Vec<UiRow> {
             value: p.sog_kn.map(|v| Cell::Number((v, Quantity::SpeedKn))),
             ..pick_row(&format!("h{i}"), title, detail, unknown)
         });
+        // (times are in order, and a wait is never where a row starts)
+        let until = starts.get(k + 1).map_or(i64::MAX, |&n| s.route[n].time_ms);
+        for w in waits
+            .iter()
+            .filter(|w| (p.time_ms..until).contains(&w.from_ms))
+        {
+            let stay = words(&text::duration(trip_min(w.from_ms, w.to_ms)));
+            out.push(UiRow {
+                value: Some(stay),
+                ..pick_row(
+                    &format!("ha{}", w.from_ms),
+                    text::ANCHOR,
+                    vec![Cell::Time(w.from_ms)],
+                    false,
+                )
+            });
+        }
     }
     out
 }

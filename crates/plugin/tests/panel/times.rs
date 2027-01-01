@@ -126,6 +126,7 @@ fn while_a_search_runs_there_are_no_times() {
         status: "blocked".into(),
         message: "No way through".into(),
         detail: None,
+        at: None,
     };
     m.finish(true, &[miss], false);
     assert_says("after the run", &m.drawn(&env), &env, 'A');

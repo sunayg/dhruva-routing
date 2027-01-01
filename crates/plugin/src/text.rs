@@ -348,16 +348,23 @@ pub const ACROSS_WIND: &str = "Across the wind";
 pub const WIND_BEHIND: &str = "Wind behind";
 pub const UNDER_WAY: &str = "Under way";
 /// A route's time under motor, and the mark of a motored leg.
-pub const UNDER_MOTOR: &str = "Under motor";
 pub const MOTORED: &str = "Motor";
 /// A route's waits at anchor: their time, each one, and its mark.
-pub const AT_ANCHOR: &str = "At anchor";
 pub const ANCHOR: &str = "Anchor";
 pub const ANCHOR_TO: &str = "to";
 /// A stretch motored for the boat cannot sail it, and why.
 pub const MOTOR_NEEDED: &str = "Needs the motor";
-pub const MOTOR_NEEDED_WHY: &str = "Too narrow to sail there with this wind.";
+/// No route: the boat would have to motor, and is not to.
+pub fn only_by_motor(to: &str) -> String {
+    format!("No way to {to} under sail alone")
+}
+pub const ONLY_BY_MOTOR_HOW: &str = "Turn on Use motor, or change the Downwind limit.";
+pub const MOTOR_NEEDED_WHY: &str = "Can't be sailed in this wind and tide.";
 pub const ANCHOR_CHECK: &str = "Check the depth, the bottom and no-anchoring areas on the chart.";
+/// How long the route motors.
+pub fn motor_for(min: i64) -> String {
+    format!("{MOTORED} {}", duration(min))
+}
 pub fn anchor_mark(min: i64) -> String {
     format!("Anchor {}", trip::thin::format_stay(min * 60))
 }
@@ -852,14 +859,14 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("ACROSS_WIND", ACROSS_WIND),
         c("WIND_BEHIND", WIND_BEHIND),
         c("UNDER_WAY", UNDER_WAY),
-        c("UNDER_MOTOR", UNDER_MOTOR),
         c("MOTORED", MOTORED),
-        c("AT_ANCHOR", AT_ANCHOR),
         c("ANCHOR", ANCHOR),
         c("ANCHOR_TO", ANCHOR_TO),
         c("ANCHOR_CHECK", ANCHOR_CHECK),
         c("MOTOR_NEEDED", MOTOR_NEEDED),
         c("MOTOR_NEEDED_WHY", MOTOR_NEEDED_WHY),
+        ("only_by_motor", only_by_motor("Roscoff")),
+        c("ONLY_BY_MOTOR_HOW", ONLY_BY_MOTOR_HOW),
         ("anchor_mark", anchor_mark(240)),
         c("DEPTH_NOT_KNOWN", DEPTH_NOT_KNOWN),
         c("FINDING_ROUTE", FINDING_ROUTE),

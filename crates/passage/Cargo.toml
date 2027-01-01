@@ -11,8 +11,8 @@ trace = []
 
 [dependencies]
 isochrone = { path = "../isochrone" }
+polar = { path = "../polar" }
 libm = "0.2"
 
 [dev-dependencies]
-polar = { path = "../polar" }
 trip = { path = "../trip" }

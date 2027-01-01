@@ -660,7 +660,7 @@ pub fn read_ahead_ms(legs: usize) -> i64 {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Summary {
     /// `reached`, `forecast-ended`, `blocked` (by land or depth), `no-way`,
-    /// `needs-wind`, `gate-failed`,
+    /// `needs-wind`, `needs-motor`, `gate-failed`,
     /// `cancelled`, `too-big`, `charts-failed`, `before-forecast`,
     /// `route-unsafe` (the last check found land or shallow water), or
     /// `bad-start`, `bad-stop-<n>` (the waypoint's number from 0),
@@ -682,6 +682,9 @@ pub struct Summary {
     /// How far short of the end a route stops when the forecast ends, nm.
     #[serde(default)]
     pub short_nm: Option<f64>,
+    /// `needs-motor`: where the first stretch is that cannot be sailed.
+    #[serde(default)]
+    pub needs_motor_at: Option<Pos>,
     #[serde(default)]
     pub gates: Vec<GateOut>,
     #[serde(default)]
@@ -1071,6 +1074,7 @@ fn no_route(
         distance_nm: 0.0,
         total_nm: 0.0,
         short_nm: None,
+        needs_motor_at: None,
         gates: Vec::new(),
         draft: DraftOut::default(),
         isochrones: 0,
@@ -1513,6 +1517,30 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
         );
     }
     let mut route = route_points(&out.legs);
+    // a boat that is not to use its motor does not go where only that gets
+    // it through
+    if spec.motor.is_none()
+        && let Some(&(at, _)) = motor_needed(&route).first()
+    {
+        let s = no_route(
+            "needs-motor",
+            text::MOTOR_NEEDED.to_string(),
+            &weather.wind,
+            &weather.choices,
+            weather.notes.clone(),
+            warnings,
+            hazards.safety_depth_m().unwrap_or(0.0),
+        );
+        return Ok(Done {
+            summary: Summary {
+                needs_motor_at: Some(at),
+                ..s
+            },
+            used: weather.used.clone(),
+            lines: Vec::new(),
+            peak_bytes: 0,
+        });
+    }
     if let (Some(end), Some(last)) = (weather.currents_end_ms, route.last())
         && last.time_ms > end
     {
@@ -1649,6 +1677,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
         }
     }
     let summary = Summary {
+        needs_motor_at: None,
         status: status.to_string(),
         message,
         arrival_ms: if status == "reached" {
