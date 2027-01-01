@@ -6,7 +6,7 @@
 | 2 | THE_BOAT | The boat |
 | 1 | THEN | Then |
 | 1 | TO | To |
-| 1 | ADD_STOP | Stop |
+| 2 | ADD_STOP | Add stop |
 | 1 | REMOVE | Remove |
 | 1 | LEAVE | Leave |
 | 1 | BOAT | Boat |
@@ -23,6 +23,13 @@
 | 8 | LIMITS_UNREADABLE | Limits could not be read. Using the defaults. |
 | 2 | MOST_WIND | Most wind |
 | 2 | HIGHEST_WAVES | Highest waves |
+| 3 | OVER_SHORT | Over your limits |
+| 2 | OVER_FROM | Over from |
+| 4 | WAVES_NOT_CHECKED | Wave limit not checked |
+| 13 | over_line | Over your limits for 4 h, up to 38 kn and 5 m |
+| 10 | over_line_wind | Over your limits for 45 min, up to 38 kn |
+| 11 | over_line_waves | Over your limits for 4 h, waves up to 5 m |
+| 7 | routes_found_over | 3 routes found, 1 over your limits |
 | 3 | OPEN_POLAR | Open polar file |
 | 2 | YOUR_BOAT | Your boat |
 | 1 | WIND | Wind |
@@ -34,6 +41,7 @@
 | 3 | WIND_UNTIL | Wind forecast until |
 | 7 | LEAVE_BEFORE_WIND_ENDS | Leave sooner, or pick a longer forecast |
 | 5 | in_time | In 3 h 20 min |
+| 5 | in_time_mid | in 3 h 20 min |
 | 5 | AFTER_WIND | After the wind forecast ends |
 | 1 | LIMITS | Limits |
 | 4 | CHART_DEPTH | your chart's safety depth |
@@ -107,6 +115,7 @@
 | 1 | CHANGE | Change |
 | 1 | CLEAR | Clear |
 | 2 | CLEAR_ALL | Clear all |
+| 1 | UNDO | Undo |
 | 3 | REMOVE_THIS | Remove this route |
 | 2 | FIND_AGAIN | Find again |
 | 4 | FIND_ALL_AGAIN | Find them all again |
@@ -115,18 +124,20 @@
 | 2 | FORECAST_ENDS | Forecast ends |
 | 1 | TIME | Time |
 | 1 | DISTANCE | Distance |
-| 3 | HEADS | Leave|Arrive about|Time|Top wind |
+| 2 | HEADS | Leave|Arrive|Time|Top wind |
+| 3 | WORDS | Leave|Arrive about||top wind |
 | 1 | NONE_HERE | – |
 | 5 | routes_arrive | 4 routes, A arrives about |
 | 3 | ROUTE_PART_WAY | Route stops short |
 | 5 | routes_part_way | 4 routes, B stops short |
 | 4 | NOT_PRIMARY | Not for primary navigation |
-| 1 | QUICKEST | quickest |
-| 2 | ARRIVES_FIRST | arrives first |
-| 2 | LEAST_WIND | least wind |
+| 1 | QUICKEST | Quickest |
+| 2 | ARRIVES_FIRST | Arrives first |
+| 2 | LEAST_WIND | Least wind |
 | 2 | WAY_CLEAR_SHORT | way clear |
-| 2 | WAY_NOT_CHECKED_SHORT | not checked |
-| 4 | DARK_SHORT | arrives in the dark |
+| 3 | WAY_NOT_CHECKED_SHORT | Way not checked |
+| 6 | DARK_BOTH | Leaves and arrives in the dark |
+| 4 | DARK_AT_STOP | arrives in the dark |
 | 2 | THAT_PLACE | that place |
 | 12 | WIND_ENDS_FIRST | The wind forecast ends first. Get a longer one, or leave earlier. |
 | 4 | USES_HAND_WIND | Wind set by hand |
@@ -156,15 +167,15 @@
 | 3 | DEPTH_NOT_KNOWN | Depth not known |
 | 2 | FINDING_ROUTE | Finding route |
 | 3 | PICK_ANOTHER | Pick another place |
-| 4 | save_letter | Save B as route |
+| 2 | save_letter | Save B |
 | 2 | remove_letter | Remove B |
 | 2 | route_letter | Route B |
 | 4 | duration | 7 h 5 min |
-| 6 | depth_unknown_short | depth not known for 5 nm |
-| 7 | stops_short_of | stops 7 nm short, wind forecast ends |
+| 6 | depth_unknown_short | Depth not known for 5 nm |
+| 7 | stops_short_of | Stops 7 nm short, wind forecast ends |
 | 3 | wind_named | Wind ICON 06Z |
 | 6 | stops_short | Stops 7 nm short of Roscoff |
-| 6 | route_to | To Yarmouth, Thu 00:00 UTC |
+| 5 | route_to | To Yarmouth, Thu 00:00 UTC |
 | 2 | whole_minutes | 50°45′N 1°18′W |
 | 3 | apart | 1 h apart |
 | 3 | find_more | Find 4 more |
@@ -271,5 +282,9 @@
 | 4 | hours_min | 7 h 28 min |
 | 3 | forecast_name | GFS 0.25° 06Z |
 | 5 | finding_route | Finding route 2 of 4 |
+| 2 | routes_count | 5 routes |
+| 2 | how_far | 4.6 nm |
+| 9 | all_share | All: 4.6 nm, way clear. Not for primary navigation |
 | 3 | routes_found | 4 routes found |
+| 5 | area_to | GFS 06Z, north to 42°N |
 | 4 | forecast_name_day | GFS 0.25° Wed 06Z |

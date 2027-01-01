@@ -92,6 +92,33 @@ pub const LIMITS_UNREADABLE: &str = "Limits could not be read. Using the default
 pub const MOST_WIND: &str = "Most wind";
 pub const HIGHEST_WAVES: &str = "Highest waves";
 
+// over the boat's limits (routing method design §6)
+/// On the chart button.
+pub const OVER_SHORT: &str = "Over your limits";
+/// Before where and when a limit is first passed.
+pub const OVER_FROM: &str = "Over from";
+pub const WAVES_NOT_CHECKED: &str = "Wave limit not checked";
+/// The line an over-limit route opens with. The most wind and the highest
+/// waves are given where they are over; rounded up, never down.
+pub fn over_line(min: i64, wind_kn: Option<f64>, waves_m: Option<f64>) -> String {
+    let time = duration(min);
+    let up = |v: f64, per_one: f64| (v * per_one - 1e-6).ceil() / per_one;
+    let kn = wind_kn.map(|v| format!("{} kn", up(v, 1.0)));
+    let m = waves_m.map(|v| format!("{} m", up(v, 10.0)));
+    let most = match (kn, m) {
+        (Some(kn), Some(m)) => format!("up to {kn} and {m}"),
+        (Some(kn), None) => format!("up to {kn}"),
+        (None, Some(m)) => format!("waves up to {m}"),
+        (None, None) => return format!("{OVER_SHORT} for {time}"),
+    };
+    format!("{OVER_SHORT} for {time}, {most}")
+}
+/// The job's line for several routes, some over the limits.
+pub fn routes_found_over(found: usize, over: usize) -> String {
+    let found = routes_found(found);
+    format!("{found}, {over} over your limits")
+}
+
 // stops and via points
 pub const KIND_VIA: &str = "Pass here";
 pub const KIND_STOP: &str = "Stop here";
@@ -651,6 +678,13 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("LIMITS_UNREADABLE", LIMITS_UNREADABLE),
         c("MOST_WIND", MOST_WIND),
         c("HIGHEST_WAVES", HIGHEST_WAVES),
+        c("OVER_SHORT", OVER_SHORT),
+        c("OVER_FROM", OVER_FROM),
+        c("WAVES_NOT_CHECKED", WAVES_NOT_CHECKED),
+        ("over_line", over_line(240, Some(38.0), Some(5.0))),
+        ("over_line_wind", over_line(45, Some(38.0), None)),
+        ("over_line_waves", over_line(240, None, Some(5.0))),
+        ("routes_found_over", routes_found_over(3, 1)),
         c("OPEN_POLAR", OPEN_POLAR),
         c("YOUR_BOAT", YOUR_BOAT),
         c("WIND", WIND),

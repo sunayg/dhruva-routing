@@ -20,7 +20,7 @@ mod wind;
 use common::*;
 use dhruva_plugin_sdk::prelude::*;
 use routing_plugin::job::{
-    ForecastInfo, Pos, RunSpec, Summary, WaypointSpec, WindSpec, run_compute,
+    ForecastInfo, Over, Pos, RunSpec, Summary, WaypointSpec, WindSpec, run_compute,
 };
 use routing_plugin::keep::{Boats, MemFiles};
 use routing_plugin::panel::{ComputeRequest, Effect, Env, Model, request_compute};

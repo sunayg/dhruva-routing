@@ -100,7 +100,7 @@ fn list_row(f: &Found, tag: Option<Tag>, shared: &Shared, other_limits: bool) ->
     if other_limits {
         say(text::OTHER_LIMITS);
     }
-    let mut wrong = Vec::new();
+    let mut wrong: Vec<String> = s.over.iter().map(|o| o.line(&f.spec)).collect();
     match short {
         Some(nm) => wrong.push(text::stops_short_of(nm)),
         None if s.way != Way::Clear => wrong.push(way_short(&s.way)),

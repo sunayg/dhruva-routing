@@ -705,6 +705,9 @@ fn route_ended(
                 if let Some(l) = picked.filter(|_| several) {
                     r.pick(l);
                 }
+                if several {
+                    r.prefer_within(letter);
+                }
                 Some(letter)
             }
         }
@@ -943,7 +946,9 @@ impl Guest for Routing {
                 let mut statuses = Vec::new();
                 // the letters of the routes this job has made
                 let mut made = Vec::new();
+                let mut over = 0;
                 let result = run_batch(&host, spec, &mut |i, done| {
+                    over += usize::from(done.summary.is_offered() && done.summary.over.is_some());
                     said = Some(done.summary.answer());
                     statuses.push((i, done.summary.status.clone()));
                     let again = again.get(i).copied();
@@ -971,9 +976,11 @@ impl Guest for Routing {
                             })
                             .collect();
                         match said {
-                            _ if runs.len() > 1 && !batch.done.is_empty() => {
-                                Ok(text::routes_found(batch.done.len()))
-                            }
+                            _ if runs.len() > 1 && !batch.done.is_empty() => Ok(if over > 0 {
+                                text::routes_found_over(batch.done.len(), over)
+                            } else {
+                                text::routes_found(batch.done.len())
+                            }),
                             Some(a) if a.is_ok() || batch.done.is_empty() => {
                                 a.map_err(Failure::from)
                             }

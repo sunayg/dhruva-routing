@@ -87,6 +87,11 @@ pub fn route_draft(s: &Summary, spec: &RunSpec) -> Option<DraftRoute> {
     // the check line is never the part that is cut
     let way = text::way_line(&s.way);
     let room = MAX_NOTE_CHARS.saturating_sub(way.chars().count() + 3);
+    // nor is that the route is over the boat's limits, which comes first
+    let note = match &s.over {
+        Some(over) => format!("{} · {note}", over.line(spec)),
+        None => note,
+    };
     let mut note: String = note.chars().take(room).collect();
     note.push_str(" · ");
     note.push_str(&way);

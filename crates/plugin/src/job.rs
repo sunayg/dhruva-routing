@@ -338,6 +338,21 @@ pub struct Over {
     pub at_ms: i64,
 }
 
+impl Over {
+    /// The line said wherever the route is: what is over, by the limits the
+    /// run was asked with.
+    pub fn line(&self, spec: &RunSpec) -> String {
+        let past = |most: f64, limit: Option<f64>| limit.is_some_and(|l| most > l + 1e-6);
+        let mut wind = past(self.max_wind_kn, spec.max_wind_kn).then_some(self.max_wind_kn);
+        let waves = self.max_waves_m.filter(|m| past(*m, spec.max_waves_m));
+        if wind.is_none() && waves.is_none() {
+            wind = Some(self.max_wind_kn);
+        }
+        let min = (self.hours * 60.0).round().max(1.0) as i64;
+        text::over_line(min, wind, waves)
+    }
+}
+
 /// The legs' shares over the limits, added up.
 fn over_of(legs: &[trip::LegResult]) -> Option<Over> {
     let overs = || legs.iter().filter_map(|l| l.over.as_ref());
@@ -1297,6 +1312,12 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
         Err(p @ WeatherProblem::Grid(_)) => return Err(Failure::internal(p.to_string())),
         Err(p) => return Err(p.to_string().into()),
     };
+    // waves read only to hold the limit are not spoken of: the result says
+    // if the limit could not be checked
+    if !spec.waves {
+        let of_waves = [text::NO_WAVES, text::NO_WAVES_DIR, text::NO_WAVES_TIME];
+        weather.notes.retain(|n| !of_waves.contains(&n.as_str()));
+    }
     let wind_looked_at = spec.wind != WindSpec::None;
     if !wind_looked_at {
         weather.wind.source = text::NO_WIND_USED.to_string();
@@ -1387,6 +1408,9 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
     }
     for w in &out.warnings {
         push_unique(&mut warnings, describe_trip_warning(w));
+    }
+    if !spec.waves {
+        warnings.retain(|w| !matches!(w.code.as_str(), "waves-missing" | "no-wave-forecast"));
     }
     if weather.no_currents {
         push_unique(
@@ -1529,6 +1553,14 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
     };
     if let (true, Some(at)) = (status == "reached", arrival_ms) {
         message = text::found_in(trip_min(spec.departure_ms, at), distance_nm);
+    }
+    // over the limits: never the line of an ordinary route
+    if let Some(over) = &over {
+        match status {
+            "reached" => message = over.line(spec),
+            "forecast-ended" => message = format!("{} · {message}", over.line(spec)),
+            _ => {}
+        }
     }
     let summary = Summary {
         status: status.to_string(),

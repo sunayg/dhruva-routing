@@ -1676,3 +1676,125 @@ fn a_long_forecast_name_is_short_and_its_source_is_still_said() {
     assert_eq!(list(&t, "winds").rows[0].title, "DWD ICON 0.25° 21Z");
     assert!(words_on(&t).contains(&source.to_string()), "the wind page");
 }
+
+// ------------------------------------------------------ over the limits
+
+const OVER_LINE: &str = "Over your limits for 4 h, up to 38 kn";
+
+fn make_over(f: &mut Found) {
+    f.spec.max_wind_kn = Some(30.0);
+    f.spec.max_waves_m = Some(4.0);
+    f.summary.over = Some(Over {
+        hours: 4.0,
+        max_wind_kn: 38.0,
+        max_waves_m: Some(2.0),
+        at: here(),
+        at_ms: T0 + H,
+    });
+}
+
+#[test]
+fn over_details_open_with_the_line_and_where() {
+    let env = env_one(make_over);
+    let t = page(&env);
+    assert_eq!(ids(&t)[0], "over");
+    assert_eq!(status_text(&t, "over"), OVER_LINE);
+    let r = row_of(&t, "overat", "first");
+    assert_eq!(r.title, "Over from");
+    assert!(matches!(r.value, Some(Cell::Time(t)) if t == T0 + H));
+    assert_eq!(detail(&t, "overat", "first"), "50.00°N 5.00°W");
+}
+
+#[test]
+fn over_words_for_waves_and_minutes() {
+    let line = |f: &dyn Fn(&mut Over)| {
+        let env = env_one(|r| {
+            make_over(r);
+            f(r.summary.over.as_mut().unwrap());
+        });
+        status_text(&page(&env), "over")
+    };
+    assert_eq!(
+        line(&|o| o.max_waves_m = Some(5.0)),
+        "Over your limits for 4 h, up to 38 kn and 5 m"
+    );
+    assert_eq!(
+        line(&|o| {
+            o.max_wind_kn = 25.0;
+            o.max_waves_m = Some(4.5);
+            o.hours = 0.75;
+        }),
+        "Over your limits for 45 min, waves up to 4.5 m"
+    );
+}
+
+#[test]
+fn an_over_route_is_marked_in_the_list_and_never_ranked_first() {
+    let mut env = env_of(3);
+    // the first is the quickest and arrives first, but is over
+    let mut routes = Routes::default();
+    for (i, f) in env.routes.all().to_vec().into_iter().enumerate() {
+        let mut f = f;
+        if i == 0 {
+            make_over(&mut f);
+        }
+        routes.add(f).unwrap();
+    }
+    env.routes = routes;
+    assert!(env.routes.tags().iter().all(|(l, _)| *l != 'A'));
+    let t = page(&env);
+    let row = row_of(&t, "routes", "A");
+    assert!(matches!(row.level, Level::Warning));
+    assert!(detail(&t, "routes", "A").contains(OVER_LINE));
+    assert!(!detail(&t, "routes", "B").contains("Over your"));
+}
+
+#[test]
+fn a_route_within_limits_is_picked_over_one_that_is_not() {
+    let mut routes = env_of(2).routes;
+    let mut over = routes.all()[0].clone();
+    make_over(&mut over);
+    let within = routes.all()[1].clone();
+    routes = Routes::default();
+    routes.add(over).unwrap();
+    let b = routes.add(within).unwrap();
+    routes.prefer_within(b);
+    assert_eq!(routes.picked().unwrap().letter, b);
+    // never the other way
+    routes.prefer_within('A');
+    assert_eq!(routes.picked().unwrap().letter, b);
+}
+
+#[test]
+fn wave_limit_not_checked_is_said_once_as_a_note() {
+    let env = env_one(|f| {
+        f.spec.max_waves_m = Some(4.0);
+        f.summary.waves_unchecked = true;
+    });
+    let t = page(&env);
+    let said = words_on(&t);
+    assert_eq!(
+        said.iter()
+            .filter(|w| *w == "Wave limit not checked")
+            .count(),
+        1
+    );
+    assert!(
+        matches!(&find(&t, "wavesnot").unwrap().kind, UiKind::Text(_)),
+        "a note, not a warning"
+    );
+    // no wave limit (an old plan): nothing
+    let env = env_one(|f| {
+        f.spec.max_waves_m = None;
+        f.summary.waves_unchecked = true;
+    });
+    assert!(!has(&page(&env), "wavesnot"));
+}
+
+#[test]
+fn the_chart_button_of_an_over_route_is_a_warning() {
+    let env = env_one(make_over);
+    let b = &routing_plugin::layers::routes_buttons(&env.routes)[0];
+    assert!(matches!(b.level, Level::Warning));
+    assert!(matches!(&b.label[0], Cell::Text(t) if t == "Over your limits"));
+}

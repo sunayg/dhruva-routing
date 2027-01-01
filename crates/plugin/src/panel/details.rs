@@ -2,7 +2,7 @@
 //! One route: when it arrives, whether the way was checked, and the rest.
 
 use super::*;
-use crate::job::WarningOut;
+use crate::job::{WarningOut, pos_text};
 use crate::routes::Found;
 use crate::way::Way;
 
@@ -250,11 +250,26 @@ impl Model {
         if of_many {
             c.push(back(&text::route_letter(f.letter)));
         }
+        // over the limits: the first thing said
+        if let Some(over) = &s.over {
+            c.insert(0, status("over", Level::Warning, &over.line(&f.spec)));
+        }
         if newer {
             c.push(status("newer", Level::Warning, text::NEWER_WIND));
             c.push(caption("older", text::USED_OLDER));
         }
         c.push(figures(f, of_many));
+        if let Some(over) = &s.over {
+            let at = GeoLatLon {
+                lat_deg: over.at.lat_deg,
+                lon_deg: over.at.lon_deg,
+            };
+            let first = UiRow {
+                value: Some(Cell::Time(over.at_ms)),
+                ..pick_row("first", text::OVER_FROM, vec![words(&pos_text(at))], false)
+            };
+            c.push(facts("overat", "", vec![first]));
+        }
         // a way checked and clear is not a warning: small print, with no
         // sign or bold, which a status has
         let line = text::way_line(&s.way);
@@ -265,6 +280,9 @@ impl Model {
         });
         for (i, line) in s.notes.iter().enumerate() {
             c.push(status(&format!("note{i}"), Level::Warning, line));
+        }
+        if s.waves_unchecked && f.spec.max_waves_m.is_some() {
+            c.push(caption("wavesnot", text::WAVES_NOT_CHECKED));
         }
         if let Some(nm) = short {
             let to = f.spec.end_name.as_deref().unwrap_or(text::THAT_PLACE);

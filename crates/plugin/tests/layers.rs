@@ -686,3 +686,67 @@ fn the_isochrones_have_no_layer_of_their_own() {
     let ids: Vec<_> = o.layers.iter().map(|l| l.id.as_str()).collect();
     assert_eq!(ids, ["route", "limits"]);
 }
+
+// ------------------------------------------------------ over the limits
+
+/// Legs into 2 and 3 are over, legs into 3 and 4 unchecked. Only colour
+/// roles are sent, so Day, Dusk and Night are the app's own colours.
+#[test]
+fn over_legs_are_dotted_in_the_warning_colour_and_unchecked_ones_still_dashed() {
+    let base = base();
+    let line = (0..7)
+        .map(|i| {
+            let mut p = pt(i, i == 3 || i == 4);
+            p.over = i == 2 || i == 3;
+            p
+        })
+        .collect();
+    let mut r = Routes::default();
+    r.add(found(&base, line)).unwrap();
+    let f = routes_features(&r);
+    let all = of(&f, 'A');
+    assert_eq!(all[0].id, Some("A".to_string()));
+    assert_eq!(all[0].lats.len(), 7);
+    let drawn: Vec<&Feature> = f
+        .iter()
+        .map(|t| &t.feature)
+        .filter(|f| matches!(f.geometry, Geometry::Polyline(_)))
+        .collect();
+    let legs_of = |i: i64| {
+        let leg = [pt(i - 1, false).lat_deg, pt(i, false).lat_deg];
+        // above the thin line under the whole route
+        drawn[1..]
+            .iter()
+            .filter_map(|f| match &f.geometry {
+                Geometry::Polyline(p) => p
+                    .points
+                    .windows(2)
+                    .any(|w| [w[0].lat_deg, w[1].lat_deg] == leg)
+                    .then_some((f.role, p.style)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let kinds = |i| {
+        legs_of(i)
+            .iter()
+            .map(|(r, s)| format!("{r:?} {s:?}"))
+            .collect::<Vec<_>>()
+    };
+    let kind = |r: ColourRole, s: LineStyle| format!("{r:?} {s:?}");
+    let dots = kind(ColourRole::Danger, LineStyle::Dot);
+    let dash = kind(ColourRole::Caution, LineStyle::Dash);
+    let solid = kind(ColourRole::Primary, LineStyle::Solid);
+    assert_eq!(kinds(1), std::slice::from_ref(&solid));
+    assert_eq!(kinds(2), std::slice::from_ref(&dots));
+    assert_eq!(kinds(3), [dash.clone(), dots], "both: dashes under dots");
+    assert_eq!(kinds(4), [dash]);
+    assert_eq!(kinds(5), [solid]);
+    // the line under the whole route says nothing by itself
+    assert!(matches!(drawn[0].role, ColourRole::Muted));
+    let mut ids: Vec<_> = f.iter().filter_map(|t| t.feature.id.clone()).collect();
+    let n = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), n);
+}
