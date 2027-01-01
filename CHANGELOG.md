@@ -6,6 +6,9 @@
 
 - A sailing boat can be set to wait at anchor: **Use anchor** on Your boat.
   A route with a wait says how long it is at anchor, and marks where.
+- A missing wind forecast is offered at the top of the plan: **Download** it
+  from a weather plugin without leaving Routing, or **Set by hand**. The Wind
+  page has **Get forecast**. Needs a Dhruva with forecasts between plugins.
 - The time slider runs from leaving to arriving of the picked route, and a
   click on the route moves it there (needs a newer Dhruva).
 - While Routing is open, the chart shows the wind a route was found with,

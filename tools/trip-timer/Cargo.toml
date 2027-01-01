@@ -16,13 +16,13 @@ passage = { path = "../../crates/passage", features = ["trace"] }
 polar = { path = "../../crates/polar" }
 routing-plugin = { path = "../../crates/plugin" }
 # the same revision as the plugin's SDK
-dhruva-plugin-sdk = { git = "https://github.com/sunayg/dhruva-nav", rev = "151fa0324406dce22f00b14a84ca38a404539842" }
-dhruva-plugin-protocol = { git = "https://github.com/sunayg/dhruva-nav", rev = "151fa0324406dce22f00b14a84ca38a404539842" }
-dhruva-engine = { git = "https://github.com/sunayg/dhruva-nav", rev = "151fa0324406dce22f00b14a84ca38a404539842" }
-dhruva-charts = { git = "https://github.com/sunayg/dhruva-nav", rev = "151fa0324406dce22f00b14a84ca38a404539842" }
-dhruva-core = { git = "https://github.com/sunayg/dhruva-nav", rev = "151fa0324406dce22f00b14a84ca38a404539842" }
-dhruva-s57 = { git = "https://github.com/sunayg/dhruva-nav", rev = "151fa0324406dce22f00b14a84ca38a404539842" }
-dhruva-cm93 = { git = "https://github.com/sunayg/dhruva-nav", rev = "151fa0324406dce22f00b14a84ca38a404539842" }
+dhruva-plugin-sdk = { git = "https://github.com/sunayg/dhruva-nav", rev = "9086d692b6d02afc796560e08c6cde72667e65b9" }
+dhruva-plugin-protocol = { git = "https://github.com/sunayg/dhruva-nav", rev = "9086d692b6d02afc796560e08c6cde72667e65b9" }
+dhruva-engine = { git = "https://github.com/sunayg/dhruva-nav", rev = "9086d692b6d02afc796560e08c6cde72667e65b9" }
+dhruva-charts = { git = "https://github.com/sunayg/dhruva-nav", rev = "9086d692b6d02afc796560e08c6cde72667e65b9" }
+dhruva-core = { git = "https://github.com/sunayg/dhruva-nav", rev = "9086d692b6d02afc796560e08c6cde72667e65b9" }
+dhruva-s57 = { git = "https://github.com/sunayg/dhruva-nav", rev = "9086d692b6d02afc796560e08c6cde72667e65b9" }
+dhruva-cm93 = { git = "https://github.com/sunayg/dhruva-nav", rev = "9086d692b6d02afc796560e08c6cde72667e65b9" }
 serde_json = "1"
 
 # the same optimisation for all, debug assertions off, as the plugin ships

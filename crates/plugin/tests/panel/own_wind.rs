@@ -342,6 +342,7 @@ fn every_page_asks_for_the_routes_wind_only() {
         status: "no-way".into(),
         message: String::new(),
         detail: None,
+        at: None,
     };
     m.finish(false, &[miss], false);
     check(&m);

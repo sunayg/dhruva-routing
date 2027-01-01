@@ -299,10 +299,7 @@ fn kit_polar(kit: &Kit) -> String {
 fn at_the_start_the_plan_is_set_and_the_layers_are_offered() {
     let d = dir("kp-init");
     let kit = builder(&d.0).start().unwrap();
-    assert_eq!(
-        ids(&kit),
-        ["nowind", "byhand", "from", "to", "line", "settings", "find"]
-    );
+    assert_eq!(ids(&kit), ["from", "to", "line", "settings", "find"]);
     let layers: Vec<_> = kit.offers().layers.iter().map(|l| l.id.as_str()).collect();
     assert_eq!(layers, ["route", "limits"]);
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
@@ -785,16 +782,13 @@ fn a_picked_marks_name_is_shown_and_goes_into_the_request_and_the_draft() {
 #[test]
 fn a_new_forecast_shows_at_once_when_the_list_of_fields_changes() {
     let d = dir("kp-fields");
-    let mut kit = builder(&d.0).start().unwrap();
-    assert!(find(&panel(&kit), "nowind").is_some(), "{:?}", ids(&kit));
+    let mut kit = no_wind(&d);
+    assert!(has(&kit, "fclack"), "{:?}", ids(&kit));
     // a forecast arrives (the panel is not asked to redraw by anything else)
     seed(&mut kit);
-    assert!(
-        find(&panel(&kit), "nowind").is_some(),
-        "nothing redraws it by itself"
-    );
+    assert!(has(&kit, "fclack"), "nothing redraws it by itself");
     kit.fields_changed().unwrap();
-    assert!(find(&panel(&kit), "nowind").is_none());
+    assert!(!has(&kit, "fclack"));
     let wind = line(&kit, "wind").unwrap();
     assert!(wind.starts_with("GFS test "), "{wind}");
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
@@ -1194,7 +1188,12 @@ fn a_forecast_gone_from_the_store_is_gone_here_too() {
 
     let mut kit = builder(&d.0).start().unwrap();
     leave_at(&mut kit, T0);
-    assert!(find(&panel(&kit), "nowind").is_some(), "{:?}", texts(&kit));
+    assert!(
+        has(&kit, "fclack"),
+        "{:?} {:?}",
+        ids(&kit),
+        find(&panel(&kit), "to")
+    );
     assert_eq!(line(&kit, "wind"), None);
     assert!(!d.0.join("wind.json").exists());
     assert!(!d.0.join("wind/0.bin").exists());
@@ -1956,4 +1955,275 @@ fn after_a_restart_the_routes_wind_is_found_once_it_is_published_again() {
     assert_eq!(drawn(&kit), shading(&gfs));
     assert!(!says_gone(&kit), "{:?}", texts(&kit));
     assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+// ------------------------------------------------------- a missing forecast
+
+use dhruva_plugin_testkit::protocol::{Event, SupplyEvent, SupplyOffered};
+
+const NO_FORECAST: &str = "No wind forecast for this trip";
+
+fn offered(id: &str, title: &str) -> SupplyOffered {
+    SupplyOffered {
+        id: id.into(),
+        title: title.into(),
+        about: "2 days".into(),
+        ends_ms: T0 + 48 * 3_600_000,
+        size_bytes: 140_000,
+        supplier: "Weather".into(),
+    }
+}
+
+/// A kit with a finish set and no wind anywhere.
+fn no_wind(d: &Dir) -> Kit {
+    let mut kit = builder(&d.0).start().unwrap();
+    set_to(&mut kit);
+    kit
+}
+
+fn with_offers(d: &Dir) -> Kit {
+    let mut kit = no_wind(d);
+    kit.supply_offers(false, &[offered("o1", "GFS"), offered("o2", "ECMWF")])
+        .unwrap();
+    kit
+}
+
+fn downloading(d: &Dir) -> Kit {
+    let mut kit = with_offers(d);
+    press(&mut kit, "fcget");
+    kit
+}
+
+fn has(kit: &Kit, id: &str) -> bool {
+    find(&panel(kit), id).is_some()
+}
+
+fn to_place(kit: &mut Kit, lat_deg: f64, lon_deg: f64, node: &str) {
+    let at = LatLon { lat_deg, lon_deg };
+    let place = PickedPlace { at, name: None };
+    kit.ui("routing", node, UiAction::SetPosition(place))
+        .unwrap();
+}
+
+#[test]
+fn a_forecast_is_asked_for_when_the_wind_does_not_do() {
+    let d = dir("fc-ask");
+    let mut kit = builder(&d.0).start().unwrap();
+    assert!(kit.supply_asks().is_empty(), "nowhere to go yet");
+    set_to(&mut kit);
+    let asks = kit.supply_asks();
+    assert_eq!(asks.len(), 1);
+    let want = &asks[0].1;
+    assert_eq!((want.from_ms, want.to_ms), (T0, T0 + 24 * 3_600_000));
+    assert_eq!(want.quantities.len(), 1);
+    assert!(want.area.west_deg < -5.0 && want.area.east_deg > -3.4);
+    // at once, before the offers
+    assert!(texts(&kit).contains(&NO_FORECAST.to_string()));
+    assert!(texts(&kit).contains(&"Set by hand".to_string()));
+    assert!(!has(&kit, "fcget"));
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn only_a_press_on_download_gets() {
+    let d = dir("fc-get");
+    let mut kit = with_offers(&d);
+    assert!(texts(&kit).contains(&"Download".to_string()));
+    // looking, picking another, fixes, fields: nothing is got
+    pick(&mut kit, "fcbest", "fcoffer");
+    pick(&mut kit, "offers0", "o2");
+    kit.event(Event::Fix(sim_fix())).unwrap();
+    kit.fields_changed().unwrap();
+    assert!(kit.supply_gets().is_empty());
+    // the change of fields asked again: its offers first
+    kit.supply_offers(false, &[offered("o3", "GFS"), offered("o4", "ECMWF")])
+        .unwrap();
+    press(&mut kit, "fcget");
+    let gets = kit.supply_gets();
+    assert_eq!(gets, [(2, "o4".to_string())], "the one picked before");
+    assert!(has(&kit, "fcbar"));
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
+fn a_change_is_asked_for_at_once_however_soon() {
+    let d = dir("fc-soon");
+    let mut kit = no_wind(&d);
+    // the engine holds an ask that comes within a second: no wait here
+    let pressed = std::time::Instant::now();
+    to_place(&mut kit, 49.0, -2.0, "to");
+    let took = pressed.elapsed();
+    assert!(took < std::time::Duration::from_millis(800), "{took:?}");
+    let asks = kit.supply_asks();
+    assert_eq!(asks.len(), 2);
+    assert!(asks[1].1.area.east_deg > -1.5, "the last change wins");
+    // nothing more to ask
+    kit.event(Event::Fix(sim_fix())).unwrap();
+    assert_eq!(kit.supply_asks().len(), 2);
+}
+
+#[test]
+fn a_busy_supplier_is_asked_again_when_the_fields_change() {
+    let d = dir("fc-busy");
+    let mut kit = no_wind(&d);
+    kit.supply_offers_unanswered(false, 1, &[]).unwrap();
+    assert!(texts(&kit).contains(&"The weather plugin is busy. Try again soon.".to_string()));
+    kit.fields_changed().unwrap();
+    assert_eq!(kit.supply_asks().len(), 2);
+    kit.supply_offers(false, &[]).unwrap();
+    assert!(
+        texts(&kit).contains(&"Add or switch on a weather plugin to download one.".to_string())
+    );
+}
+
+#[test]
+fn cancel_goes_to_the_engine_and_stopped_brings_the_offer_back() {
+    let d = dir("fc-cancel");
+    let mut kit = downloading(&d);
+    kit.supply_event(SupplyEvent::Progress {
+        fraction: Some(0.5),
+        text: "step 2 of 4".into(),
+    })
+    .unwrap();
+    press(&mut kit, "fccancel");
+    assert_eq!(kit.supply_cancels(), [1]);
+    kit.supply_event(SupplyEvent::Stopped).unwrap();
+    assert!(!has(&kit, "fcbar"));
+    assert!(texts(&kit).contains(&"Download".to_string()));
+}
+
+#[test]
+fn an_offline_failure_shows_the_line_and_try_again_gets() {
+    let d = dir("fc-offline");
+    let mut kit = downloading(&d);
+    let line = "No internet. Nothing was downloaded.";
+    kit.supply_event(SupplyEvent::Failed(line.into())).unwrap();
+    assert_eq!(texts(&kit).iter().filter(|t| *t == line).count(), 1);
+    assert!(texts(&kit).contains(&"Try again".to_string()));
+    press(&mut kit, "fcget");
+    assert_eq!(kit.supply_gets().len(), 2);
+    assert!(has(&kit, "fcbar"));
+}
+
+#[test]
+fn done_with_the_wind_there_ends_the_block() {
+    let d = dir("fc-done");
+    let mut kit = downloading(&d);
+    seed(&mut kit);
+    kit.supply_event(SupplyEvent::Done).unwrap();
+    assert!(
+        !has(&kit, "fclack") && !has(&kit, "fcbar"),
+        "{:?}",
+        texts(&kit)
+    );
+    assert!(line(&kit, "wind").unwrap().contains("GFS"));
+    let off = find(&panel(&kit), "find").unwrap().off.clone();
+    assert_ne!(off.as_deref(), Some("Needs wind"));
+}
+
+/// The forecast is only with the plugin that got it: no copy is kept here.
+#[test]
+fn after_a_download_a_route_is_found_and_a_forecast_deleted_then_is_gone() {
+    let d = dir("fc-route");
+    {
+        let polar = read("testdata/polars/cruiser-35ft.pol");
+        let mut kit = builder(&d.0)
+            .picked_file("cruiser-35ft.pol", polar)
+            .start()
+            .unwrap();
+        set_to(&mut kit);
+        kit.supply_offers(false, &[offered("o1", "GFS")]).unwrap();
+        press(&mut kit, "fcget");
+        seed(&mut kit);
+        kit.fields_changed().unwrap();
+        kit.supply_event(SupplyEvent::Done).unwrap();
+        pick_polar(&mut kit);
+        press(&mut kit, "find");
+        let started = kit.started_jobs();
+        assert_eq!(started.len(), 1, "{:?}", texts(&kit));
+        started[0].result.clone().expect("the job ran to its end");
+        let s = summary(&mut kit);
+        assert_eq!(s.status, "reached", "{}", s.message);
+        assert!(!d.0.join("wind.json").exists() && !d.0.join("wind").exists());
+    }
+    // the store is empty now, as after Delete in the plugin that got it
+    let mut kit = builder(&d.0).start().unwrap();
+    kit.fields_changed().unwrap();
+    press(&mut kit, "edit");
+    assert!(has(&kit, "fclack"), "{:?}", texts(&kit));
+}
+
+#[test]
+fn done_before_the_wind_says_what_is_missing_until_it_comes() {
+    let d = dir("fc-done-first");
+    let mut kit = downloading(&d);
+    kit.supply_event(SupplyEvent::Done).unwrap();
+    assert!(texts(&kit).contains(&NO_FORECAST.to_string()));
+    assert!(!has(&kit, "fcbar"));
+    assert_eq!(kit.supply_asks().len(), 2);
+    seed(&mut kit);
+    kit.fields_changed().unwrap();
+    assert!(!has(&kit, "fclack"), "{:?}", texts(&kit));
+}
+
+#[test]
+fn after_a_restart_mid_download_the_block_starts_over() {
+    let d = dir("fc-restart");
+    drop(downloading(&d));
+    let kit = builder(&d.0).start().unwrap();
+    assert_eq!(kit.supply_asks().len(), 1, "asked at the start");
+    assert!(!has(&kit, "fcbar"));
+    assert!(texts(&kit).contains(&"Set by hand".to_string()));
+}
+
+#[test]
+fn wind_by_hand_and_a_motor_boat_ask_nothing() {
+    let d = dir("fc-hand");
+    let mut kit = no_wind(&d);
+    press(&mut kit, "byhand");
+    assert!(!has(&kit, "fclack"));
+    to_place(&mut kit, 49.0, -2.0, "to");
+    assert_eq!(kit.supply_asks().len(), 1);
+
+    let d = dir("fc-motor");
+    let mut kit = builder(&d.0).start().unwrap();
+    pick(&mut kit, "settings", "boat");
+    pick(&mut kit, "boats", "motor");
+    press(&mut kit, "back");
+    set_to(&mut kit);
+    assert!(kit.supply_asks().is_empty(), "{:?}", texts(&kit));
+    assert!(!has(&kit, "fclack"));
+}
+
+#[test]
+fn the_area_asked_for_goes_across_180() {
+    let d = dir("fc-180");
+    let mut kit = builder(&d.0).start().unwrap();
+    to_place(&mut kit, -17.0, 179.0, "from");
+    to_place(&mut kit, -17.0, -179.0, "to");
+    let asks = kit.supply_asks();
+    let area = &asks.last().expect("asked").1.area;
+    assert!(area.west_deg > area.east_deg, "{area:?}");
+}
+
+#[test]
+fn odd_text_from_a_supplier_still_makes_a_panel() {
+    let d = dir("fc-odd");
+    let mut kit = no_wind(&d);
+    let long = "x\n\u{7}".repeat(2_000);
+    let mut o = offered("o1", &long);
+    (o.about, o.supplier) = (long.clone(), long.clone());
+    kit.supply_offers(true, &[o]).unwrap();
+    assert!(has(&kit, "fcbest"));
+    press(&mut kit, "fcget");
+    kit.supply_event(SupplyEvent::Progress {
+        fraction: Some(f32::INFINITY),
+        text: long.clone(),
+    })
+    .unwrap();
+    assert!(has(&kit, "fcbar"));
+    kit.supply_event(SupplyEvent::Failed(long)).unwrap();
+    assert!(has(&kit, "fcline"));
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+    assert!(kit.faults().is_empty());
 }

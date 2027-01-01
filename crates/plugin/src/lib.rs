@@ -10,6 +10,7 @@ pub mod chart;
 pub mod digest;
 pub mod drafts;
 pub mod fields;
+pub mod forecast;
 pub mod fronts;
 pub mod gps;
 pub mod job;

@@ -173,8 +173,33 @@ pub fn mark_too_shallow(name: &str) -> String {
 pub fn mark_too_close(name: &str) -> String {
     format!("{name}: too close to land")
 }
-pub const NO_WIND_HERE: &str = "No wind forecast here. Get one from a weather plugin.";
-pub const SET_BY_HAND: &str = "Set wind";
+// a missing forecast (marks and forecast design §3)
+pub const NO_FORECAST: &str = "No wind forecast for this trip";
+pub fn forecast_ends(model: &str) -> String {
+    format!("{model} ends")
+}
+pub const BEFORE_LEAVE: &str = "before you leave";
+pub const BEFORE_ARRIVE: &str = "before you arrive";
+pub fn covers_part(model: &str) -> String {
+    format!("{model} covers only part of this trip")
+}
+pub const ENDS_FIRST: &str = "Ends";
+pub fn mobile_data(size: &str) -> String {
+    format!("{size} mobile data")
+}
+pub const DOWNLOAD: &str = "Download";
+pub const ADD_WEATHER: &str = "Add or switch on a weather plugin to download one.";
+pub const WEATHER_BUSY: &str = "The weather plugin is busy. Try again soon.";
+pub const TRY_AGAIN: &str = "Try again";
+pub const CANCEL: &str = "Cancel";
+pub fn downloading(what: &str) -> String {
+    format!("Downloading {what}")
+}
+pub const FORECAST_PAGE: &str = "Forecast";
+pub fn from_plugin(name: &str) -> String {
+    format!("From the {name} plugin")
+}
+pub const GET_FORECAST: &str = "Get forecast";
 pub const WIND_BY_HAND: &str = "Set by hand";
 /// A wind set by hand, told apart from another in words.
 pub fn hand_wind(kn: f64, from_deg: f64) -> String {
@@ -782,8 +807,22 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("mark_on_land", mark_on_land(TO)),
         ("mark_too_shallow", mark_too_shallow(TO)),
         ("mark_too_close", mark_too_close(TO)),
-        c("NO_WIND_HERE", NO_WIND_HERE),
-        c("SET_BY_HAND", SET_BY_HAND),
+        c("NO_FORECAST", NO_FORECAST),
+        ("forecast_ends", forecast_ends("GFS")),
+        c("BEFORE_LEAVE", BEFORE_LEAVE),
+        c("BEFORE_ARRIVE", BEFORE_ARRIVE),
+        ("covers_part", covers_part("GFS")),
+        c("ENDS_FIRST", ENDS_FIRST),
+        ("mobile_data", mobile_data("2.9 MB")),
+        c("DOWNLOAD", DOWNLOAD),
+        c("ADD_WEATHER", ADD_WEATHER),
+        c("WEATHER_BUSY", WEATHER_BUSY),
+        c("TRY_AGAIN", TRY_AGAIN),
+        c("CANCEL", CANCEL),
+        ("downloading", downloading("GFS")),
+        c("FORECAST_PAGE", FORECAST_PAGE),
+        ("from_plugin", from_plugin("Example")),
+        c("GET_FORECAST", GET_FORECAST),
         c("WIND_BY_HAND", WIND_BY_HAND),
         ("hand_wind", hand_wind(12.0, 225.0)),
         c("ENDS", ENDS),

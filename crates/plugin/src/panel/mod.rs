@@ -19,6 +19,7 @@ mod details;
 mod fit;
 mod leave;
 mod limits_page;
+mod offer;
 mod own_wind;
 mod plan;
 mod results;
@@ -27,10 +28,12 @@ mod stop;
 mod wind;
 
 pub use fit::fit;
+pub use offer::Want;
 pub use own_wind::{OwnWind, of_route, of_run};
 
 use crate::boat_limits::{self, BoatLimits};
 use crate::fields::covers;
+use crate::forecast::Forecast;
 use crate::job::{
     BatchSpec, BoatSpec, ForecastInfo, Pos, RunSpec, SideSpec, Summary, WaypointSpec, WindSpec,
 };
@@ -92,6 +95,10 @@ pub struct Env {
     pub bad: Vec<(Pos, Verdict)>,
     /// The letters of the routes that have kept isochrones.
     pub lined: Vec<char>,
+    /// There are waves, and currents, over the start for the leaving time
+    /// or later.
+    pub has_waves: bool,
+    pub has_currents: bool,
 }
 
 impl Env {
@@ -112,6 +119,8 @@ impl Env {
             routes: Routes::default(),
             bad: Vec::new(),
             lined: Vec::new(),
+            has_waves: false,
+            has_currents: false,
         }
     }
 
@@ -726,6 +735,8 @@ enum View {
     Boat,
     Wind,
     Limits,
+    /// The forecasts that can be had.
+    Forecast,
     /// One stop of the plan.
     Stop(usize),
     Running(RunView),
@@ -768,6 +779,10 @@ pub enum Effect {
     Unclear,
     /// Keep the Isochrones switch like this, and draw by it.
     Isochrones(bool),
+    /// `forecasts.get` of this ask's offer: only from a press.
+    GetForecast(u64, String),
+    /// `forecasts.cancel` of this ask.
+    CancelForecast(u64),
 }
 
 pub struct Model {
@@ -790,6 +805,12 @@ pub struct Model {
     run_wind: Option<OwnWind>,
     /// What the chart was last to draw.
     wind_shown: std::cell::RefCell<OwnWind>,
+    /// A missing forecast being got.
+    forecast: Forecast,
+    /// A download is done: a wind that does the trip is to be used.
+    landed: bool,
+    /// Get forecast was pressed: offer one even if the plan needs none.
+    wanted: bool,
 }
 
 impl Default for Model {
@@ -1003,6 +1024,9 @@ impl Model {
             warned: Default::default(),
             run_wind: None,
             wind_shown: Default::default(),
+            forecast: Forecast::default(),
+            landed: false,
+            wanted: false,
         }
     }
 
@@ -1087,7 +1111,13 @@ impl Model {
                 .or_else(|| self.sought.clone().filter(|_| away)),
             planning: matches!(
                 self.view,
-                View::Plan | View::Leave | View::Boat | View::Wind | View::Limits | View::Stop(_)
+                View::Plan
+                    | View::Leave
+                    | View::Boat
+                    | View::Wind
+                    | View::Limits
+                    | View::Forecast
+                    | View::Stop(_)
             ),
         }
     }
@@ -1339,6 +1369,9 @@ impl Model {
             };
         }
         if id == "back" || id == "done" {
+            if self.view == View::Forecast {
+                self.wanted = false;
+            }
             self.view = match self.view {
                 View::Details(_) | View::Compare => View::Results,
                 _ => View::Plan,
@@ -1365,6 +1398,7 @@ impl Model {
             View::Leave => self.act_leave(env, id, a),
             View::Boat => return self.act_boat(env, id, a),
             View::Wind => self.act_wind(env, id, a),
+            View::Forecast => return self.act_offer(env, id, a),
             View::Limits => return self.act_limits(env, id, a),
             View::Stop(i) => {
                 let i = *i;
@@ -1542,6 +1576,7 @@ impl Model {
             View::Leave => self.leave_tree(env),
             View::Boat => self.boat_tree(env),
             View::Wind => self.wind_tree(env),
+            View::Forecast => self.forecast_tree(env),
             View::Limits => self.limits_tree(env),
             View::Stop(i) => self.stop_tree(env, *i),
             View::Running(r) => running::run_tree(r, self.switch()),

@@ -53,15 +53,10 @@ impl Model {
                 &text::back_to_routes(env.routes.all().len()),
             ));
         }
-        // with no start yet there is no wind to miss
-        let no_wind = start.is_some()
-            && env.all_winds().next().is_none()
-            && matches!(plan.wind, WindPick::Auto)
-            && !env.motor();
-        if no_wind {
-            c.push(status("nowind", Level::Warning, text::NO_WIND_HERE));
-            c.push(quiet("byhand", text::SET_BY_HAND));
-        }
+        let block = self.forecast_block(env);
+        // with no wind at all, the block says what the Wind row would
+        let no_wind = !block.is_empty() && matches!(wind_of(plan, env), Wind::Needs);
+        c.extend(block);
         let from_name = match plan.from {
             None => Some(text::THE_BOAT),
             Some(_) => plan.from_name.as_deref(),
@@ -192,10 +187,9 @@ impl Model {
                 "limits" => self.view = View::Limits,
                 _ => {}
             },
-            ("byhand", UiAction::Press) => self.plan.wind = WindPick::Hand,
             ("backres", UiAction::Press) => self.view = View::Results,
             ("find", UiAction::Press) => return self.compute_press(env),
-            _ => {}
+            (_, a) => return self.act_offer(env, id, a),
         }
         Vec::new()
     }

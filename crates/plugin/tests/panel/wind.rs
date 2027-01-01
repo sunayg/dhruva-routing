@@ -159,38 +159,12 @@ fn wind_by_hand_has_a_speed_and_a_direction() {
 }
 
 #[test]
-fn no_wind_shows_the_block_and_the_way_out() {
-    let env = env_fc(Vec::new());
-    let mut m = Model::new();
-    set_to(&mut m, &env);
-    let t = m.drawn(&env);
-    assert_eq!(
-        status_text(&t, "nowind"),
-        "No wind forecast here. Get one from a weather plugin."
-    );
-    assert_eq!(button(&t, "byhand").label, "Set wind");
-    assert!(
-        list(&t, "settings").rows.iter().all(|r| r.id != "wind"),
-        "the block says it"
-    );
-    assert_eq!(off_of(&t, "find").as_deref(), Some("Needs wind"));
-    m.act(&env, "byhand", UiAction::Press);
-    let t = m.drawn(&env);
-    assert!(!has(&t, "nowind"));
-    assert_eq!(off_of(&t, "find"), None);
-    // with no start there is nothing to miss yet
-    let mut nowhere = env.clone();
-    nowhere.boat_fix = None;
-    assert!(!has(&Model::new().drawn(&nowhere), "nowind"));
-}
-
-#[test]
 fn a_motor_boat_needs_no_wind() {
     let env = motor(env_fc(Vec::new()));
     let mut m = Model::new();
     set_to(&mut m, &env);
     let t = m.drawn(&env);
-    assert!(!has(&t, "nowind"));
+    assert!(!has(&t, "fclack"));
     assert_eq!(detail(&t, "settings", "wind"), "No wind");
     assert_eq!(wind_of(&m, &env), WindSpec::None);
     open(&mut m, &env, "wind");
