@@ -562,6 +562,8 @@ impl Job<'_, '_> {
                 most
             };
             seen.over = false;
+            // points are numbered afresh
+            seen.best = None;
             let found = search(
                 self.motion,
                 hint,
@@ -897,9 +899,9 @@ impl Job<'_, '_> {
                         shut_at(&mut shut, at, SHUT_NM, [self.start, self.target]);
                     }
                     // sketch again: the charts there are read now, and may
-                    // say that water does not pass
+                    // say that water does not pass. A strip that more room
+                    // did not help is not widened again.
                     sketch = None;
-                    narrower = None;
                 }
                 Err(Unproved::NotSailable { at, .. }) => {
                     tally.not_sailable += 1;

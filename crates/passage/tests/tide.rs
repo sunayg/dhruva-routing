@@ -120,3 +120,29 @@ fn tide_stays_in_budget() {
     sound(&req, &sky, &charts, &out);
     assert!(out.work.peak_bytes < 128 << 20);
 }
+
+/// A budget too small for the fine steps: coarser ones, not "too big".
+#[test]
+fn a_search_over_its_points_goes_coarser() {
+    let mut charts = TestCharts::open();
+    charts.coast = true;
+    let sky = Tide {
+        current_kn: 2.0,
+        set_deg: 160.0,
+        swing_deg: 30.0,
+        hours: 120.0,
+        ..Tide::still(160.0, 13.0)
+    };
+    let mut req = Request::new(ll(18.8, 72.4), ll(16.4, 72.9), T0, tidal_boat());
+    // room for some 24,000 points at a time; the fine steps want 80,000
+    req.budget_bytes = 16 << 20;
+    let (out, tally, s) = go(&req, &sky, &charts);
+    println!(
+        "{:.2} h, {} points, {} MiB, {s:.1} s {tally:?}",
+        hours(&out, T0),
+        out.work.candidates,
+        out.work.peak_bytes >> 20,
+    );
+    sound(&req, &sky, &charts, &out);
+    assert!(hours(&out, T0) < 1.03 * 27.35);
+}
