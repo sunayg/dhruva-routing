@@ -252,7 +252,7 @@ fn the_plan_and_the_list_name_the_model_and_the_file() {
     let end = T0 + 40 * H;
     assert_eq!(
         detail(&t, "settings", "wind"),
-        format!("NCEP GFS, {LONG}, <age {age}>, ends, <{end}>")
+        format!("GFS, {LONG}, <age {age}>, ends, <{end}>")
     );
     open(&mut m, &env, "wind");
     let t = m.drawn(&env);
@@ -261,7 +261,7 @@ fn the_plan_and_the_list_name_the_model_and_the_file() {
     // another's forecast is as before
     assert_eq!(
         titles,
-        ["NCEP GFS", "biscay.grb2", "GFS 0.25° 21Z", "Set by hand"]
+        ["GFS", "biscay.grb2", "GFS 0.25° 21Z", "Set by hand"]
     );
     assert_eq!(
         detail(&t, "winds", "field:fld-file-b"),

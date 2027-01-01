@@ -286,3 +286,11 @@ fn no_way_with_no_distance_off_names_none() {
         "No way found to Roscoff. The routes tried crossed land or shallow water."
     );
 }
+
+#[test]
+fn a_files_model_is_named_as_the_others_are() {
+    use routing_plugin::text::short_model;
+    assert_eq!(short_model("NCEP GFS"), "GFS");
+    assert_eq!(short_model("NCEP"), "NCEP");
+    assert_eq!(short_model("ICON · DWD"), "ICON");
+}

@@ -785,7 +785,9 @@ pub fn hours_min(h: i64, m: i64) -> String {
 /// The model's own name: a source may go on, after " · ", with who made it,
 /// its licence and who served it. A page that uses it says those in full.
 pub fn short_model(source: &str) -> &str {
-    source.split(" · ").next().unwrap_or(source)
+    let model = source.split(" · ").next().unwrap_or(source);
+    // a file names the centre too; sailors know the model
+    model.strip_prefix("NCEP ").unwrap_or(model)
 }
 /// "ICON 06Z": the model and the hour of the run.
 pub fn forecast_name(model: &str, hour: i64) -> String {
