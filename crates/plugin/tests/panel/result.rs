@@ -41,7 +41,7 @@ pub(super) fn env_of(n: i64) -> Env {
 }
 
 /// One route, changed by `f`.
-fn env_one(f: impl FnOnce(&mut Found)) -> Env {
+pub(super) fn env_one(f: impl FnOnce(&mut Found)) -> Env {
     let mut env = ready_env();
     let mut r = found(result_summary(), T0, 7);
     f(&mut r);

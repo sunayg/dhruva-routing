@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- The time slider runs from leaving to arriving of the picked route, and a
+  click on the route moves it there (needs a newer Dhruva).
 - A sailing boat can use its motor in light wind: **Use motor** on Your boat.
   The route's page says how long it is **Under motor**, and marks those legs.
 - Fixed: comparing routes could leave the panel stuck, and blank after a
