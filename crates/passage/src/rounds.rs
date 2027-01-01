@@ -4,7 +4,7 @@
 //! round it, and prove the result. What the proof refuses is shut, and a new
 //! round starts.
 
-use crate::search::{GRID_TRUE, LOOK_CLOSE_NM, LOOK_NM, STRONG_KN, last_covered_ms};
+use crate::search::{GRID_TRUE, LOOK_CLOSE_NM, LOOK_NM, OVER_COST, STRONG_KN, last_covered_ms};
 use crate::{
     Arrivals, BlockCache, Chart, Found, Hint, HintClear, HintGrid, Judge, KeptBlocks, LegSays,
     Steps, Stop, Strip, Track, Unproved, Verdict, Watch, fronts,
@@ -573,6 +573,14 @@ enum End_ {
     },
 }
 
+/// When a route arrives, with each hour over a limit counted as the search
+/// counts it.
+fn weighed_ms(proved: &Proved) -> i64 {
+    let over_s: f64 = proved.legs().iter().map(|l| l.sailed.over_s).sum();
+    let more_ms = (OVER_COST * over_s * 1000.0) as i64;
+    proved.arrival_ms().saturating_add(more_ms)
+}
+
 impl End_ {
     /// Stopped by the forecast's end.
     fn unfinished(&self) -> bool {
@@ -590,7 +598,7 @@ impl End_ {
     /// Is this answer better than `first`, which was found before?
     fn beats(&self, first: &End_) -> bool {
         match (self, first) {
-            (End_::Proved(now), End_::Proved(was)) => now.arrival_ms() < was.arrival_ms(),
+            (End_::Proved(now), End_::Proved(was)) => weighed_ms(now) < weighed_ms(was),
             (End_::Proved(_), _) => true,
             (_, End_::Proved(_)) => false,
             (End_::Part(_, short), End_::Part(_, was)) => short < was,
@@ -605,6 +613,16 @@ const NONE: End_ = End_::No {
     forecast_ended: false,
     no_answer: false,
 };
+
+/// The answer, when a better one than `spare` was looked for.
+fn settled(end: Result<End_, Stop>, spare: Option<End_>) -> Result<End_, Stop> {
+    match (end, spare) {
+        (Ok(end), Some(first)) if !end.beats(&first) => Ok(first),
+        // that came to nothing, and the first is proved
+        (Err(Stop::TooBig { .. } | Stop::NoAnswer), Some(first)) => Ok(first),
+        (end, _) => end,
+    }
+}
 
 /// What stays the same through the rounds.
 struct Job<'a, 'm> {
@@ -920,11 +938,8 @@ impl Job<'_, '_> {
 
     fn rounds(&self, chart: &mut Chart, seen: &mut Seen, tally: &mut Tally) -> Result<End_, Stop> {
         let mut spare = None;
-        let end = self.rounds_with(chart, seen, tally, &mut spare)?;
-        Ok(match spare {
-            Some(first) if !end.beats(&first) => first,
-            _ => end,
-        })
+        let end = self.rounds_with(chart, seen, tally, &mut spare);
+        settled(end, spare)
     }
 
     /// The rounds. `spare` is a proved answer that may be bettered: what
@@ -1227,9 +1242,10 @@ impl Job<'_, '_> {
 /// which is where it ends. One that never crosses so (tacks that came at
 /// the line from beyond it) is shut on its last leg.
 fn ended(line: Option<&LineGeom>, cut_short: bool, mended: Mended) -> Mended {
-    let (Some(line), Mended::Route(points)) = (line, &mended) else {
+    let (Some(line), Mended::Route(points) | Mended::Cut(points)) = (line, &mended) else {
         return mended;
     };
+    let cut_short = cut_short || matches!(mended, Mended::Cut(_));
     let mut points = points.clone();
     let first = points
         .windows(2)
@@ -1767,5 +1783,73 @@ mod tests {
         for s in &shut {
             assert!(gc_distance_nm(s.at, a) > s.nm && gc_distance_nm(s.at, b) > s.nm);
         }
+    }
+
+    /// A steady wind from the north.
+    struct North;
+
+    impl Weather for North {
+        fn wind(&self, _: LatLon, _: i64) -> Option<(f64, f64)> {
+            Some((0.0, -7.0))
+        }
+        fn current(&self, _: LatLon, _: i64) -> Option<(f64, f64)> {
+            None
+        }
+        fn waves(&self, _: LatLon, _: i64) -> Option<isochrone::weather::Waves> {
+            None
+        }
+        fn covers(&self, _: i64, _: bool) -> Coverage {
+            Coverage::Covered
+        }
+    }
+
+    /// A route east that arrives the later the longer it is, all of it over
+    /// the limit or none.
+    fn proved(lon_deg: f64, over: bool) -> End_ {
+        let bytes = include_bytes!("../../../testdata/polars/cruiser-35ft.pol");
+        let mut cfg = Config::new_route_defaults(BoatModel::Sail(polar::Boat {
+            polars: vec![polar::Polar::open_bytes("cruiser-35ft.pol", bytes).unwrap()],
+        }));
+        cfg.max_true_wind_kn = if over { 10.0 } else { 30.0 };
+        let motion = Motion::new(&cfg, &North, Limits::Counted);
+        let options = CheckOptions {
+            min_depth_m: 0.0,
+            clearance_m: 0.0,
+        };
+        let mut chart = Chart::new(&isochrone::hazards::NoHazards, options, false);
+        let ll = |lon_deg| LatLon {
+            lat_deg: 15.0,
+            lon_deg,
+        };
+        let way = prove(&[ll(65.0), ll(lon_deg)], 0, &motion, &mut chart);
+        End_::Proved(Box::new(way.expect("a beam reach")))
+    }
+
+    fn arrival(end: Result<End_, Stop>) -> i64 {
+        match end {
+            Ok(End_::Proved(p)) => p.arrival_ms(),
+            _ => panic!("no route"),
+        }
+    }
+
+    #[test]
+    fn a_proved_route_outlives_the_search_for_a_better_one() {
+        let was = arrival(Ok(proved(65.5, false)));
+        let big = Stop::TooBig {
+            needed_bytes: 2,
+            limit_bytes: 1,
+        };
+        for stop in [big, Stop::NoAnswer] {
+            assert_eq!(arrival(settled(Err(stop), Some(proved(65.5, false)))), was);
+        }
+        assert_eq!(arrival(settled(Ok(NONE), Some(proved(65.5, false)))), was);
+        // but a stop is a stop
+        let stopped = settled(Err(Stop::Cancelled), Some(proved(65.5, false)));
+        assert!(matches!(stopped, Err(Stop::Cancelled)));
+        // the sooner is taken, unless it is long over a limit
+        let sooner = proved(65.4, false);
+        assert!(arrival(settled(Ok(sooner), Some(proved(65.5, false)))) < was);
+        let over = proved(65.4, true);
+        assert_eq!(arrival(settled(Ok(over), Some(proved(65.5, false)))), was);
     }
 }

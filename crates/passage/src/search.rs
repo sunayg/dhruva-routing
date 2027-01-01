@@ -285,7 +285,7 @@ const LEAST_KN: f64 = 0.3;
 /// A step takes no longer than this, unless that cuts it by over a quarter.
 const LONGEST_STEP_H: f64 = 3.0;
 /// Each second over a limit costs this many more.
-const OVER_COST: f64 = 5.0;
+pub(crate) const OVER_COST: f64 = 5.0;
 /// The grid's distances run up to this much long.
 pub(crate) const GRID_TRUE: f64 = 0.97;
 /// A shape near by cuts the cells no smaller than for a step of this, nm.

@@ -266,6 +266,46 @@ fn a_shut_stretch_starts_a_new_round() {
     }
 }
 
+/// [`Bands`], with a forecast of two hours.
+struct ShortBands;
+
+impl Weather for ShortBands {
+    fn wind(&self, at: LatLon, t_ms: i64) -> Option<(f64, f64)> {
+        Bands.wind(at, t_ms)
+    }
+    fn current(&self, _: LatLon, _: i64) -> Option<(f64, f64)> {
+        None
+    }
+    fn waves(&self, _: LatLon, _: i64) -> Option<Waves> {
+        None
+    }
+    fn covers(&self, t_ms: i64, _: bool) -> Coverage {
+        if t_ms <= T0 + 7_200_000 {
+            Coverage::Covered
+        } else {
+            Coverage::After
+        }
+    }
+}
+
+/// A gale on the way is a gale, however soon the forecast ends after it.
+#[test]
+fn a_limit_near_the_forecasts_end_is_not_its_end() {
+    let b = ll(15.0, 68.4);
+    let charts = TestCharts::open();
+    let mut chart = chart(&charts);
+    let mut cfg = boat();
+    cfg.max_true_wind_kn = 30.0;
+    let motion = Motion::new(&cfg, &ShortBands, Limits::Walls);
+    let mended = mend(&[A, b], T0, &motion, &mut chart).unwrap();
+    assert!(matches!(mended, Mended::Shut { .. }), "{mended:?}");
+    // with no limit in the way the forecast's end is what stops it
+    cfg.max_true_wind_kn = 60.0;
+    let motion = Motion::new(&cfg, &ShortBands, Limits::Walls);
+    let mended = mend(&[A, b], T0, &motion, &mut chart).unwrap();
+    assert!(matches!(mended, Mended::Cut(_)), "{mended:?}");
+}
+
 /// A whole trip straight into or away from the wind: how many of its points
 /// are tacks or gybes, each leg proved again.
 fn turns(wind_from_deg: f64, tack_s: f64, gybe_s: f64) -> usize {

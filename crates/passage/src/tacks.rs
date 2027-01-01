@@ -8,7 +8,7 @@ use crate::search::last_covered_ms;
 use crate::{Chart, LegSays, Stop, Track};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use isochrone::hazards::{Segment, SegmentClass};
-use isochrone::motion::{Helm, Motion};
+use isochrone::motion::{Helm, Motion, Refusal};
 use libm::{cos, sin};
 
 /// The equal boards tried; `None`: each goes on until the chart or the other
@@ -338,7 +338,9 @@ pub(crate) fn mend_watched(
         };
         let shut = Mended::Shut { from: at, to };
         if !stuck.tackable {
-            return Ok(if later(time_ms, at, to) > covered_ms {
+            // (a limit is not the forecast's end, even close to it)
+            let ends = matches!(stuck.why, None | Some(Refusal::NoWind));
+            return Ok(if ends && later(time_ms, at, to) > covered_ms {
                 out.push(to);
                 Mended::Cut(out)
             } else {
