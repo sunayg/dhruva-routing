@@ -2,6 +2,7 @@
 //! The last pass, and the only way to a found route: the very legs that will
 //! be shown are sailed in 5-minute slices and then checked by the charts.
 
+use crate::anchor::{Wait, leaves};
 use crate::{Chart, Stop};
 use isochrone::geo::{LatLon, gc_destination, gc_inverse};
 use isochrone::hazards::{Segment, SegmentClass};
@@ -11,6 +12,8 @@ use isochrone::weather::Coverage;
 /// No two points of a route are farther apart in time than this, ms.
 const LONGEST_MS: i64 = 3_600_000;
 const SLICE_S: f64 = 300.0;
+/// The weather of a wait is looked at this often, ms.
+const LOOK_MS: i64 = 900_000;
 /// Legs in one call of the charts.
 const BATCH: usize = 10_000;
 /// No route has more legs than this.
@@ -22,6 +25,18 @@ pub struct Proved {
     points: Vec<LatLon>,
     legs: Vec<ProvedLeg>,
     checked: bool,
+    depart_ms: i64,
+    waits: Vec<Wait>,
+    wait_seas: WaitSeas,
+}
+
+/// The weather of the waits.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct WaitSeas {
+    /// The most wind, kn, and when.
+    pub top_wind: Option<(f64, i64)>,
+    pub max_hs_m: Option<f64>,
+    pub waves_missing: bool,
 }
 
 /// One leg of a [`Proved`] route.
@@ -51,6 +66,20 @@ impl Proved {
         self.legs.last().map_or(0, |l| l.sailed.arrival_ms)
     }
 
+    /// Where it lies at anchor: at a point of [`Proved::points`], until the
+    /// leg from it starts.
+    pub fn waits(&self) -> &[Wait] {
+        &self.waits
+    }
+
+    pub(crate) fn depart_ms(&self) -> i64 {
+        self.depart_ms
+    }
+
+    pub(crate) fn wait_seas(&self) -> WaitSeas {
+        self.wait_seas
+    }
+
     /// Did the charts check it? `false` only where they check nothing.
     pub fn checked(&self) -> bool {
         self.checked
@@ -74,6 +103,10 @@ pub enum Unproved {
     NotSailable {
         at: LatLon,
         leg: usize,
+    },
+    /// No wait here: the water, or the weather of that time.
+    NoAnchor {
+        at: LatLon,
     },
     Stop(Stop),
 }
@@ -198,10 +231,54 @@ pub(crate) fn arrival_watched(
     Ok(Some(time_ms))
 }
 
+/// May the boat lie at `at` from `from_ms` to `to_ms`, as far as the weather
+/// goes?
+fn lie(
+    motion: &Motion,
+    at: LatLon,
+    (from_ms, to_ms): (i64, i64),
+    seas: &mut WaitSeas,
+) -> Result<(), Unproved> {
+    let mut t = from_ms;
+    loop {
+        if motion.covers(t) != Coverage::Covered {
+            return Err(Unproved::NoAnchor { at });
+        }
+        let sea = match motion.look(at, t) {
+            Ok(sea) if !sea.over => sea,
+            _ => return Err(Unproved::NoAnchor { at }),
+        };
+        if seas.top_wind.is_none_or(|(kn, _)| sea.tws_kn > kn) {
+            seas.top_wind = Some((sea.tws_kn, t));
+        }
+        match sea.hs_m {
+            Some(h) => seas.max_hs_m = Some(seas.max_hs_m.map_or(h, |m| m.max(h))),
+            None => seas.waves_missing = true,
+        }
+        if t >= to_ms {
+            return Ok(());
+        }
+        t = t.saturating_add(LOOK_MS).min(to_ms);
+    }
+}
+
 /// Sail `points` leaving at `depart_ms`, cutting legs longer than an hour,
 /// and have the charts check the legs that come of it.
 pub fn prove(
     points: &[LatLon],
+    depart_ms: i64,
+    motion: &Motion,
+    chart: &mut Chart,
+) -> Result<Proved, Unproved> {
+    prove_with(points, &[], None, depart_ms, motion, chart)
+}
+
+/// [`prove`], with waits at anchor at some of `points`, in water no deeper
+/// than `deepest_m`. A wait under half an hour, or at the last point, is none.
+pub fn prove_with(
+    points: &[LatLon],
+    waits: &[Wait],
+    deepest_m: Option<f64>,
     depart_ms: i64,
     motion: &Motion,
     chart: &mut Chart,
@@ -222,8 +299,25 @@ pub fn prove(
     let mut legs: Vec<ProvedLeg> = Vec::new();
     let mut time_ms = depart_ms;
     let mut helm = NO_HELM;
-    for &to in &points[1..] {
+    let mut stays = Vec::new();
+    let mut wait_seas = WaitSeas::default();
+    for (i, &to) in points.iter().enumerate().skip(1) {
         let from = out[out.len() - 1];
+        if let Some(leave_ms) = leaves(waits, i - 1, time_ms) {
+            lie(motion, from, (time_ms, leave_ms), &mut wait_seas)?;
+            let held = match deepest_m {
+                Some(m) => chart.anchorage(from, m).map_err(Unproved::Stop)?,
+                None => false,
+            };
+            if !held {
+                return Err(Unproved::NoAnchor { at: from });
+            }
+            stays.push(Wait {
+                point: out.len() - 1,
+                leave_ms,
+            });
+            (time_ms, helm) = (leave_ms, NO_HELM);
+        }
         let sailed = sail(motion, from, wrapped(to), time_ms, helm)
             .map_err(|stuck| bad(stuck.at, legs.len() + stuck.done))?;
         if legs.len() + sailed.parts.len() > MOST_LEGS {
@@ -282,5 +376,8 @@ pub fn prove(
         points: out,
         legs,
         checked,
+        depart_ms,
+        waits: stays,
+        wait_seas,
     })
 }

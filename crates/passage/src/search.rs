@@ -9,10 +9,12 @@
 //! [`HintGrid`] only as a guide.
 
 use crate::Stop;
+use crate::anchor::Wait;
 use crate::hint::{Hint, HintGrid};
 use crate::proof::sail;
 use isochrone::end_line::{End, LineGeom};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
+use isochrone::hazards::Segment;
 use isochrone::motion::{Helm, Made, Motion, Refusal, Sea};
 use isochrone::weather::Coverage;
 use std::cmp::Reverse;
@@ -26,6 +28,8 @@ pub struct Track {
     pub arrival_ms: i64,
     /// Time so far, with the penalty for hours over a limit.
     pub cost_s: f64,
+    /// Where it lies at anchor on the way, in order.
+    pub waits: Vec<Wait>,
 }
 
 /// What may be sailed.
@@ -34,10 +38,27 @@ pub trait Judge {
     fn maybe(&mut self, from: LatLon, to: LatLon) -> bool;
     /// Asked only when the point is taken.
     fn sure(&mut self, from: LatLon, to: LatLon) -> Verdict;
+    /// Would [`Judge::sure`] have to ask for this leg alone? With `read`
+    /// false nothing is read to find out.
+    fn asks(&mut self, _from: LatLon, _to: LatLon, _read: bool) -> bool {
+        false
+    }
+    /// Ask for many such legs at once, ahead of [`Judge::sure`].
+    fn ask_all(&mut self, _legs: &[Segment]) {}
     /// Cheap and exact: a shape forbids the leg
     /// ([`isochrone::hazards::Hazards::keeps_out`]), so a shorter step may
     /// do where this one does not.
     fn keeps_out(&mut self, _from: LatLon, _to: LatLon) -> bool {
+        false
+    }
+    /// Is this water that only the exact check can open, as in a narrow
+    /// channel? Nothing is read to find out.
+    fn tight(&mut self, _at: LatLon) -> bool {
+        false
+    }
+    /// May the boat be tried at anchor here? Asked only where
+    /// [`Steps::anchor_deepest_m`] is set.
+    fn may_anchor(&mut self, _at: LatLon) -> bool {
         false
     }
 }
@@ -88,10 +109,17 @@ pub struct Steps {
     /// Within this far of the start and the goal the steps stay as short as
     /// a harbour mouth asks, nm; 0 for no such care.
     pub harbour_nm: f64,
+    /// The step where the charts leave the water in doubt ([`Judge::tight`]),
+    /// nm, for a channel narrower than the other steps' cells; 0 for none.
+    pub tight_nm: f64,
     /// Strict steps are sailed just as the proof will sail them, in weak
     /// current too: slower, but where the wind turns a lot the way found is
     /// sooner in truth.
     pub exact: bool,
+    /// The boat may wait at anchor, in water no deeper than this, m.
+    pub anchor_deepest_m: Option<f64>,
+    /// Only a way whose score is under this is wanted, s.
+    pub before_s: f64,
 }
 
 /// [`Steps::look_nm`], and what it is cut to once a limit has refused a leg
@@ -115,7 +143,10 @@ impl Steps {
             current_kn,
             look_nm: LOOK_NM,
             harbour_nm: 0.0,
+            tight_nm: 0.0,
             exact: false,
+            anchor_deepest_m: None,
+            before_s: f64::INFINITY,
         }
     }
 
@@ -146,7 +177,10 @@ impl Steps {
             current_kn,
             look_nm: LOOK_NM,
             harbour_nm: 0.0,
+            tight_nm: 0.0,
             exact: false,
+            anchor_deepest_m: None,
+            before_s: f64::INFINITY,
         }
     }
 }
@@ -275,6 +309,8 @@ fn wrap_180(deg: f64) -> f64 {
 const CALM_KN: f64 = 1.0;
 /// The part of an hour a point is kept for in strong current, s.
 const BUCKET_S: f32 = 3600.0;
+/// How long one wait at anchor is in the search, s; more follow each other.
+const WAIT_S: f64 = 3600.0;
 /// The step in and round a harbour, nm: its cells are half as wide, about
 /// 60 m, which a mouth with a clearance kept off both sides still holds.
 const HARBOUR_STEP_NM: f64 = 0.08;
@@ -312,14 +348,25 @@ struct Point {
     /// The sail plan, [`NO_POLAR`] if none.
     polar: u8,
     at_goal: bool,
-    /// The current here is [`STRONG_KN`] or more.
-    strong: bool,
+    /// [`STRONG`], [`WAIT`] and [`WAITED`]: one byte, as there are many points.
+    marks: u8,
+}
+
+/// The current here is [`STRONG_KN`] or more.
+const STRONG: u8 = 1;
+/// This point is a wait at anchor at its parent's place.
+const WAIT: u8 = 2;
+/// It, or a point before it, waited.
+const WAITED: u8 = 4;
+
+fn strong(current_kn: f64) -> u8 {
+    if current_kn >= STRONG_KN { STRONG } else { 0 }
 }
 
 const NO_POLAR: u8 = u8::MAX;
 const NO_PARENT: u32 = u32::MAX;
 const POINT_BYTES: u64 = size_of::<Point>() as u64;
-const _: () = assert!(size_of::<Point>() <= 40);
+const _: () = assert!(size_of::<Point>() <= 28);
 
 impl Point {
     fn at(&self) -> LatLon {
@@ -327,6 +374,10 @@ impl Point {
             lat_deg: f64::from(self.lat),
             lon_deg: f64::from(self.lon),
         }
+    }
+
+    fn is(&self, marks: u8) -> bool {
+        self.marks & marks != 0
     }
 
     fn helm(&self) -> Helm {
@@ -562,6 +613,7 @@ fn of_the_boat(why: Refusal) -> bool {
 
 impl Sailor<'_, '_> {
     fn refuse(&mut self, why: Refusal) {
+        crate::trace::count(|| format!("boat {why:?}"));
         self.refused |= of_the_boat(why);
         self.over_limit |= why == Refusal::OverLimit;
     }
@@ -603,6 +655,24 @@ impl Sailor<'_, '_> {
         } else {
             Err(Refusal::NoSpeed)
         }
+    }
+
+    /// Is the weather within the limits at a place for the wait from `t_s`?
+    fn may_lie(&mut self, at: LatLon, t_s: f64) -> bool {
+        [0.0, WAIT_S / 2.0, WAIT_S].iter().all(|&later| {
+            let t_ms = self.time_ms(t_s + later);
+            if self.motion.covers(t_ms) != Coverage::Covered {
+                self.forecast_ended = true;
+                return false;
+            }
+            match self.motion.look(at, t_ms) {
+                Ok(sea) => !sea.over,
+                Err(e) => {
+                    self.refuse(e);
+                    false
+                }
+            }
+        })
     }
 
     /// Sail one step from `from`, where `here` is the weather, `first` what
@@ -725,6 +795,45 @@ impl Sailor<'_, '_> {
     }
 }
 
+/// The most legs asked for in one call, and the most queued points looked at
+/// to gather them.
+const MOST_AHEAD: usize = 64;
+const MOST_LOOKED: usize = 256;
+
+/// The leg `first` needs the exact check: ask with it for the legs of the
+/// points next in the queue that need it too. The queue is left as it was
+/// (its order is total), so the search takes the same points.
+fn ask_ahead(cx: &Search, store: &mut Store, judge: &mut dyn Judge, first: Segment) {
+    let mut legs = vec![first];
+    let mut looked = Vec::new();
+    while legs.len() < MOST_AHEAD && looked.len() < MOST_LOOKED {
+        let Some(next) = store.queue.pop() else {
+            break;
+        };
+        looked.push(next);
+        let Reverse((_, n)) = next;
+        let point = store.points[n as usize];
+        if point.parent == NO_PARENT || point.is(WAIT) {
+            continue;
+        }
+        let taken = !point.at_goal
+            && store
+                .cells
+                .get(cx.key(&point))
+                .is_some_and(|s| s.best == TAKEN);
+        if taken {
+            continue;
+        }
+        let from = cx.place(&store.points, point.parent);
+        let to = cx.place(&store.points, n);
+        if judge.asks(from, to, false) {
+            legs.push(Segment { from, to });
+        }
+    }
+    store.queue.extend(looked);
+    judge.ask_all(&legs);
+}
+
 /// [`Steps`] made fit to use.
 fn sound(s: &Steps) -> Steps {
     let or = |v: f64, d: f64| if v.is_finite() && v > 0.0 { v } else { d };
@@ -741,7 +850,14 @@ fn sound(s: &Steps) -> Steps {
         },
         look_nm: or(s.look_nm, LOOK_NM),
         harbour_nm: or(s.harbour_nm, 0.0).min(20.0),
+        tight_nm: or(s.tight_nm, 0.0),
         exact: s.exact,
+        anchor_deepest_m: s.anchor_deepest_m,
+        before_s: if s.before_s.is_nan() {
+            f64::INFINITY
+        } else {
+            s.before_s
+        },
     }
 }
 
@@ -772,7 +888,17 @@ impl Search<'_> {
     }
 
     /// The step length from a place.
-    fn step_nm(&self, p: LatLon) -> f64 {
+    fn step_nm(&self, p: LatLon, judge: &mut dyn Judge) -> f64 {
+        let step = self.usual_step_nm(p);
+        let tight_nm = self.steps.tight_nm;
+        if tight_nm > 0.0 && tight_nm < step && judge.tight(p) {
+            tight_nm
+        } else {
+            step
+        }
+    }
+
+    fn usual_step_nm(&self, p: LatLon) -> f64 {
         let s = &self.steps;
         let open = (0.5 * self.hint.to_closed_nm(p)).clamp(s.near_land_nm, s.longest_nm);
         let near = |d: f64| (0.5 * d).max(s.shortest_nm);
@@ -793,8 +919,9 @@ impl Search<'_> {
         let middle_deg = (row + 0.5) * side_nm / 60.0;
         let wide = libm::cos(middle_deg.to_radians());
         let col = (f64::from(p.lon) * 60.0 * wide / side_nm).floor();
-        // where the water hardly moves, sooner is better there too
-        let hour = if p.strong {
+        // where the water hardly moves, sooner is better there too; not so
+        // for a boat that waited, which is there to be later
+        let hour = if p.is(STRONG | WAITED) {
             1 + (p.t_s / BUCKET_S) as u64
         } else {
             0
@@ -909,6 +1036,7 @@ pub fn search(
             depart_ms,
             arrival_ms: depart_ms,
             cost_s: 0.0,
+            waits: Vec::new(),
         });
     }
     let cx = Search {
@@ -969,7 +1097,7 @@ fn run(
         t_s: 0.0,
         pen_s: 0.0,
         parent: NO_PARENT,
-        step_nm: cx.step_nm(start) as f32,
+        step_nm: cx.step_nm(start, judge) as f32,
         side: match helm.twa_deg {
             Some(a) if a > 0.0 => 1,
             Some(a) if a < 0.0 => -1,
@@ -980,7 +1108,7 @@ fn run(
             .and_then(|p| u8::try_from(p).ok())
             .unwrap_or(NO_POLAR),
         at_goal: false,
-        strong: false,
+        marks: 0,
     };
     store.claim(cx.key(&first), 0.0, watch)?;
     store.push(first, 0.0, watch)?;
@@ -994,8 +1122,11 @@ fn run(
         if slot.is_some_and(|s| s.best == TAKEN) {
             continue;
         }
-        if point.parent != NO_PARENT {
+        if point.parent != NO_PARENT && !point.is(WAIT) {
             let from = cx.place(&store.points, point.parent);
+            if judge.asks(from, p, true) {
+                ask_ahead(cx, &mut store, judge, Segment { from, to: p });
+            }
             match judge.sure(from, p) {
                 Verdict::Open => {}
                 Verdict::Stop(stop) => return Err(stop),
@@ -1038,7 +1169,7 @@ fn run(
         if let Some(c) = cx.hint.cell(p) {
             taken_cells[c as usize / 64] |= 1 << (c % 64);
         }
-        if point.parent != NO_PARENT {
+        if point.parent != NO_PARENT && !point.is(WAIT) {
             let from = cx.place(&store.points, point.parent);
             let left_ms = sailor.time_ms(f64::from(store.points[point.parent as usize].t_s));
             watch.leg(from, left_ms, p, time_ms);
@@ -1047,13 +1178,34 @@ fn run(
             return Err(Stop::Cancelled);
         }
         watch.way(n, &|m| trace(cx, &store, m, depart_ms).points);
+        // before the calm check: at anchor no wind is needed
+        if cx.steps.anchor_deepest_m.is_some() && judge.may_anchor(p) && sailor.may_lie(p, t_s) {
+            let t_s = t_s + WAIT_S;
+            let speed = top_kn + sailor.current_kn.max(cx.steps.current_kn);
+            let f = (t_s + f64::from(point.pen_s) + to_go / speed * 3600.0) as f32;
+            let next = Point {
+                t_s: t_s as f32,
+                parent: n,
+                side: 0,
+                polar: NO_POLAR,
+                marks: point.marks | WAIT | WAITED,
+                ..point
+            };
+            if f.is_finite()
+                && f >= 0.0
+                && f64::from(f) < cx.steps.before_s
+                && store.claim(cx.key(&next), f, watch)?
+            {
+                store.push(next, f, watch)?;
+            }
+        }
         let Some(here) = sailor.look(p, t_s) else {
             continue;
         };
         let helm = point.helm();
         let step_nm = f64::from(point.step_nm);
         // cut short to go round a shape, here or on the way here
-        let cut = point.step_nm < cx.step_nm(p) as f32;
+        let cut = point.step_nm < cx.step_nm(p, judge) as f32;
 
         // one step from here, sailed and kept if it is the best for its cell
         let step_to = |sailor: &mut Sailor,
@@ -1092,11 +1244,12 @@ fn run(
                     lon: wrap_180(guess.lon_deg) as f32,
                     t_s: guess_s as f32,
                     step_nm: if cut {
-                        cx.step_nm(guess).min((2.0 * order.length_nm).max(SHAPE_NM))
+                        cx.step_nm(guess, judge)
+                            .min((2.0 * order.length_nm).max(SHAPE_NM))
                     } else {
-                        cx.step_nm(guess)
+                        cx.step_nm(guess, judge)
                     } as f32,
-                    strong: here.current_kn >= STRONG_KN,
+                    marks: (point.marks & WAITED) | strong(here.current_kn),
                     ..point
                 };
                 if cx.crosses(p, guess).is_none()
@@ -1176,7 +1329,7 @@ fn run(
             };
             let pen_s = f64::from(point.pen_s) + r.pen_s;
             let f = (r.t_s + pen_s + to_go_s) as f32;
-            if !(f.is_finite() && f >= 0.0) {
+            if !(f.is_finite() && f >= 0.0 && f64::from(f) < cx.steps.before_s) {
                 return Ok(());
             }
             let next = Point {
@@ -1189,7 +1342,7 @@ fn run(
                     0.0
                 } else {
                     // short steps keep to small cells too, and grow again
-                    let step = cx.step_nm(r.to);
+                    let step = cx.step_nm(r.to, judge);
                     if short {
                         step.min((2.0 * r.length_nm).max(SHAPE_NM)) as f32
                     } else {
@@ -1207,7 +1360,7 @@ fn run(
                     .and_then(|p| u8::try_from(p).ok())
                     .unwrap_or(point.polar),
                 at_goal,
-                strong: r.current_kn >= STRONG_KN,
+                marks: (point.marks & WAITED) | if r.current_kn >= STRONG_KN { STRONG } else { 0 },
             };
             if !at_goal {
                 let key = cx.key(&next);
@@ -1323,18 +1476,38 @@ pub(crate) fn last_covered_ms(motion: &Motion, from_ms: i64) -> i64 {
 /// The track that ends at point `n`.
 fn trace(cx: &Search, store: &Store, n: u32, depart_ms: i64) -> Track {
     let last = store.points[n as usize];
-    let mut points = Vec::new();
+    let time_ms = |t_s: f64| depart_ms.saturating_add((t_s * 1000.0).round() as i64);
+    let mut way = Vec::new();
     let mut i = n;
     while i != NO_PARENT {
-        points.push(cx.place(&store.points, i));
+        way.push(i);
         i = store.points[i as usize].parent;
     }
-    points.reverse();
+    let mut points: Vec<LatLon> = Vec::new();
+    let mut waits: Vec<Wait> = Vec::new();
+    for &i in way.iter().rev() {
+        let point = store.points[i as usize];
+        if !point.is(WAIT) {
+            points.push(cx.place(&store.points, i));
+            continue;
+        }
+        // waits one after another are one
+        let at = points.len() - 1;
+        let leave_ms = time_ms(f64::from(point.t_s));
+        match waits.last_mut() {
+            Some(w) if w.point == at => w.leave_ms = leave_ms,
+            _ => waits.push(Wait {
+                point: at,
+                leave_ms,
+            }),
+        }
+    }
     let t_s = f64::from(last.t_s);
     Track {
         points,
+        waits,
         depart_ms,
-        arrival_ms: depart_ms.saturating_add((t_s * 1000.0).round() as i64),
+        arrival_ms: time_ms(t_s),
         cost_s: t_s + f64::from(last.pen_s),
     }
 }

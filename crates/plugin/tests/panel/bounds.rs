@@ -4,7 +4,6 @@
 
 use super::*;
 use dhruva_plugin_testkit::protocol as host;
-use routing_plugin::panel::fit;
 use routing_plugin::probe::broken_tree;
 
 /// Two routes on which every note of the list is said at once.

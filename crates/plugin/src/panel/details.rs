@@ -2,7 +2,7 @@
 //! One route: when it arrives, whether the way was checked, and the rest.
 
 use super::*;
-use crate::job::{Over, WarningOut};
+use crate::job::{self, Over, WarningOut};
 use crate::routes::Found;
 use crate::way::Way;
 
@@ -91,10 +91,40 @@ fn figure(id: &str, title: &str, value: Cell) -> UiRow {
 }
 
 /// How long the legs with the motor on take. (A stay is no leg: the next
-/// one starts again at its place.)
+/// one starts again at its place. Nor is a wait at anchor.)
 fn motor_ms(s: &Summary) -> i64 {
-    let legs = s.route.windows(2).filter(|w| w[1].motor);
-    legs.map(|w| w[1].time_ms - w[0].time_ms).sum()
+    let legs = job::legs(&s.route).filter(|(_, _, b)| b.motor);
+    legs.map(|(_, a, b)| b.time_ms - a.time_ms).sum()
+}
+
+/// How long the route lies at anchor, all its waits together.
+fn anchor_ms(s: &Summary) -> i64 {
+    let waits = job::waits(&s.route);
+    waits.iter().map(|w| w.to_ms - w.from_ms).sum()
+}
+
+/// Each wait at anchor, from when to when, and once what to check. No depth:
+/// the charts say only where a depth area begins (10 to 20 m reads as 10).
+fn wait_rows(f: &Found) -> Vec<Node> {
+    let list: Vec<UiRow> = job::waits(&f.summary.route)
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let detail = vec![
+                Cell::Time(round_5_min(w.from_ms)),
+                words(text::ANCHOR_TO),
+                Cell::Time(round_5_min(w.to_ms)),
+            ];
+            pick_row(&format!("w{i}"), text::ANCHOR, detail, false)
+        })
+        .collect();
+    if list.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        facts("waits", "", list),
+        caption("anchorCheck", text::ANCHOR_CHECK),
+    ]
 }
 
 /// `leave`: say when it leaves too. The id is new for each route found, so
@@ -121,10 +151,16 @@ fn figures(f: &Found, leave: bool) -> Node {
             Cell::Number((s.distance_nm, Quantity::DistanceNm)),
         ),
     ];
+    // (named in the value: a folded panel shows the values alone)
     let motored = motor_ms(s);
     if motored > 0 {
-        let min = words(&text::duration(trip_min(0, motored)));
-        list.push(figure("motor", text::UNDER_MOTOR, min));
+        let min = words(&text::motor_for(trip_min(0, motored)));
+        list.push(figure("motor", "", min));
+    }
+    let anchored = anchor_ms(s);
+    if anchored > 0 {
+        let min = words(&text::anchor_mark(trip_min(0, anchored)));
+        list.push(figure("anchor", "", min));
     }
     // in the figures too: a low panel shows nothing else, and must not pass
     // the forecast's end off as an arrival
@@ -134,6 +170,15 @@ fn figures(f: &Found, leave: bool) -> Node {
             UiRow {
                 value: Some(words(&text::forecast_ends_short(nm))),
                 ..pick_row("stops", "", Vec::new(), true)
+            },
+        );
+    }
+    if !job::motor_needed(&s.route).is_empty() {
+        list.insert(
+            0,
+            UiRow {
+                value: Some(words(text::MOTOR_NEEDED)),
+                ..pick_row("needsMotor", "", Vec::new(), true)
             },
         );
     }
@@ -160,7 +205,7 @@ fn stops_at(s: &Summary) -> Option<Node> {
         .draft
         .points
         .iter()
-        .filter(|p| p.kind == "stop")
+        .filter(|p| p.kind == "stop" && !p.anchor)
         .take(MAX_STOP_ROWS)
         .enumerate()
         .map(|(i, p)| {
@@ -198,6 +243,22 @@ fn over_rows(s: &Summary, over: &Over) -> Vec<UiRow> {
         }
         was = w[1].over;
     }
+    start_rows("o", text::OVER_FROM, starts)
+}
+
+/// Where and when each stretch that needs the motor starts, and why.
+fn motor_needed_rows(s: &Summary) -> Vec<Node> {
+    let starts = job::motor_needed(&s.route);
+    if starts.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        facts("motorAt", "", start_rows("d", text::MOTOR_NEEDED, starts)),
+        caption("motorWhy", text::MOTOR_NEEDED_WHY),
+    ]
+}
+
+fn start_rows(id: &str, title: &str, starts: Vec<(Pos, i64)>) -> Vec<UiRow> {
     let row = |(i, (at, ms)): (usize, (Pos, i64))| {
         let at = Cell::Position(LatLon {
             lat_deg: at.lat_deg,
@@ -205,7 +266,7 @@ fn over_rows(s: &Summary, over: &Over) -> Vec<UiRow> {
         });
         UiRow {
             value: Some(Cell::Time(ms)),
-            ..pick_row(&format!("o{i}"), text::OVER_FROM, vec![at], false)
+            ..pick_row(&format!("{id}{i}"), title, vec![at], false)
         }
     };
     let most = MAX_STOP_ROWS;
@@ -256,7 +317,7 @@ fn wind_facts(f: &Found) -> Option<Node> {
 
 /// A row about every two hours: how the boat sails, the wind and its speed.
 /// A row stands for every leg up to the next one, so it says the depth is
-/// not known if that is so of any of them.
+/// not known if that is so of any of them. Each wait at anchor has its own.
 fn hour_rows(f: &Found) -> Vec<UiRow> {
     let s = &f.summary;
     let mut starts = Vec::new();
@@ -268,6 +329,7 @@ fn hour_rows(f: &Found) -> Vec<UiRow> {
         last = p.time_ms;
         starts.push(i);
     }
+    let waits = job::waits(&s.route);
     let motor = matches!(f.spec.boat, BoatSpec::Motor { .. });
     let mut out = Vec::new();
     for (k, &i) in starts.iter().enumerate().take(MAX_HOUR_ROWS) {
@@ -290,7 +352,7 @@ fn hour_rows(f: &Found) -> Vec<UiRow> {
             }
             _ => text::UNDER_WAY,
         };
-        let motored = s.route[i + 1..=to].iter().any(|q| q.motor);
+        let motored = s.route[i + 1..=to].iter().any(|q| q.motor && !q.anchored);
         let mut detail = vec![Cell::Time(p.time_ms)];
         if let Some(tws) = p.tws_kn.filter(|_| s.wind_looked_at) {
             detail.push(words(text::HOUR_WIND));
@@ -306,6 +368,23 @@ fn hour_rows(f: &Found) -> Vec<UiRow> {
             value: p.sog_kn.map(|v| Cell::Number((v, Quantity::SpeedKn))),
             ..pick_row(&format!("h{i}"), title, detail, unknown)
         });
+        // (times are in order, and a wait is never where a row starts)
+        let until = starts.get(k + 1).map_or(i64::MAX, |&n| s.route[n].time_ms);
+        for w in waits
+            .iter()
+            .filter(|w| (p.time_ms..until).contains(&w.from_ms))
+        {
+            let stay = words(&text::duration(trip_min(w.from_ms, w.to_ms)));
+            out.push(UiRow {
+                value: Some(stay),
+                ..pick_row(
+                    &format!("ha{}", w.from_ms),
+                    text::ANCHOR,
+                    vec![Cell::Time(w.from_ms)],
+                    false,
+                )
+            });
+        }
     }
     out
 }
@@ -335,6 +414,7 @@ impl Model {
         if let Some(over) = &s.over {
             c.push(facts("overat", "", over_rows(s, over)));
         }
+        c.extend(motor_needed_rows(s));
         // a way checked and clear is not a warning: small print, with no
         // sign or bold, which a status has
         let line = text::way_line(&s.way);
@@ -382,6 +462,7 @@ impl Model {
         for (i, line) in more.enumerate() {
             c.push(status(&format!("warn{i}"), Level::Warning, line));
         }
+        c.extend(wait_rows(f));
         c.extend(stops_at(s));
         c.extend(wind_facts(f));
         // the forecast's licence asks for it to be named

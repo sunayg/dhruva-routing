@@ -3,6 +3,7 @@
 
 use super::details::{arrives_dark, leaves_dark, newer_wind, short_of, top_wind};
 use super::*;
+use crate::job;
 use crate::routes::{Found, Tag};
 use crate::way::Way;
 
@@ -104,6 +105,9 @@ fn list_row(f: &Found, tag: Option<Tag>, shared: &Shared, other_limits: bool) ->
         say(text::OTHER_LIMITS);
     }
     let mut wrong: Vec<String> = s.over.iter().map(|o| o.line(&f.spec)).collect();
+    if !job::motor_needed(&s.route).is_empty() {
+        wrong.push(text::MOTOR_NEEDED.to_string());
+    }
     match short {
         Some(nm) => wrong.push(text::stops_short_of(nm)),
         None if s.way != Way::Clear => wrong.push(way_short(&s.way)),

@@ -656,7 +656,10 @@ fn spec_of(plan: &Plan, env: &Env) -> Option<RunSpec> {
         max_waves_m: None,
         tack_s: None,
         gybe_s: None,
+        downwind_deg: None,
+        needed_motor_kn: None,
         motor: None,
+        anchor: None,
     };
     env.limits.apply(&mut spec);
     env.boat_limits.apply(&mut spec);
@@ -755,10 +758,14 @@ pub struct Miss {
     pub message: String,
     /// The technical reason, shown only when asked for.
     pub detail: Option<String>,
+    /// Where, if it is one place.
+    pub at: Option<Pos>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum ProblemKind {
+    /// Only the motor gets through, here, and it is not to be used.
+    NeedsMotor(Option<Pos>),
     /// `land`: land or depth is what blocks it.
     NoWay {
         land: bool,
@@ -1341,6 +1348,7 @@ impl Model {
         let (text, kind) = match misses.first() {
             Some(m) => match m.status.as_str() {
                 "blocked" => (String::new(), ProblemKind::NoWay { land: true }),
+                "needs-motor" => (String::new(), ProblemKind::NeedsMotor(m.at)),
                 "no-way" => (String::new(), ProblemKind::NoWay { land: false }),
                 s => {
                     let kind = BadEnd::of(s).map_or(ProblemKind::Other, ProblemKind::BadEnd);
@@ -1449,6 +1457,7 @@ impl Model {
             }
         };
         let mut out = Vec::new();
+        let waits = route.map_or_else(Vec::new, |f| crate::job::waits(&f.summary.route));
         if let Some(at) = from {
             let (name, v) = (text::FROM.to_string(), env.verdict(at));
             out.push(place("from".into(), at, PluginSymbol::Dot, name, v));
@@ -1464,6 +1473,12 @@ impl Model {
                 let (id, v) = (format!("stop{i}"), env.verdict_at(r.kind, r.at));
                 out.push(place(id, r.at, PluginSymbol::Dot, name, v));
             }
+        }
+        // where the route waits at anchor, marked as a stop is
+        for (i, w) in waits.iter().enumerate() {
+            let name = text::anchor_mark(trip_min(w.from_ms, w.to_ms));
+            let id = format!("anchor{i}");
+            out.push(place(id, w.at, PluginSymbol::Dot, name, Verdict::Fine));
         }
         out
     }
@@ -1654,6 +1669,7 @@ impl Model {
             }
             ("edit", UiAction::Press) => self.view = View::Plan,
             ("limits", UiAction::Press) => self.view = View::Limits,
+            ("boat", UiAction::Press) => self.view = View::Boat,
             ("to", UiAction::SetPosition(p)) => {
                 self.plan.to = Some(pos(p.at));
                 self.plan.to_name = clean_name(p.name);

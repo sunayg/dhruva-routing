@@ -19,6 +19,11 @@ fn from_the_design(name: &str) -> bool {
             // the words of the marks and forecast design (§3)
             "ADD_WEATHER",
             "WEATHER_BUSY",
+            // the approved design of waiting at anchor
+            "ANCHOR_CHECK",
+            "MOTOR_NEEDED_WHY",
+            "ONLY_BY_MOTOR_HOW",
+            "NO_WIND_HERE",
             "ROUTES_FULL",
             "ON_LAND_PICK",
             "ON_LAND_MOVE",
@@ -272,4 +277,12 @@ fn the_wording_of_opened_files() {
     ] {
         assert_eq!(got, want);
     }
+}
+
+#[test]
+fn no_way_with_no_distance_off_names_none() {
+    assert_eq!(
+        routing_plugin::text::no_way_to("Roscoff", 0.0),
+        "No way found to Roscoff. The routes tried crossed land or shallow water."
+    );
 }

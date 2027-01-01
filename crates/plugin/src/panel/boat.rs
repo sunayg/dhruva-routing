@@ -2,7 +2,9 @@
 //! Your boat: a typical one, a motor boat or a polar file.
 
 use super::*;
-use crate::boat_limits::{MOTOR_BELOW_KN, MOTOR_KN, TURN_MIN, WAVES_M, WIND_KN};
+use crate::boat_limits::{
+    ANCHOR_DEPTH_M, DOWNWIND_DEG, MOTOR_BELOW_KN, MOTOR_KN, TURN_MIN, WAVES_M, WIND_KN,
+};
 use crate::typical::TYPICAL;
 
 const MOTOR: &str = "motor";
@@ -89,6 +91,13 @@ impl Model {
                     TURN_MIN,
                     Quantity::DurationMin,
                 ));
+                c.push(number(
+                    "downwindLimit",
+                    text::DOWNWIND_LIMIT,
+                    l.downwind_deg,
+                    DOWNWIND_DEG,
+                    Quantity::AngleRelDeg,
+                ));
                 c.push(limits_page::toggle("useMotor", text::USE_MOTOR, l.motor));
                 if l.motor {
                     c.push(number(
@@ -104,6 +113,16 @@ impl Model {
                         l.motor_kn,
                         MOTOR_KN,
                         Quantity::SpeedKn,
+                    ));
+                }
+                c.push(limits_page::toggle("useAnchor", text::USE_ANCHOR, l.anchor));
+                if l.anchor {
+                    c.push(number(
+                        "anchorDepth",
+                        text::ANCHOR_DEPTH,
+                        l.anchor_deepest_m,
+                        ANCHOR_DEPTH_M,
+                        Quantity::DepthM,
                     ));
                 }
             }
@@ -143,16 +162,21 @@ impl Model {
                     cruise_kn: self.motor_kn,
                 })]
             }
-            ("useMotor", UiAction::SetBool(on)) => {
+            ("useMotor" | "useAnchor", UiAction::SetBool(on)) => {
                 let Some(boat) = env.boats.chosen() else {
                     return Vec::new();
                 };
                 let mut l = env.boat_limits.of(&boat);
-                l.motor = on;
+                if id == "useMotor" {
+                    l.motor = on;
+                } else {
+                    l.anchor = on;
+                }
                 vec![Effect::SaveBoatLimits(boat, l)]
             }
             (
-                "mostWind" | "highestWaves" | "tackTime" | "gybeTime" | "motorBelow" | "motorKn",
+                "mostWind" | "highestWaves" | "tackTime" | "gybeTime" | "downwindLimit"
+                | "motorBelow" | "motorKn" | "anchorDepth",
                 UiAction::SetNumber(v),
             ) if v.is_finite() => {
                 let Some(boat) = env.boats.chosen() else {
@@ -163,8 +187,10 @@ impl Model {
                     "mostWind" => l.most_wind_kn = v,
                     "highestWaves" => l.highest_waves_m = v,
                     "tackTime" => l.tack_min = v,
+                    "downwindLimit" => l.downwind_deg = v,
                     "motorBelow" => l.motor_below_kn = v,
                     "motorKn" => l.motor_kn = v,
+                    "anchorDepth" => l.anchor_deepest_m = v,
                     _ => l.gybe_min = v,
                 }
                 vec![Effect::SaveBoatLimits(boat, l.held())]

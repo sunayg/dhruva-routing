@@ -265,6 +265,7 @@ fn a_sailing_boat_has_its_two_turn_times() {
     let all = ids(&t);
     let at = all.iter().position(|i| i == "highestWaves").unwrap();
     assert_eq!(all[at + 1..at + 3], ["tackTime", "gybeTime"]);
+    assert_eq!(all[at + 3], "downwindLimit");
     let fx = m.act(&env, "tackTime", UiAction::SetNumber(3.0));
     let [Effect::SaveBoatLimits(b, l)] = &fx[..] else {
         panic!("{fx:?}");
@@ -291,6 +292,7 @@ fn a_motor_boat_has_no_turn_times() {
     let t = on_the_page(&env).drawn(&env);
     assert!(find(&t, "highestWaves").is_some());
     assert!(find(&t, "tackTime").is_none() && find(&t, "gybeTime").is_none());
+    assert!(find(&t, "downwindLimit").is_none());
 }
 
 #[test]
@@ -299,7 +301,7 @@ fn a_sailing_boat_may_use_its_motor() {
     let mut m = on_the_page(&env);
     let t = m.drawn(&env);
     let all = ids(&t);
-    let at = all.iter().position(|i| i == "gybeTime").unwrap();
+    let at = all.iter().position(|i| i == "downwindLimit").unwrap();
     assert_eq!(all[at + 1], "useMotor");
     let UiKind::Toggle(s) = &find(&t, "useMotor").unwrap().kind else {
         panic!("a switch");

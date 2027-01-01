@@ -93,10 +93,15 @@ pub const MOST_WIND: &str = "Most wind";
 pub const HIGHEST_WAVES: &str = "Highest waves";
 pub const TACK_TIME: &str = "Time for a tack";
 pub const GYBE_TIME: &str = "Time for a gybe";
+/// The farthest off the wind a sailing boat is steered.
+pub const DOWNWIND_LIMIT: &str = "Downwind limit";
 /// A sailing boat's motor for light wind, on the boat page.
 pub const USE_MOTOR: &str = "Use motor";
 pub const MOTOR_BELOW: &str = "Motor when slower than";
 pub const MOTOR_SPEED: &str = "Speed under motor";
+/// A sailing boat's waits at anchor, on the boat page.
+pub const USE_ANCHOR: &str = "Use anchor";
+pub const ANCHOR_DEPTH: &str = "Deepest to anchor";
 
 // over the boat's limits (routing method design §6)
 /// On the chart button.
@@ -482,8 +487,26 @@ pub const ACROSS_WIND: &str = "Across the wind";
 pub const WIND_BEHIND: &str = "Wind behind";
 pub const UNDER_WAY: &str = "Under way";
 /// A route's time under motor, and the mark of a motored leg.
-pub const UNDER_MOTOR: &str = "Under motor";
 pub const MOTORED: &str = "Motor";
+/// A route's waits at anchor: their time, each one, and its mark.
+pub const ANCHOR: &str = "Anchor";
+pub const ANCHOR_TO: &str = "to";
+/// A stretch motored for the boat cannot sail it, and why.
+pub const MOTOR_NEEDED: &str = "Needs the motor";
+/// No route: the boat would have to motor, and is not to.
+pub fn only_by_motor(to: &str) -> String {
+    format!("No way to {to} under sail alone")
+}
+pub const ONLY_BY_MOTOR_HOW: &str = "Turn on Use motor, or change the Downwind limit.";
+pub const MOTOR_NEEDED_WHY: &str = "Can't be sailed in this wind and tide.";
+pub const ANCHOR_CHECK: &str = "Check the depth, the bottom and no-anchoring areas on the chart.";
+/// How long the route motors.
+pub fn motor_for(min: i64) -> String {
+    format!("{MOTORED} {}", duration(min))
+}
+pub fn anchor_mark(min: i64) -> String {
+    format!("Anchor {}", trip::thin::format_stay(min * 60))
+}
 pub const DEPTH_NOT_KNOWN: &str = "Depth not known";
 pub const FINDING_ROUTE: &str = "Finding route";
 pub fn percent(f: f32) -> String {
@@ -491,6 +514,9 @@ pub fn percent(f: f32) -> String {
 }
 pub const PICK_ANOTHER: &str = "Pick another place";
 pub fn no_way_to(to: &str, off_nm: f64) -> String {
+    if off_nm < 0.05 {
+        return format!("No way found to {to}. The routes tried crossed land or shallow water.");
+    }
     format!(
         "No way found to {to}. The routes tried came closer than {off_nm:.1} nm to land, or \
          into shallow water."
@@ -829,6 +855,9 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("USE_MOTOR", USE_MOTOR),
         c("MOTOR_BELOW", MOTOR_BELOW),
         c("MOTOR_SPEED", MOTOR_SPEED),
+        c("DOWNWIND_LIMIT", DOWNWIND_LIMIT),
+        c("USE_ANCHOR", USE_ANCHOR),
+        c("ANCHOR_DEPTH", ANCHOR_DEPTH),
         c("OVER_SHORT", OVER_SHORT),
         c("OVER_FROM", OVER_FROM),
         c("WAVES_NOT_CHECKED", WAVES_NOT_CHECKED),
@@ -983,8 +1012,15 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("ACROSS_WIND", ACROSS_WIND),
         c("WIND_BEHIND", WIND_BEHIND),
         c("UNDER_WAY", UNDER_WAY),
-        c("UNDER_MOTOR", UNDER_MOTOR),
         c("MOTORED", MOTORED),
+        c("ANCHOR", ANCHOR),
+        c("ANCHOR_TO", ANCHOR_TO),
+        c("ANCHOR_CHECK", ANCHOR_CHECK),
+        c("MOTOR_NEEDED", MOTOR_NEEDED),
+        c("MOTOR_NEEDED_WHY", MOTOR_NEEDED_WHY),
+        ("only_by_motor", only_by_motor("Roscoff")),
+        c("ONLY_BY_MOTOR_HOW", ONLY_BY_MOTOR_HOW),
+        ("anchor_mark", anchor_mark(240)),
         c("DEPTH_NOT_KNOWN", DEPTH_NOT_KNOWN),
         c("FINDING_ROUTE", FINDING_ROUTE),
         c("PICK_ANOTHER", PICK_ANOTHER),
