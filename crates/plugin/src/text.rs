@@ -240,6 +240,16 @@ pub fn file_too_big(name: &str) -> String {
     let mb = crate::opened::MAX_FILE_BYTES >> 20;
     format!("{name} is too big. {mb} MB is the most.")
 }
+pub fn file_too_much(name: &str) -> String {
+    format!("{name} holds too much. Try a smaller area or fewer days. {NOT_OPENED}")
+}
+pub fn file_not_saved(name: &str) -> String {
+    format!("{name} could not be saved. {NOT_OPENED}")
+}
+/// A file opened before, whose copy was found damaged.
+pub fn file_copy_damaged(name: &str) -> String {
+    format!("The kept copy of {name} is damaged. Open the file again.")
+}
 pub fn file_nothing_useful(name: &str) -> String {
     format!("{name} has no wind at 10 m, waves or currents. {NOT_OPENED}")
 }
@@ -249,13 +259,19 @@ pub fn file_no_room(name: &str) -> String {
 pub fn file_parts_unread(bad: usize, total: usize, name: &str) -> String {
     format!("{bad} of {total} parts of {name} can't be read.")
 }
-fn file_only(name: &str, what: &str, with_wind: bool) -> String {
-    let then = if with_wind {
+fn with_what(with_wind: bool) -> &'static str {
+    if with_wind {
         "Used with the wind you picked."
     } else {
         "Open one with wind too."
-    };
-    format!("{name} has only {what}. {then}")
+    }
+}
+fn file_only(name: &str, what: &str, with_wind: bool) -> String {
+    format!("{name} has only {what}. {}", with_what(with_wind))
+}
+pub fn file_waves_currents(name: &str, with_wind: bool) -> String {
+    let then = with_what(with_wind);
+    format!("{name} has waves and currents, but no wind. {then}")
 }
 pub fn file_only_waves(name: &str, with_wind: bool) -> String {
     file_only(name, "waves", with_wind)
@@ -1055,6 +1071,17 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         ("file_damaged", file_damaged("damaged.grb2")),
         ("file_ended", file_ended("last-week.grb2")),
         ("file_too_big", file_too_big("world.grb2")),
+        ("file_too_much", file_too_much("world.grb2")),
+        ("file_not_saved", file_not_saved("gfs.grb2")),
+        ("file_copy_damaged", file_copy_damaged("gfs.grb2")),
+        (
+            "file_waves_currents",
+            file_waves_currents("sea.grb2", false),
+        ),
+        (
+            "file_waves_currents_wind",
+            file_waves_currents("sea.grb2", true),
+        ),
         ("file_nothing_useful", file_nothing_useful("rain.grb2")),
         ("file_no_room", file_no_room("gfs.grb2")),
         ("file_parts_unread", file_parts_unread(3, 40, "gfs.grb2")),

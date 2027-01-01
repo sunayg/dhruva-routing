@@ -8,8 +8,8 @@ mod grib_build;
 use grib::grids::Quantity;
 use grib_build::{HOUR_MS, Msg, REF_MS, file};
 use routing_plugin::keep::{Files, MemFiles};
-use routing_plugin::opened::{MAX_FILE_BYTES, OpenedFiles, Refused};
-use std::cell::Cell;
+use routing_plugin::opened::{self, MAX_FILE_BYTES, NoRead, OpenedFiles, Refused};
+use std::cell::{Cell, RefCell};
 use std::io::Write;
 
 const NOW: i64 = REF_MS;
@@ -72,15 +72,23 @@ fn quantities(o: &OpenedFiles, id: &str) -> Vec<(Quantity, u8)> {
 
 /// What a person would see after a restart.
 fn reload(files: &dyn Files) -> Vec<(String, String, usize)> {
-    let o = OpenedFiles::load(files);
+    let mut o = OpenedFiles::load(files);
+    // every part read, as publishing would
+    let all: Vec<(String, usize)> = o
+        .list()
+        .iter()
+        .map(|f| (f.id.clone(), f.parts.len()))
+        .collect();
+    for (id, n) in all {
+        for i in 0..n {
+            if o.read(&id, i).is_err() {
+                break;
+            }
+        }
+    }
     o.list()
         .iter()
-        .map(|f| {
-            for i in 0..f.parts.len() {
-                assert!(o.read(&f.id, i).is_some(), "{} part {i}", f.name);
-            }
-            (f.id.clone(), f.name.clone(), f.parts.len())
-        })
+        .map(|f| (f.id.clone(), f.name.clone(), f.parts.len()))
         .collect()
 }
 
@@ -99,7 +107,7 @@ fn keeps_wind_waves_and_currents_and_nothing_else() {
             (Quantity::Current, 0)
         ]
     );
-    let f = o.get(&id).unwrap();
+    let f = o.get(&id).unwrap().clone();
     assert!(f.has_wind() && f.has_waves() && f.has_currents());
     assert_eq!(f.name, "all.grb2");
     // what the reader makes of centre 7, process 0
@@ -121,8 +129,9 @@ fn keeps_wind_waves_and_currents_and_nothing_else() {
     assert_eq!(read.values.len(), 2 * 2 * 6);
     // north row first
     assert_eq!(read.values[0], 4.0);
-    assert!(o.read(&id, f.parts.len()).is_none());
-    assert!(o.read("file-0", 0).is_none());
+    let n = f.parts.len();
+    assert_eq!(o.read(&id, n), Err(NoRead::NoSuch));
+    assert_eq!(o.read("file-0", 0), Err(NoRead::NoSuch));
     assert_eq!(reload(&files), [(id, "all.grb2".to_string(), 4)]);
 }
 
@@ -203,25 +212,87 @@ fn refused(bytes: Vec<u8>, now: i64) -> Refused {
 }
 
 #[test]
-fn too_big() {
+fn too_big_is_the_file_itself() {
     assert_eq!(refused(vec![0; MAX_FILE_BYTES + 1], NOW), Refused::TooBig);
     // the size is looked at first, not what is in it
     assert_eq!(refused(vec![0; MAX_FILE_BYTES], NOW), Refused::Damaged);
-    // small packed, too long unpacked
-    assert_eq!(refused(gzip(&vec![0; 65 << 20]), NOW), Refused::TooBig);
-    // more time steps than a field may have
+}
+
+#[test]
+fn a_packed_file_over_the_unpack_limit_holds_too_much() {
+    assert_eq!(refused(gzip(&vec![0; 65 << 20]), NOW), Refused::TooMuch);
+}
+
+/// Every message on one big grid that takes no room in the file.
+fn big(m: Vec<Msg>, ni: u32, nj: u32) -> Vec<u8> {
+    let step = 0.005;
+    let (south, north) = (40.0, 40.0 + step * f64::from(nj - 1));
+    let (west, east) = (-20.0, -20.0 + step * f64::from(ni - 1));
+    let m: Vec<Msg> = m
+        .into_iter()
+        .map(|mut m| {
+            m.step = step;
+            m.grid(ni, nj, south, west, north, east).constant(1.0)
+        })
+        .collect();
+    file(&m)
+}
+
+/// What the reader or the conversion itself says of a file it leaves out.
+fn reasons(bytes: &[u8]) -> Vec<String> {
+    let read = grib::read_file(bytes);
+    let mut skipped = Vec::new();
+    let _ = grib::grids::convert::<()>(read.fields, &mut skipped, |_| Ok(()));
+    let read = read.skipped.into_iter().map(|e| e.reason);
+    read.chain(skipped.into_iter().map(|s| s.reason)).collect()
+}
+
+/// A limit: the reader's own words still match, and the file is not opened.
+#[track_caller]
+fn too_much(bytes: Vec<u8>, said: fn(&str) -> bool) {
+    let all = reasons(&bytes);
+    assert!(all.iter().any(|r| said(r)), "{all:?}");
+    assert_eq!(refused(bytes, NOW), Refused::TooMuch);
+}
+
+#[test]
+fn more_time_steps_than_a_field_may_have() {
     let m: Vec<Msg> = (0..242).flat_map(wind).collect();
-    assert_eq!(refused(file(&m), NOW), Refused::TooBig);
-    // more values than the reader keeps at once, though each field alone
-    // would fit: never opened with the last steps missing
+    too_much(file(&m), opened::over_step_limit);
+}
+
+#[test]
+fn more_points_than_a_grid_may_have() {
+    too_much(big(vec![height(0)], 2001, 2001), opened::over_point_limit);
+}
+
+#[test]
+fn a_bigger_grid_than_the_reader_takes() {
+    too_much(big(vec![height(0)], 8000, 7000), opened::over_reader_grid);
+}
+
+#[test]
+fn a_field_over_its_size() {
+    let m: Vec<Msg> = (0..7).flat_map(wind).collect();
+    too_much(big(m, 1000, 1000), opened::over_field_size);
+}
+
+#[test]
+fn more_values_than_the_reader_keeps() {
+    // each field alone would fit: never opened with the last steps missing
     let mut m: Vec<Msg> = (0..2).flat_map(wind).collect();
     m.extend((0..2).flat_map(current));
     m.extend((0..5).map(height));
-    let m: Vec<Msg> = m
-        .into_iter()
-        .map(|m| m.grid(2000, 1000, 40.0, -10.0, 49.99, 9.99).constant(1.0))
-        .collect();
-    assert_eq!(refused(file(&m), NOW), Refused::TooBig);
+    too_much(big(m, 2000, 1000), opened::over_value_limit);
+}
+
+#[test]
+fn a_full_folder_is_known_by_the_sdks_words() {
+    use dhruva_plugin_sdk::dhruva::plugin::types::HostError;
+    for e in [HostError::NoRoom, HostError::Unavailable("no room".into())] {
+        let said = dhruva_plugin_sdk::storage::io_error(e).to_string();
+        assert!(opened::folder_full(&said), "{said}");
+    }
 }
 
 #[test]
@@ -413,15 +484,126 @@ fn a_damaged_field_file_drops_its_file_whole() {
 }
 
 #[test]
-fn a_field_damaged_after_the_load_is_not_read() {
+fn a_damaged_field_is_found_when_read_and_its_file_taken_out() {
     let files = two_kept();
-    let o = OpenedFiles::load(&files);
-    let id = o.list()[0].id.clone();
-    for name in files.names().iter().filter(|n| n.starts_with("opened/")) {
-        let d = spoil(&files.read(name).unwrap(), 1);
-        files.write(name, &d).unwrap();
+    let mut o = OpenedFiles::load(&files);
+    let (id, name) = (o.list()[0].id.clone(), o.list()[0].name.clone());
+    for n in field_files(&files) {
+        let d = spoil(&files.read(&n).unwrap(), 1);
+        files.write(&n, &d).unwrap();
     }
-    assert!(o.read(&id, 0).is_none());
+    // the same length: the start does not see it
+    assert_eq!(OpenedFiles::load(&files).list().len(), 2);
+    assert_eq!(o.read(&id, 0), Err(NoRead::Damaged(name)));
+    assert!(o.get(&id).is_none());
+    assert_eq!(o.read(&id, 0), Err(NoRead::NoSuch));
+    assert_eq!(OpenedFiles::load(&files).list().len(), 1);
+}
+
+#[test]
+fn the_start_reads_no_field() {
+    let mem = two_kept();
+    let spy = Flaky::new(&mem);
+    let o = OpenedFiles::load(&spy);
+    assert_eq!(o.list().len(), 2);
+    let read = spy.reads.borrow();
+    assert!(read.iter().all(|n| !n.starts_with("opened/")), "{read:?}");
+}
+
+// ---- reads that fail for now
+
+/// Reads (and the listing) that the host cannot do just now.
+struct Flaky<'a> {
+    inner: &'a MemFiles,
+    why: &'static str,
+    /// Names starting with this cannot be read.
+    busy: Option<&'static str>,
+    no_list: bool,
+    reads: RefCell<Vec<String>>,
+}
+
+impl<'a> Flaky<'a> {
+    fn new(inner: &'a MemFiles) -> Flaky<'a> {
+        Flaky {
+            inner,
+            why: "the engine is busy with files",
+            busy: None,
+            no_list: false,
+            reads: RefCell::default(),
+        }
+    }
+}
+
+impl Files for Flaky<'_> {
+    fn read(&self, name: &str) -> Result<Vec<u8>, String> {
+        self.reads.borrow_mut().push(name.to_string());
+        if self.busy.is_some_and(|b| name.starts_with(b)) {
+            return Err(self.why.to_string());
+        }
+        self.inner.read(name)
+    }
+    fn write(&self, name: &str, data: &[u8]) -> Result<(), String> {
+        self.inner.write(name, data)
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        self.inner.remove(name)
+    }
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        if self.no_list {
+            return Err(self.why.to_string());
+        }
+        self.inner.list()
+    }
+}
+
+#[test]
+fn a_field_that_cannot_be_read_now_is_kept() {
+    for why in ["the engine is busy with files", "timed out", "unavailable"] {
+        let mem = two_kept();
+        let before = mem.names();
+        let mut files = Flaky::new(&mem);
+        (files.busy, files.why) = (Some("opened/"), why);
+        let mut o = OpenedFiles::load(&files);
+        let id = o.list()[0].id.clone();
+        assert_eq!(o.read(&id, 0), Err(NoRead::NotNow));
+        assert_eq!(o.list().len(), 2);
+        // picked again meanwhile: not thrown away either
+        assert_eq!(
+            o.open("b.grb2", wind_file(&[3]), NOW + 2),
+            Err(Refused::NotSaved)
+        );
+        assert_eq!(mem.names(), before);
+        assert_eq!(reload(&mem).len(), 2);
+    }
+}
+
+#[test]
+fn a_list_that_cannot_be_read_now_changes_nothing() {
+    for (busy, no_list) in [
+        (Some("opened.json"), false),
+        (Some("opened.2.json"), false),
+        (Some("opened."), true),
+        (None, true),
+    ] {
+        let mem = two_kept();
+        let before: Vec<_> = mem.list().unwrap();
+        let mut files = Flaky::new(&mem);
+        (files.busy, files.no_list) = (busy, no_list);
+        let mut o = OpenedFiles::load(&files);
+        if busy.is_some() {
+            // not knowing which list is the newest, nothing is written
+            assert_eq!(
+                o.open("c.grb2", everything_later(), NOW + 2),
+                Err(Refused::NotSaved)
+            );
+            assert!(!o.remove("file-0"));
+            o.prune(NOW + 100 * HOUR_MS);
+            assert_eq!(mem.list().unwrap(), before, "{busy:?}");
+        } else {
+            assert_eq!(o.list().len(), 2);
+        }
+        assert_eq!(reload(&mem).len(), 2);
+    }
 }
 
 #[test]
@@ -434,7 +616,7 @@ fn a_damaged_copy_is_made_again_when_picked_again() {
     }
     let (again, _) = o.open("b.grb2", wind_file(&[3]), NOW + 2).unwrap();
     assert_eq!(again, id);
-    assert!(o.read(&id, 0).is_some());
+    assert!(o.read(&id, 0).is_ok());
 }
 
 #[test]
@@ -498,6 +680,9 @@ impl Files for Failing<'_> {
     }
     fn remove(&self, name: &str) -> Result<(), String> {
         self.inner.remove(name)
+    }
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        self.inner.list()
     }
 }
 
@@ -603,6 +788,9 @@ fn fields_left_by_a_stop_half_way_are_removed() {
         }
         fn remove(&self, _: &str) -> Result<(), String> {
             Err("stopped".into())
+        }
+        fn list(&self) -> Result<Vec<(String, u64)>, String> {
+            self.0.list()
         }
     }
     let stops = Stops(&mem);

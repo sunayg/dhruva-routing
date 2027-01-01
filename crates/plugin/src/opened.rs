@@ -6,8 +6,11 @@
 //! the surface current are kept, one storage file a field, so that one field
 //! is in memory at a time. The fields are written under new names and only
 //! then listed. The list is written in two places by turns, each with a
-//! checksum, so a stop half-way leaves the old one. A field file is checked
-//! against the list when it is read.
+//! checksum, so a stop half-way leaves the old one. At start only the names
+//! and sizes of the field files are looked at (there may be 200 MB of them,
+//! and start has 2 s); the checksum is checked when a field is read. A read
+//! that fails for now removes nothing: only a file that is surely wrong
+//! (missing, wrong length, wrong checksum) is let go.
 
 use crate::keep::Files;
 use grib::grids::{self, PubField, Quantity};
@@ -15,7 +18,7 @@ use grib::{OpenError, Quantity as Param};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The biggest file that is opened, as it is picked.
 pub const MAX_FILE_BYTES: usize = 48 << 20;
@@ -29,14 +32,14 @@ const DIR: &str = "opened/";
 const MAX_PARTS: usize = 8;
 const MAX_NAME: usize = 200;
 const MAX_SOURCE: usize = 100;
-/// What the SDK says when the quota or the disk is full.
-const FULL: &str = "no room";
 
 /// Why a file was not opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// Over [`MAX_FILE_BYTES`], or it holds more than can be kept.
+    /// Over [`MAX_FILE_BYTES`].
     TooBig,
+    /// Over the unpack, step, point or value limits.
+    TooMuch,
     /// Cannot be opened, holds no GRIB message, or none can be read.
     Damaged,
     /// No wind at 10 m, no waves, no current.
@@ -146,8 +149,53 @@ fn checksum(data: &[u8]) -> u64 {
     })
 }
 
+// The reader and the SDK say why only in words. Each match is here, with a
+// test that provokes the real words.
+
+/// Is the plugin's folder (or the disk) full?
+pub fn folder_full(e: &str) -> bool {
+    e.ends_with("no room")
+}
+
+/// More values in the file than the reader keeps at once.
+pub fn over_value_limit(reason: &str) -> bool {
+    reason.contains("too large to show at once")
+}
+
+/// A grid with more points than the reader takes.
+pub fn over_reader_grid(reason: &str) -> bool {
+    reason.contains("points, which is too big")
+}
+
+/// A grid with more points than a field may have.
+pub fn over_point_limit(reason: &str) -> bool {
+    reason.contains("too many points")
+}
+
+/// A field with more time steps than it may have.
+pub fn over_step_limit(reason: &str) -> bool {
+    reason.contains("time steps; the most")
+}
+
+/// A field with more bytes than it may have.
+pub fn over_field_size(reason: &str) -> bool {
+    reason.contains("too big to keep")
+}
+
+fn over_a_limit(reason: &str) -> bool {
+    [
+        over_value_limit,
+        over_reader_grid,
+        over_point_limit,
+        over_step_limit,
+        over_field_size,
+    ]
+    .iter()
+    .any(|said| said(reason))
+}
+
 fn refusal(e: &str) -> Refused {
-    if e.ends_with(FULL) {
+    if folder_full(e) {
         Refused::NoRoom
     } else {
         Refused::NotSaved
@@ -165,8 +213,7 @@ struct Index {
 }
 
 /// The list, then its checksum.
-fn read_index(files: &dyn Files, name: &str) -> Option<Index> {
-    let data = files.read(name).ok()?;
+fn parse_index(data: &[u8]) -> Option<Index> {
     if data.len() > MAX_INDEX_BYTES {
         return None;
     }
@@ -177,10 +224,37 @@ fn read_index(files: &dyn Files, name: &str) -> Option<Index> {
     serde_json::from_slice(json).ok()
 }
 
+/// Names and sizes in the folder, if it could be listed.
+type Listing = Option<BTreeMap<String, u64>>;
+
+/// Why a field was not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoRead {
+    /// No such file or part.
+    NoSuch,
+    /// The folder cannot be read just now: the file is kept.
+    NotNow,
+    /// The copy of the file with this name is damaged: it was taken out.
+    Damaged(String),
+}
+
+enum Copy {
+    Good(Vec<u8>),
+    Wrong,
+    NotNow,
+}
+
 /// The bytes of a field file, if they are what was written.
-fn whole(files: &dyn Files, p: &Part) -> Option<Vec<u8>> {
-    let data = files.read(&p.file).ok()?;
-    (data.len() as u64 == p.len && checksum(&data) == p.sum).then_some(data)
+fn copy_of(files: &dyn Files, p: &Part) -> Copy {
+    match files.read(&p.file) {
+        Ok(d) if d.len() as u64 == p.len && checksum(&d) == p.sum => Copy::Good(d),
+        Ok(_) => Copy::Wrong,
+        // missing is surely wrong; any other failure may pass
+        Err(_) => match files.list() {
+            Ok(all) if all.iter().all(|(n, _)| *n != p.file) => Copy::Wrong,
+            _ => Copy::NotNow,
+        },
+    }
 }
 
 /// Writes one field, to the file `name`.
@@ -228,7 +302,7 @@ fn read_messages(bytes: Vec<u8>) -> Result<Read, Refused> {
     let unpacked = match grib::open_borrowed(&bytes, UNPACK_LIMIT) {
         Ok(Cow::Owned(v)) => Some(v),
         Ok(Cow::Borrowed(_)) => None,
-        Err(OpenError::TooBig) => return Err(Refused::TooBig),
+        Err(OpenError::TooBig) => return Err(Refused::TooMuch),
         Err(_) => return Err(Refused::Damaged),
     };
     let mut data = unpacked.unwrap_or(bytes);
@@ -270,14 +344,10 @@ fn read_messages(bytes: Vec<u8>) -> Result<Read, Refused> {
     let result = grib::read_file(&data);
     drop(data);
     let failed: BTreeSet<usize> = result.skipped.iter().map(|e| e.index).collect();
-    // Past the reader's room the later messages are left out: never opened
-    // cut short. The reader has no other way to say why.
-    if result
-        .skipped
-        .iter()
-        .any(|e| e.reason.contains("too large"))
-    {
-        return Err(Refused::TooBig);
+    // Past a limit messages are left out: never opened cut short. The
+    // reader has no other way to say why.
+    if result.skipped.iter().any(|e| over_a_limit(&e.reason)) {
+        return Err(Refused::TooMuch);
     }
     if result.fields.is_empty() && !failed.is_empty() {
         return Err(Refused::Damaged);
@@ -298,19 +368,34 @@ pub struct OpenedFiles<'a> {
     /// The newest list's number and place.
     seq: u64,
     slot: usize,
+    /// The list could not be read: nothing is written or removed.
+    unsure: bool,
     /// Newest opened first.
     kept: Vec<Opened>,
 }
 
 impl<'a> OpenedFiles<'a> {
-    /// What was kept. A file with a field that is cut short, changed or
-    /// unreadable is dropped, and its fields removed.
+    /// What was kept. A file with a field that is missing or of the wrong
+    /// length is dropped, and its fields removed.
     pub fn load(files: &'a dyn Files) -> OpenedFiles<'a> {
-        let found = INDEX
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, name)| Some((slot, read_index(files, name)?)))
-            .max_by_key(|(_, i)| i.seq);
+        let listing: Listing = files.list().ok().map(|l| l.into_iter().collect());
+        let mut unsure = false;
+        let mut found: Option<(usize, Index)> = None;
+        for (slot, name) in INDEX.iter().enumerate() {
+            if listing.as_ref().is_some_and(|l| !l.contains_key(*name)) {
+                continue;
+            }
+            let Ok(data) = files.read(name) else {
+                // it may be the newest list
+                unsure = true;
+                continue;
+            };
+            if let Some(i) = parse_index(&data)
+                && found.as_ref().is_none_or(|(_, best)| i.seq > best.seq)
+            {
+                found = Some((slot, i));
+            }
+        }
         let loaded = found.is_some();
         let (slot, index) = found.unwrap_or((1, Index::default()));
         let mut this = OpenedFiles {
@@ -318,20 +403,28 @@ impl<'a> OpenedFiles<'a> {
             next: index.next,
             seq: index.seq,
             slot,
+            unsure,
             kept: Vec::new(),
         };
-        for name in index.trash.iter().filter(|n| ours(n)) {
-            let _ = files.remove(name);
-        }
-        // fields of a file that was being opened when the plugin stopped
-        if loaded {
-            for i in 0..MAX_PARTS {
-                let _ = files.remove(&this.field_name(i));
+        if !unsure {
+            for name in index.trash.iter().filter(|n| ours(n)) {
+                let _ = files.remove(name);
+            }
+            // fields of a file that was being opened when the plugin stopped
+            if loaded {
+                for i in 0..MAX_PARTS {
+                    let _ = files.remove(&this.field_name(i));
+                }
             }
         }
+        let there = |p: &Part| {
+            listing
+                .as_ref()
+                .is_none_or(|l| l.get(&p.file) == Some(&p.len))
+        };
         let mut gone = Vec::new();
         for o in index.files {
-            if o.sound() && o.parts.iter().all(|p| whole(files, p).is_some()) {
+            if o.sound() && o.parts.iter().all(there) {
                 this.kept.push(o);
             } else {
                 gone.push(o);
@@ -342,6 +435,12 @@ impl<'a> OpenedFiles<'a> {
             this.let_go(gone);
         }
         this
+    }
+
+    /// False when the list could not be read now: what is kept may be more
+    /// than [`list`](Self::list) shows, and nothing may be removed for it.
+    pub fn is_sure(&self) -> bool {
+        !self.unsure
     }
 
     fn field_name(&self, i: usize) -> String {
@@ -378,6 +477,9 @@ impl<'a> OpenedFiles<'a> {
     /// not stop this: if the list cannot be written first, it is written
     /// once there is room.
     fn let_go(&mut self, gone: Vec<Opened>) {
+        if self.unsure {
+            return;
+        }
         let names: Vec<String> = gone
             .into_iter()
             .flat_map(|o| o.parts)
@@ -402,15 +504,32 @@ impl<'a> OpenedFiles<'a> {
         self.kept.iter().find(|o| o.id == id)
     }
 
-    /// The field of `parts[index]` of a file.
-    pub fn read(&self, id: &str, index: usize) -> Option<PubField> {
-        let p = self.get(id)?.parts.get(index)?;
-        let f = grids::decode_record(&whole(self.files, p)?).ok()?;
-        let same = f.quantity == p.quantity
-            && f.part == p.part
-            && (f.columns, f.rows) == (p.columns, p.rows)
-            && f.steps() == p.steps as usize;
-        same.then_some(f)
+    /// The field of `parts[index]` of a file. A file whose copy is found
+    /// damaged here is taken out.
+    pub fn read(&mut self, id: &str, index: usize) -> Result<PubField, NoRead> {
+        let o = self.get(id).ok_or(NoRead::NoSuch)?;
+        let p = o.parts.get(index).ok_or(NoRead::NoSuch)?;
+        let read = match copy_of(self.files, p) {
+            Copy::NotNow => return Err(NoRead::NotNow),
+            Copy::Wrong => None,
+            Copy::Good(data) => grids::decode_record(&data).ok().filter(|f| {
+                f.quantity == p.quantity
+                    && f.part == p.part
+                    && (f.columns, f.rows) == (p.columns, p.rows)
+                    && f.steps() == p.steps as usize
+            }),
+        };
+        match read {
+            Some(f) => Ok(f),
+            None => {
+                let name = o.name.clone();
+                if !self.remove(id) {
+                    // the list cannot be written now: only out of sight
+                    self.kept.retain(|o| o.id != id);
+                }
+                Err(NoRead::Damaged(name))
+            }
+        }
     }
 
     /// Keeps what a picked file holds. Gives its id, and how many messages
@@ -424,15 +543,31 @@ impl<'a> OpenedFiles<'a> {
         if bytes.len() > MAX_FILE_BYTES {
             return Err(Refused::TooBig);
         }
+        if self.unsure {
+            return Err(Refused::NotSaved);
+        }
         let (hash, size) = (checksum(&bytes), bytes.len() as u64);
         if let Some(i) = self
             .kept
             .iter()
             .position(|o| (o.hash, o.size) == (hash, size))
         {
-            let files = self.files;
-            if self.kept[i].parts.iter().all(|p| whole(files, p).is_some()) {
-                return self.again(i, name, now_ms);
+            let mut wrong = false;
+            let mut not_now = false;
+            for p in &self.kept[i].parts {
+                match copy_of(self.files, p) {
+                    Copy::Good(_) => {}
+                    Copy::Wrong => wrong = true,
+                    Copy::NotNow => not_now = true,
+                }
+            }
+            // a wrong copy is made again; one not readable now stays
+            if !wrong {
+                return if not_now {
+                    Err(Refused::NotSaved)
+                } else {
+                    self.again(i, name, now_ms)
+                };
             }
             let broken = self.kept.remove(i);
             self.let_go(vec![broken]);
@@ -520,13 +655,8 @@ impl<'a> OpenedFiles<'a> {
         });
         // Left out for its size: never opened without it, as if the file
         // had none.
-        let too_big = |r: &str| {
-            ["too big", "too many", "time steps; the most"]
-                .iter()
-                .any(|w| r.contains(w))
-        };
-        if result.is_ok() && skipped.iter().any(|s| too_big(&s.reason)) {
-            result = Err(Refused::TooBig);
+        if result.is_ok() && skipped.iter().any(|s| over_a_limit(&s.reason)) {
+            result = Err(Refused::TooMuch);
         }
         // the height may have been left out for its shape
         if !parts.iter().any(|p| p.quantity == Quantity::WaveHeight) {
@@ -552,6 +682,10 @@ impl<'a> OpenedFiles<'a> {
 
     /// Takes a file out. False if there is no such file.
     pub fn remove(&mut self, id: &str) -> bool {
+        if self.unsure {
+            // only out of sight: the list cannot be written
+            return false;
+        }
         let Some(i) = self.kept.iter().position(|o| o.id == id) else {
             return false;
         };
@@ -562,6 +696,9 @@ impl<'a> OpenedFiles<'a> {
 
     /// Lets go of files that have wholly ended.
     pub fn prune(&mut self, now_ms: i64) {
+        if self.unsure {
+            return;
+        }
         let (on, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.kept)
             .into_iter()
             .partition(|o| o.ends_ms() >= now_ms);

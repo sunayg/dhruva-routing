@@ -1188,6 +1188,9 @@ fn each_result_is_kept_as_a_route_of_the_trip_and_clear_takes_them_all() {
 struct Folder<'a>(&'a std::path::Path);
 
 impl routing_plugin::keep::Files for Folder<'_> {
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        Ok(Vec::new())
+    }
     fn read(&self, name: &str) -> Result<Vec<u8>, String> {
         std::fs::read(self.0.join(name)).map_err(|e| e.to_string())
     }

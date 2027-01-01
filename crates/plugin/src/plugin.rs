@@ -90,6 +90,10 @@ impl Files for StorageFiles {
     fn remove(&self, name: &str) -> Result<(), String> {
         storage::remove(name).map_err(|e| format!("{e:?}"))
     }
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        let all = storage::list().map_err(|e| format!("{e:?}"))?;
+        Ok(all.into_iter().map(|f| (f.name, f.size_bytes)).collect())
+    }
 }
 
 fn now_ms() -> i64 {
