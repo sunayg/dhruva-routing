@@ -4,7 +4,7 @@
 //!
 //! This only steers the next sketch. It judges no leg.
 
-use crate::strip::{CHECK, COARSE, Chart, FINE, OPEN, SPLIT, UNCHARTED};
+use crate::strip::{CHECK, COARSE, Chart, FINE, NOT_KNOWN, OPEN, SPLIT, UNCHARTED};
 use crate::{Hint, HintGrid, Stop};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use libm::{ceil, floor};
@@ -66,8 +66,9 @@ impl Bounds {
     }
 }
 
+/// Not known counts as water here: nothing is closed for want of an answer.
 fn open(chart: &Chart, v: u8) -> bool {
-    v == OPEN || (v == UNCHARTED && !chart.avoid_unknown())
+    v == OPEN || v == NOT_KNOWN || (v == UNCHARTED && !chart.avoid_unknown())
 }
 
 fn coarse(chart: &mut Chart, x: i64, y: i64) -> u8 {
@@ -354,9 +355,8 @@ fn close(
 
 /// Walk the sketch from its point `from` on. Where it crosses cells that are
 /// not open and no water leads round nearby, give the hint cells to close,
-/// in order of their numbers. Blocks far from hint land are not read.
-///
-/// [`Stop::NoAnswer`]: blocks were asked for and not one was answered.
+/// in order of their numbers. Blocks far from hint land are not read, and
+/// blocks the charts do not answer close nothing.
 pub fn follow(
     hint: &HintGrid,
     chart: &mut Chart,
@@ -383,7 +383,6 @@ pub(crate) fn follow_wider(
     if !chart.active() {
         return Ok(Vec::new());
     }
-    let (asked, answered) = (chart.asked, chart.answered);
     let places = samples(route);
     let blocked: Vec<bool> = places
         .iter()
@@ -400,11 +399,6 @@ pub(crate) fn follow_wider(
             !open(chart, v)
         })
         .collect();
-    // with no answer at all there is nothing to flood
-    let silent = |chart: &Chart| chart.asked > asked && chart.answered == answered;
-    if silent(chart) {
-        return Err(Stop::NoAnswer);
-    }
     let mut shut = BTreeSet::new();
     let mut i = 0;
     while i < places.len() {
@@ -446,9 +440,6 @@ pub(crate) fn follow_wider(
         let na = node(chart, places[a].0, places[a].1);
         let nb = node(chart, places[b].0, places[b].1);
         close(hint, chart, bounds, [first, last], na, nb, &mut shut);
-    }
-    if silent(chart) {
-        return Err(Stop::NoAnswer);
     }
     Ok(shut.into_iter().collect())
 }

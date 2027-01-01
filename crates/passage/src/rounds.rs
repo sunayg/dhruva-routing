@@ -228,6 +228,26 @@ fn shut_at(shut: &mut Vec<Shut>, at: LatLon, least: f64, ends: [LatLon; 2]) {
     });
 }
 
+/// The sketch's judge: the hint map, and the shapes.
+struct Sketching<'a, 'c> {
+    clear: HintClear<'a>,
+    chart: &'a Chart<'c>,
+}
+
+impl Judge for Sketching<'_, '_> {
+    fn maybe(&mut self, from: LatLon, to: LatLon) -> bool {
+        !self.chart.keeps_out(from, to) && self.clear.maybe(from, to)
+    }
+
+    fn sure(&mut self, from: LatLon, to: LatLon) -> Verdict {
+        self.clear.sure(from, to)
+    }
+
+    fn keeps_out(&mut self, from: LatLon, to: LatLon) -> bool {
+        self.chart.keeps_out(from, to)
+    }
+}
+
 /// The fine search's judge: the strip, what is shut, and the chart blocks.
 struct Blocks<'a, 'c> {
     chart: &'a mut Chart<'c>,
@@ -238,6 +258,10 @@ struct Blocks<'a, 'c> {
 }
 
 impl Judge for Blocks<'_, '_> {
+    fn keeps_out(&mut self, from: LatLon, to: LatLon) -> bool {
+        self.chart.keeps_out(from, to)
+    }
+
     fn maybe(&mut self, from: LatLon, to: LatLon) -> bool {
         self.strip.holds(to)
             && self.shut.iter().all(|s| off_nm(s.at, from, to) > s.nm)
@@ -294,6 +318,10 @@ impl Hazards for Stoppable<'_, '_, '_> {
             return Vec::new();
         }
         self.inner.check_segments(segments, options)
+    }
+
+    fn keeps_out(&self, segment: &Segment) -> bool {
+        self.inner.keeps_out(segment)
     }
 
     fn mask(&self, request: &MaskRequest) -> Option<Mask> {
@@ -621,12 +649,15 @@ impl Job<'_, '_> {
             seen.begin(SKETCH_SHARE);
             seen.paint();
             let found = {
-                let mut judge = HintClear {
-                    hint,
-                    start: self.start,
-                    end: self.target,
+                let mut judge = Sketching {
+                    clear: HintClear {
+                        hint,
+                        start: self.start,
+                        end: self.target,
+                    },
+                    chart,
                 };
-                if judge.shut_in() {
+                if judge.clear.shut_in() {
                     Found::None {
                         nearest_nm: self.trip_nm,
                         reached: Vec::new(),
@@ -1152,7 +1183,7 @@ fn run(
                 forecast_ended: false,
                 no_answer: false,
                 ..
-            }) if allow_over && !(chart.asked > 0 && chart.answered == 0) => {
+            }) if allow_over => {
                 job.motion = &counted;
                 job.rounds(&mut chart, &mut seen, tally)
             }
@@ -1237,12 +1268,13 @@ fn run(
             forecast_ended,
             no_answer,
         } => {
-            let silent = no_answer || (chart.asked > 0 && chart.answered == 0);
-            if silent {
+            // (a chart that gives no mask may still check: only an
+            // unanswered check is no answer)
+            if no_answer {
                 out.warnings
                     .push(Warning::HazardAnswerWrongLength { step: 0 });
             }
-            out.finish = if forecast_ended && !silent {
+            out.finish = if forecast_ended && !no_answer {
                 Finish::ForecastEnded {
                     short_by_nm: nearest_nm.min(trip_nm),
                     at_ms: forecast_end(&motion, req.departure_ms),

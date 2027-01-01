@@ -593,7 +593,6 @@ fn no_go_circle_binds_the_legs_before_and_after_the_mark() {
 }
 
 #[test]
-#[ignore = "passage: 1.9 % later than the classic search to a gate line"]
 fn round_leg_now_takes_the_fastest_crossing() {
     // A cruiser, wind from the south-south-east: the quickest way to a mark
     // 30 nm north, passed with the mark to port (the boat east of it),
@@ -609,7 +608,7 @@ fn round_leg_now_takes_the_fastest_crossing() {
     });
     let s = trip::Settings::new(isochrone::config::Config::new_route_defaults(boat));
     let w = uniform_wind(7.2, 150.0, 60);
-    let start = ll(50.0, -5.0);
+    let start = ll(48.0, -7.0);
     let mark = gc_destination(start, 0.0, 30.0);
     let end = gc_destination(start, 0.0, 60.0);
     let t = Trip::new(

@@ -37,6 +37,8 @@ const FAR_NM: f64 = 12.0;
 /// A leg is widened by this much when its cells are counted (about 2 m), so
 /// that a cell it cuts at a corner is not missed.
 const WIDEN_DEG: f64 = 2e-5;
+/// Fewer thin cells in doubt than this in a block are a rock, not an edge.
+const LEAST_EDGE: usize = 8;
 /// No leg is followed nearer the poles than this.
 const MOST_LAT_DEG: f64 = 85.0;
 /// A leg is cut into no more pieces than this.
@@ -158,6 +160,10 @@ impl Hazards for KeptBlocks<'_> {
         self.inner.check_segments(segments, options)
     }
 
+    fn keeps_out(&self, segment: &Segment) -> bool {
+        self.inner.keeps_out(segment)
+    }
+
     fn mask(&self, request: &MaskRequest) -> Option<Mask> {
         let key = key(request);
         if let Some(m) = self.kept.get(&key) {
@@ -179,6 +185,9 @@ pub(crate) const OPEN: u8 = 0;
 pub(crate) const LAND: u8 = 1;
 pub(crate) const CHECK: u8 = 2;
 pub(crate) const UNCHARTED: u8 = 3;
+/// The charts did not answer for the block: the search may pass, and the
+/// exact check decides.
+pub(crate) const NOT_KNOWN: u8 = 4;
 
 /// The two sizes of cell.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -281,7 +290,7 @@ pub enum LegSays {
         land: bool,
     },
     /// Nothing known shuts it, but a block or the exact check would be
-    /// needed, and asking was not allowed.
+    /// needed, and asking was not allowed, or the charts did not answer.
     NotAsked,
 }
 
@@ -298,8 +307,6 @@ pub struct Chart<'a> {
     held_bytes: u64,
     /// Coarse blocks to read however far from land: something failed there.
     must_read: BTreeSet<(i64, i64)>,
-    pub(crate) asked: u64,
-    pub(crate) answered: u64,
 }
 
 /// What a walk along a leg has found so far.
@@ -309,6 +316,8 @@ struct Walk {
     /// A cell in doubt near an end: the exact check decides.
     doubt: Option<LatLon>,
     unread: bool,
+    /// A cell of a block the charts did not answer.
+    unknown: bool,
 }
 
 /// A straight piece in cells of one size, and the cells it touches, in the
@@ -441,8 +450,6 @@ impl<'a> Chart<'a> {
             last: None,
             held_bytes: 0,
             must_read: BTreeSet::new(),
-            asked: 0,
-            answered: 0,
         }
     }
 
@@ -452,7 +459,12 @@ impl<'a> Chart<'a> {
         self.ends = Some((start, end));
     }
 
-    /// May a leg be sailed, as far as the mask says? With `ask` false the
+    /// Does a shape known by geometry forbid the leg? No chart is called.
+    pub(crate) fn keeps_out(&self, from: LatLon, to: LatLon) -> bool {
+        self.hazards.keeps_out(&Segment { from, to })
+    }
+
+    /// May a leg be sailed, as far as the shapes and the mask say? With `ask` false the
     /// charts are not called: the answer is from the blocks held, else
     /// [`LegSays::NotAsked`].
     pub fn leg(&mut self, from: LatLon, to: LatLon, ask: bool) -> LegSays {
@@ -463,6 +475,12 @@ impl<'a> Chart<'a> {
     }
 
     fn try_leg(&mut self, from: LatLon, to: LatLon, ask: bool) -> Result<LegSays, Stop> {
+        if self.keeps_out(from, to) {
+            return Ok(LegSays::Shut {
+                at: from,
+                land: false,
+            });
+        }
         let mut walk = Walk::default();
         let active = self.hazards.active();
         let followed = pieces(from, to, &mut |a, b| {
@@ -490,7 +508,11 @@ impl<'a> Chart<'a> {
             return Ok(LegSays::NotAsked);
         }
         let Some(doubt) = walk.doubt else {
-            return Ok(LegSays::Open);
+            return Ok(if walk.unknown {
+                LegSays::NotAsked
+            } else {
+                LegSays::Open
+            });
         };
         let check = self.exact(&[Segment { from, to }])?[0];
         Ok(match check.class {
@@ -524,6 +546,10 @@ impl<'a> Chart<'a> {
             }
             Some(OPEN) => true,
             Some(UNCHARTED) if !self.avoid_unknown => true,
+            Some(NOT_KNOWN) => {
+                walk.unknown = true;
+                true
+            }
             Some(CHECK) => {
                 // the piece in fine cells, those of this coarse one only
                 let per = FINE.per as f64;
@@ -545,6 +571,10 @@ impl<'a> Chart<'a> {
                         }
                         Some(OPEN) => true,
                         Some(UNCHARTED) if !self.avoid_unknown => true,
+                        Some(NOT_KNOWN) => {
+                            walk.unknown = true;
+                            true
+                        }
                         Some(CHECK) if self.near_end(FINE, x, y) => {
                             walk.doubt.get_or_insert(on_piece(a, b, FINE, x, y));
                             true
@@ -571,7 +601,7 @@ impl<'a> Chart<'a> {
     }
 
     /// What the mask says of a cell; `None` if its block is not held and may
-    /// not be asked for. A block the charts do not answer is all `check`.
+    /// not be asked for. A block the charts do not answer is all not known.
     pub(crate) fn cell(&mut self, level: Level, ix: i64, iy: i64, ask: bool) -> Option<u8> {
         let (id, at) = place(level, ix, iy);
         let n = match self.last {
@@ -586,7 +616,80 @@ impl<'a> Chart<'a> {
                 n
             }
         };
-        Some(code(&self.blocks[n as usize], at))
+        let cells = &self.blocks[n as usize];
+        Some(if cells.is_empty() {
+            NOT_KNOWN
+        } else {
+            code(cells, at)
+        })
+    }
+
+    /// A thin line of cells in doubt with water on both sides is most often
+    /// the edge of a chart, which a cell lies across and a boat may cross.
+    /// Ask the exact check about those once, all in one call, and open the
+    /// ones it passes: else the edge would be a wall. (A guide still: the
+    /// proof looks at every leg.)
+    fn settle(&self, cells: &mut [u8], id: Id) {
+        let n = FINE.side;
+        let passes = |c: u8| c == OPEN || (c == UNCHARTED && !self.avoid_unknown);
+        // (past the block's own edge there may be water)
+        let water = |x: i64, y: i64| {
+            !(0..n).contains(&x)
+                || !(0..n).contains(&y)
+                || passes(code(cells, (y * n + x) as usize))
+        };
+        let near = |x, y, dx, dy| water(x + dx, y + dy) || water(x + 2 * dx, y + 2 * dy);
+        let thin: Vec<(i64, i64)> = (0..n * n)
+            .map(|i| (i % n, i / n))
+            .filter(|&(x, y)| {
+                code(cells, (y * n + x) as usize) == CHECK
+                    && [(1, 0), (0, 1), (1, 1), (1, -1)]
+                        .iter()
+                        .any(|&(dx, dy)| near(x, y, dx, dy) && near(x, y, -dx, -dy))
+            })
+            .collect();
+        if thin.len() < LEAST_EDGE {
+            return;
+        }
+        let per = FINE.per as f64;
+        let corner = |x: i64, y: i64| LatLon {
+            lat_deg: (id.2 * n + y) as f64 / per,
+            lon_deg: (id.1 * n + x) as f64 / per,
+        };
+        let legs: Vec<Segment> = thin
+            .iter()
+            .flat_map(|&(x, y)| {
+                [
+                    Segment {
+                        from: corner(x, y),
+                        to: corner(x + 1, y + 1),
+                    },
+                    Segment {
+                        from: corner(x + 1, y),
+                        to: corner(x, y + 1),
+                    },
+                ]
+            })
+            .collect();
+        let answers = self.hazards.check_segments(&legs, &self.options);
+        if answers.len() != legs.len() {
+            return;
+        }
+        for (&(x, y), two) in thin.iter().zip(answers.chunks(2)) {
+            let as_now = if two.iter().all(|a| a.class == SegmentClass::Clear) {
+                OPEN
+            } else if two
+                .iter()
+                .all(|a| matches!(a.class, SegmentClass::Clear | SegmentClass::Unknown))
+            {
+                UNCHARTED
+            } else {
+                continue;
+            };
+            let i = (y * n + x) as usize;
+            let shift = (i % 4) * 2;
+            cells[i / 4] = cells[i / 4] & !(3 << shift) | as_now << shift;
+        }
     }
 
     fn read(&mut self, level: Level, id: Id) -> u32 {
@@ -595,7 +698,6 @@ impl<'a> Chart<'a> {
         let (south, west) = (line(id.2), line(id.1));
         let (north, east) = (line(id.2 + 1), line(id.1 + 1));
         let mask = if south >= -90.0 && north <= 90.0 {
-            self.asked += 1;
             self.hazards.mask(&MaskRequest {
                 south_deg: south,
                 west_deg: west,
@@ -617,15 +719,11 @@ impl<'a> Chart<'a> {
         } else {
             None
         };
-        let cells = match mask {
-            Some(m) => {
-                self.answered += 1;
-                pack(&m, level, id)
-            }
-            None => {
-                vec![0b1010_1010; (level.side * level.side) as usize / 4 + 1].into_boxed_slice()
-            }
-        };
+        // (an empty block: not answered)
+        let mut cells = mask.map_or_else(Box::default, |m| pack(&m, level, id));
+        if level == FINE && !cells.is_empty() {
+            self.settle(&mut cells, id);
+        }
         let size = cells.len() as u64 + 48;
         if self.held_bytes + size > CHART_BYTES {
             self.index.clear();
