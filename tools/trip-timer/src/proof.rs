@@ -75,8 +75,8 @@ fn settings(spec: &RunSpec) -> Result<Config, String> {
     };
     let mut cfg = job::config_for(spec, boat);
     boat_limits::set_walls(spec, &mut cfg);
-    // a last resort may run dead before the wind
-    cfg.to_deg = 180.0;
+    // as a last resort it motors outside its angles to the wind
+    cfg.motor_past_range = true;
     let chart = Some(crate::charts::SAFETY_DEPTH_M);
     cfg.hazard.min_depth_m = limits::run_min_depth_m(cfg.hazard.min_depth_m, chart);
     Ok(cfg)

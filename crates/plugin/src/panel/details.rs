@@ -171,12 +171,12 @@ fn figures(f: &Found, leave: bool) -> Node {
             },
         );
     }
-    if !job::dead_runs(&s.route).is_empty() {
+    if !job::motor_needed(&s.route).is_empty() {
         list.insert(
             0,
             UiRow {
-                value: Some(words(text::DEAD_DOWNWIND)),
-                ..pick_row("deadrun", "", Vec::new(), true)
+                value: Some(words(text::MOTOR_NEEDED)),
+                ..pick_row("needsMotor", "", Vec::new(), true)
             },
         );
     }
@@ -244,15 +244,15 @@ fn over_rows(s: &Summary, over: &Over) -> Vec<UiRow> {
     start_rows("o", text::OVER_FROM, starts)
 }
 
-/// Where and when each stretch sailed dead downwind starts, and its risk.
-fn dead_run_rows(s: &Summary) -> Vec<Node> {
-    let starts = job::dead_runs(&s.route);
+/// Where and when each stretch that needs the motor starts, and why.
+fn motor_needed_rows(s: &Summary) -> Vec<Node> {
+    let starts = job::motor_needed(&s.route);
     if starts.is_empty() {
         return Vec::new();
     }
     vec![
-        facts("deadat", "", start_rows("d", text::DEAD_DOWNWIND, starts)),
-        caption("deadrisk", text::DEAD_DOWNWIND_RISK),
+        facts("motorAt", "", start_rows("d", text::MOTOR_NEEDED, starts)),
+        caption("motorWhy", text::MOTOR_NEEDED_WHY),
     ]
 }
 
@@ -392,7 +392,7 @@ impl Model {
         if let Some(over) = &s.over {
             c.push(facts("overat", "", over_rows(s, over)));
         }
-        c.extend(dead_run_rows(s));
+        c.extend(motor_needed_rows(s));
         // a way checked and clear is not a warning: small print, with no
         // sign or bold, which a status has
         let line = text::way_line(&s.way);

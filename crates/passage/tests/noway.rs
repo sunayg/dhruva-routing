@@ -116,10 +116,10 @@ fn a_bent_channel_narrower_than_the_harbour_steps() {
 }
 
 /// Two rocks leave 8 m once the distance off is kept, on a course 170
-/// degrees off the wind: more than a boat is steered at else, and no room
-/// to gybe. A last resort runs dead before the wind there.
+/// degrees off the wind: past the downwind limit, and no room to gybe. The
+/// boat motors there, and nowhere else.
 #[test]
-fn a_gap_that_must_be_run_through() {
+fn a_gap_past_the_downwind_limit_is_motored() {
     const OFF_M: f64 = 185.2;
     let bends = [
         ll(50.3054, -30.1750),
@@ -148,12 +148,14 @@ fn a_gap_that_must_be_run_through() {
     let sky = Tide::still(225.0, 12.0);
     let (out, tally, s) = go(&req, &sky, &charts);
     println!("gap: {s:.1} s, {} calls, {tally:?}", charts.calls());
-    req.config.to_deg = 180.0;
+    req.config.motor_past_range = true;
     sound(&req, &sky, &charts, &out);
     assert!(charts.calls() < 400, "{}", charts.calls());
-    // and the route says where
-    let dead = |p: &&RoutePoint| DataMask(p.data_mask).contains(DataMask::DEAD_RUN);
-    let marked: Vec<_> = out.route.iter().filter(dead).collect();
-    assert!(!marked.is_empty() && marked.len() < out.route.len() - 1);
-    assert!(marked.iter().any(|p| gc_distance_nm(p.at, gap) < 0.3));
+    // and the route says where: at the gap, and not much more
+    let needed = |p: &RoutePoint| DataMask(p.data_mask).contains(DataMask::MOTOR_NEEDED);
+    let legs = || out.route.windows(2).filter(|w| needed(&w[1]));
+    let motored_nm: f64 = legs().map(|w| gc_distance_nm(w[0].at, w[1].at)).sum();
+    println!("motored {motored_nm:.2} nm");
+    assert!(motored_nm > 0.01 && motored_nm < 0.5, "{motored_nm} nm");
+    assert!(legs().any(|w| gc_distance_nm(w[0].at, gap) < 0.3));
 }

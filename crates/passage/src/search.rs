@@ -328,7 +328,8 @@ const LATE_S: f64 = 3600.0;
 const LEAST_KN: f64 = 0.3;
 /// A step takes no longer than this, unless that cuts it by over a quarter.
 const LONGEST_STEP_H: f64 = 3.0;
-/// Each second over a limit costs this many more.
+/// Each second over a limit, or motored for want of another way, costs this
+/// many more.
 pub(crate) const OVER_COST: f64 = 5.0;
 /// The grid's distances run up to this much long.
 pub(crate) const GRID_TRUE: f64 = 0.97;
@@ -788,6 +789,11 @@ impl Sailor<'_, '_> {
                 }
             }
         }
+        // motored only where there is no other way
+        let motored = [first.motor_needed, made.motor_needed]
+            .iter()
+            .map(|&m| f64::from(u8::from(m)) / 2.0)
+            .sum::<f64>();
         let over = [here.over, mid.over, end.over]
             .iter()
             .filter(|&&o| o)
@@ -796,7 +802,7 @@ impl Sailor<'_, '_> {
             to,
             t_s,
             length_nm: length,
-            pen_s: OVER_COST * (t_s - leave_s) * over as f64 / 3.0,
+            pen_s: OVER_COST * (t_s - leave_s) * (over as f64 / 3.0).max(motored),
             current_kn: end.current_kn,
             end: sailed_end,
         })

@@ -93,6 +93,8 @@ pub const MOST_WIND: &str = "Most wind";
 pub const HIGHEST_WAVES: &str = "Highest waves";
 pub const TACK_TIME: &str = "Time for a tack";
 pub const GYBE_TIME: &str = "Time for a gybe";
+/// The farthest off the wind a sailing boat is steered.
+pub const DOWNWIND_LIMIT: &str = "Downwind limit";
 /// A sailing boat's motor for light wind, on the boat page.
 pub const USE_MOTOR: &str = "Use motor";
 pub const MOTOR_BELOW: &str = "Motor when slower than";
@@ -352,10 +354,9 @@ pub const MOTORED: &str = "Motor";
 pub const AT_ANCHOR: &str = "At anchor";
 pub const ANCHOR: &str = "Anchor";
 pub const ANCHOR_TO: &str = "to";
-/// A stretch sailed dead downwind for there is no other way through, and
-/// what it risks.
-pub const DEAD_DOWNWIND: &str = "Dead downwind";
-pub const DEAD_DOWNWIND_RISK: &str = "No room to gybe there. Take care: the boom may swing across.";
+/// A stretch motored for the boat cannot sail it, and why.
+pub const MOTOR_NEEDED: &str = "Needs the motor";
+pub const MOTOR_NEEDED_WHY: &str = "Too narrow to sail there with this wind.";
 pub const ANCHOR_CHECK: &str = "Check the depth, the bottom and no-anchoring areas on the chart.";
 pub fn anchor_mark(min: i64) -> String {
     format!("Anchor {}", trip::thin::format_stay(min * 60))
@@ -708,6 +709,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("USE_MOTOR", USE_MOTOR),
         c("MOTOR_BELOW", MOTOR_BELOW),
         c("MOTOR_SPEED", MOTOR_SPEED),
+        c("DOWNWIND_LIMIT", DOWNWIND_LIMIT),
         c("USE_ANCHOR", USE_ANCHOR),
         c("ANCHOR_DEPTH", ANCHOR_DEPTH),
         c("OVER_SHORT", OVER_SHORT),
@@ -856,8 +858,8 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("ANCHOR", ANCHOR),
         c("ANCHOR_TO", ANCHOR_TO),
         c("ANCHOR_CHECK", ANCHOR_CHECK),
-        c("DEAD_DOWNWIND", DEAD_DOWNWIND),
-        c("DEAD_DOWNWIND_RISK", DEAD_DOWNWIND_RISK),
+        c("MOTOR_NEEDED", MOTOR_NEEDED),
+        c("MOTOR_NEEDED_WHY", MOTOR_NEEDED_WHY),
         ("anchor_mark", anchor_mark(240)),
         c("DEPTH_NOT_KNOWN", DEPTH_NOT_KNOWN),
         c("FINDING_ROUTE", FINDING_ROUTE),

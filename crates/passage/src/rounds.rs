@@ -22,7 +22,7 @@ use isochrone::end_line::{End, LineGeom};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use isochrone::hazards::{CheckOptions, Hazards, MaskRequest, Segment, SegmentCheck};
 use isochrone::mask::Mask;
-use isochrone::motion::{Helm, LegEnd, Limits, Motion, Refusal, is_tack};
+use isochrone::motion::{Helm, Limits, Motion, Refusal, is_tack};
 use isochrone::position::DataMask;
 use isochrone::propagate::Counts;
 use isochrone::result::{
@@ -657,10 +657,12 @@ enum End_ {
     },
 }
 
-/// When a route arrives, with each hour over a limit counted as the search
+/// When a route arrives, with each hour over a limit (or motored for want of
+/// another way) counted as the search
 /// counts it.
 fn weighed_ms(proved: &Proved) -> i64 {
-    let over_s: f64 = proved.legs().iter().map(|l| l.sailed.over_s).sum();
+    let over_s = |l: &crate::proof::ProvedLeg| l.sailed.over_s + l.sailed.motor_needed_s;
+    let over_s: f64 = proved.legs().iter().map(over_s).sum();
     let more_ms = (OVER_COST * over_s * 1000.0) as i64;
     proved.arrival_ms().saturating_add(more_ms)
 }
@@ -733,9 +735,9 @@ struct Job<'a, 'm> {
     current_kn: f64,
     /// The boat may wait at anchor in water no deeper than this, m.
     anchor_deepest_m: Option<f64>,
-    /// A last look with courses dead before the wind, in short steps round
-    /// the ends only.
-    dead_runs: bool,
+    /// A last look, in short steps round the ends only, where the boat may
+    /// motor on courses outside its angles to the wind.
+    past_range: bool,
 }
 
 /// A run of the rounds with waits at anchor.
@@ -1255,7 +1257,7 @@ impl Job<'_, '_> {
         let Some(deepest_m) = self.anchor_deepest_m else {
             return Ok(first);
         };
-        if self.dead_runs || !self.held_back(&first, chart, seen) {
+        if self.past_range || !self.held_back(&first, chart, seen) {
             return Ok(first);
         }
         tally.anchored_runs += 1;
@@ -1321,7 +1323,7 @@ impl Job<'_, '_> {
         let mut harbour_nm = 0.0;
         // then shorter still, where the charts are in doubt
         let mut tight_nm = 0.0;
-        if self.dead_runs {
+        if self.past_range {
             (harbour_nm, tight_nm) = (HARBOUR_CARE_NM, TIGHT_NM);
         }
         let mut width = 1.0;
@@ -1395,7 +1397,7 @@ impl Job<'_, '_> {
             steps.longest_nm = steps.longest_nm.max(0.2);
             steps.harbour_nm = harbour_nm;
             steps.tight_nm = tight_nm;
-            steps.through = self.dead_runs;
+            steps.through = self.past_range;
             steps.exact = exact;
             if let Some(a) = anchoring {
                 steps.anchor_deepest_m = Some(a.deepest_m);
@@ -1459,7 +1461,7 @@ impl Job<'_, '_> {
                         continue;
                     }
                     // (there is room to gybe farther out)
-                    if self.dead_runs {
+                    if self.past_range {
                         return Ok(last);
                     }
                     // strict steps may find no way where tacks would
@@ -1930,15 +1932,14 @@ fn run(
     };
     let coverage = motion.covers(req.departure_ms);
     let counted = Motion::new(&cfg, weather, Limits::Counted);
-    // a boat is not steered nearer to dead before the wind than its settings
-    // say, but a channel may ask for it where there is no room to gybe
-    let mut run_cfg = cfg.clone();
-    run_cfg.to_deg = 180.0;
-    let run_walls = Motion::new(&run_cfg, weather, Limits::Walls);
-    let may_run =
-        matches!(cfg.boat, BoatModel::Sail(_)) && run_walls.range_deg() != motion.range_deg();
-    let run_counted = Motion::new(&run_cfg, weather, Limits::Counted);
-    let mut runs = false;
+    // a sailing boat keeps inside its angles to the wind, but a channel may
+    // leave no room to tack or gybe: there it motors
+    let mut past_cfg = cfg.clone();
+    past_cfg.motor_past_range = true;
+    let past_walls = Motion::new(&past_cfg, weather, Limits::Walls);
+    let sails = matches!(cfg.boat, BoatModel::Sail(_));
+    let past_counted = Motion::new(&past_cfg, weather, Limits::Counted);
+    let mut past = false;
     let end = if coverage == Coverage::Covered {
         let mut job = Job {
             motion: &motion,
@@ -1954,7 +1955,7 @@ fn run(
                     && m.is_finite()
                     && m > options.min_depth_m
             }),
-            dead_runs: false,
+            past_range: false,
         };
         // an end the charts have shut in is told at once, not after a
         // search of all the water there is
@@ -1998,19 +1999,19 @@ fn run(
             };
         }
         // no way but, maybe, through a gap with no room to gybe
-        if none(&end) && may_run && !shut_in && chart.doubted() {
+        if none(&end) && sails && !shut_in && chart.doubted() {
             let said = (seen.boat_refused, seen.walled_in, seen.limit_refused);
-            job.dead_runs = true;
+            job.past_range = true;
             if !starts_over {
-                job.motion = &run_walls;
+                job.motion = &past_walls;
                 end = job.rounds(&mut chart, &mut seen, tally);
             }
             if none(&end) && limited(&seen, tally) {
-                job.motion = &run_counted;
+                job.motion = &past_counted;
                 end = job.rounds(&mut chart, &mut seen, tally);
             }
-            runs = end.as_ref().is_ok_and(|e| !e.none());
-            if !runs {
+            past = end.as_ref().is_ok_and(|e| !e.none());
+            if !past {
                 (seen.boat_refused, seen.walled_in, seen.limit_refused) = said;
             }
         }
@@ -2100,18 +2101,8 @@ fn run(
                 complete: true,
             });
             // (`motion` would refuse to say how a leg over a limit is sailed)
-            if runs {
-                written(&run_cfg, weather, &run_counted, &proved, &mut out);
-                // the legs the boat is not steered on else
-                for (i, l) in proved.legs().iter().enumerate() {
-                    let (a, b) = (proved.points()[i], proved.points()[i + 1]);
-                    if !matches!(
-                        counted.leg(a, b, l.depart_ms, 300.0, l.helm),
-                        LegEnd::Done(_)
-                    ) {
-                        mark_into(&mut out.route, b, l.sailed.arrival_ms);
-                    }
-                }
+            if past {
+                written(&past_cfg, weather, &past_counted, &proved, &mut out);
             } else {
                 written(&cfg, weather, &counted, &proved, &mut out);
             }
@@ -2204,15 +2195,6 @@ fn limits_of(proved: &Proved) -> Limited {
     limited
 }
 
-/// Marks the point a leg ends at as reached by a dead run.
-fn mark_into(route: &mut [RoutePoint], at: LatLon, time_ms: i64) {
-    for p in route {
-        if p.at == at && p.time_ms == time_ms && !p.anchored {
-            p.data_mask |= DataMask::DEAD_RUN.0;
-        }
-    }
-}
-
 /// The route points of a proved route, with what `isochrone::run` says of
 /// each.
 fn written(
@@ -2272,6 +2254,9 @@ fn written(
         let upwind = into.is_some_and(|l| l.sailed.end.twa_deg.is_some_and(is_tack));
         if into.is_some_and(|l| l.sailed.motor_s > 0.0) {
             data = DataMask::MOTOR_USED;
+        }
+        if into.is_some_and(|l| l.sailed.motor_needed_s > 0.0) {
+            data |= DataMask::MOTOR_NEEDED;
         }
         let mut point = RoutePoint {
             node: None,

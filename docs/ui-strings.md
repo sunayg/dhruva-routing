@@ -25,6 +25,7 @@
 | 2 | HIGHEST_WAVES | Highest waves |
 | 2 | TACK_TIME | Time for a tack |
 | 2 | GYBE_TIME | Time for a gybe |
+| 2 | DOWNWIND_LIMIT | Downwind limit |
 | 2 | USE_MOTOR | Use motor |
 | 4 | MOTOR_BELOW | Motor when slower than |
 | 3 | MOTOR_SPEED | Speed under motor |
@@ -176,8 +177,8 @@
 | 1 | ANCHOR | Anchor |
 | 1 | ANCHOR_TO | to |
 | 11 | ANCHOR_CHECK | Check the depth, the bottom and no-anchoring areas on the chart. |
-| 2 | DEAD_DOWNWIND | Dead downwind |
-| 12 | DEAD_DOWNWIND_RISK | No room to gybe there. Take care: the boom may swing across. |
+| 3 | MOTOR_NEEDED | Needs the motor |
+| 8 | MOTOR_NEEDED_WHY | Too narrow to sail there with this wind. |
 | 3 | anchor_mark | Anchor 4 h |
 | 3 | DEPTH_NOT_KNOWN | Depth not known |
 | 2 | FINDING_ROUTE | Finding route |

@@ -105,8 +105,8 @@ fn list_row(f: &Found, tag: Option<Tag>, shared: &Shared, other_limits: bool) ->
         say(text::OTHER_LIMITS);
     }
     let mut wrong: Vec<String> = s.over.iter().map(|o| o.line(&f.spec)).collect();
-    if !job::dead_runs(&s.route).is_empty() {
-        wrong.push(text::DEAD_DOWNWIND.to_string());
+    if !job::motor_needed(&s.route).is_empty() {
+        wrong.push(text::MOTOR_NEEDED.to_string());
     }
     match short {
         Some(nm) => wrong.push(text::stops_short_of(nm)),

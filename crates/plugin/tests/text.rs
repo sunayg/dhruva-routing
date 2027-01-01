@@ -18,7 +18,7 @@ fn from_the_design(name: &str) -> bool {
             "TYPICAL_SPEEDS",
             // the approved design of waiting at anchor
             "ANCHOR_CHECK",
-            "DEAD_DOWNWIND_RISK",
+            "MOTOR_NEEDED_WHY",
             "NO_WIND_HERE",
             "ROUTES_FULL",
             "ON_LAND_PICK",

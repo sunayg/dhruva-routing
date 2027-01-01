@@ -17,6 +17,8 @@ pub const WAVES_M: (f64, f64, f64) = (0.5, 15.0, 0.5);
 /// Least, most and step of the time for a tack or a gybe, minutes. Not
 /// less: a turn that costs nearly nothing is taken every few hundred metres.
 pub const TURN_MIN: (f64, f64, f64) = (0.5, 15.0, 0.5);
+/// Least, most and step of the downwind limit, degrees off the wind.
+pub const DOWNWIND_DEG: (f64, f64, f64) = (120.0, 180.0, 5.0);
 /// Least, most and step of the speed below which the motor is used, knots.
 pub const MOTOR_BELOW_KN: (f64, f64, f64) = (0.5, 10.0, 0.5);
 /// Least, most and step of the speed under motor, knots.
@@ -33,6 +35,8 @@ pub struct BoatLimits {
     pub tack_min: f64,
     /// Time for a gybe, minutes.
     pub gybe_min: f64,
+    /// A sailing boat is steered no farther off the wind than this, degrees.
+    pub downwind_deg: f64,
     /// A sailing boat uses its motor in light wind.
     pub motor: bool,
     /// It motors when it would sail slower than this, knots.
@@ -52,6 +56,7 @@ impl Default for BoatLimits {
             highest_waves_m: 4.0,
             tack_min: 1.0,
             gybe_min: 1.0,
+            downwind_deg: 160.0,
             motor: false,
             motor_below_kn: 3.0,
             motor_kn: 5.0,
@@ -78,6 +83,7 @@ impl BoatLimits {
             highest_waves_m: held(self.highest_waves_m, WAVES_M, usual.highest_waves_m),
             tack_min: held(self.tack_min, TURN_MIN, usual.tack_min),
             gybe_min: held(self.gybe_min, TURN_MIN, usual.gybe_min),
+            downwind_deg: held(self.downwind_deg, DOWNWIND_DEG, usual.downwind_deg),
             motor: self.motor,
             motor_below_kn: held(self.motor_below_kn, MOTOR_BELOW_KN, usual.motor_below_kn),
             motor_kn: held(self.motor_kn, MOTOR_KN, usual.motor_kn),
@@ -161,7 +167,9 @@ impl Kept {
             (Some(m), true) => other(Some(m), l.anchor_deepest_m),
             _ => true,
         };
+        let downwind = spec.downwind_deg.or(Some(usual.downwind_deg));
         motored
+            || (turns && other(downwind, l.downwind_deg))
             || anchored
             || other(spec.max_wind_kn, l.most_wind_kn)
             || other(spec.max_waves_m, l.highest_waves_m)
@@ -177,6 +185,8 @@ impl Kept {
         spec.tack_s = Some(l.tack_min * 60.0);
         spec.gybe_s = Some(l.gybe_min * 60.0);
         let sails = !matches!(spec.boat, BoatSpec::Motor { .. });
+        spec.downwind_deg = sails.then_some(l.downwind_deg);
+        spec.needed_motor_kn = sails.then_some(l.motor_kn);
         spec.motor = (l.motor && sails).then_some(MotorSpec {
             below_kn: l.motor_below_kn,
             kn: l.motor_kn,
@@ -212,6 +222,12 @@ pub fn set_walls(spec: &RunSpec, cfg: &mut Config) {
     }
     if let Some(s) = spec.gybe_s {
         cfg.jibing_time_s = held(s, turn, usual.gybe_min * 60.0);
+    }
+    if let Some(deg) = spec.downwind_deg {
+        cfg.to_deg = held(deg, DOWNWIND_DEG, usual.downwind_deg);
+    }
+    if let Some(kn) = spec.needed_motor_kn {
+        cfg.motor_speed_kn = held(kn, MOTOR_KN, usual.motor_kn);
     }
     if let Some(m) = spec.motor {
         cfg.use_motor = true;

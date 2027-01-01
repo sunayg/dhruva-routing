@@ -4,7 +4,8 @@
 //! later, and every new leg can be held and is open on the chart's blocks.
 //! The exact check is the proof's.
 
-use crate::proof::{Leg, NO_HELM, arrival_watched, sail, wrapped};
+use crate::proof::{Leg, NO_HELM, sail, wrapped};
+use crate::search::OVER_COST;
 use crate::{Chart, LegSays, Stop};
 use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
 use isochrone::motion::{Helm, Motion};
@@ -29,43 +30,52 @@ struct Cut<'a, 'm, 'c, 'g> {
 }
 
 impl Cut<'_, '_, '_, '_> {
-    /// The arrival at each point; `None` from the first leg that can't be
-    /// held on.
-    fn times(&mut self, route: &[LatLon]) -> Result<Vec<Option<i64>>, Stop> {
+    /// The arrival at each point, and how long it was motored for want of
+    /// another way, s; `None` from the first leg that can't be held on.
+    fn times(&mut self, route: &[LatLon]) -> Result<Vec<Option<(i64, f64)>>, Stop> {
         let (mut t, mut helm) = (self.depart_ms, NO_HELM);
-        let mut out = vec![Some(t)];
+        let mut motored_s = 0.0;
+        let mut out = vec![Some((t, motored_s))];
         let mut held = true;
         for w in route.windows(2) {
             if held {
                 (self.go_on)()?;
                 match sail(self.motion, w[0], w[1], t, helm) {
-                    Ok(leg) => (t, helm) = (leg.time_ms, leg.helm),
+                    Ok(leg) => {
+                        (t, helm) = (leg.time_ms, leg.helm);
+                        motored_s += leg.motor_needed_s();
+                    }
                     Err(_) => held = false,
                 }
             }
-            out.push(held.then_some(t));
+            out.push(held.then_some((t, motored_s)));
         }
         Ok(out)
     }
 
+    /// The arrival, with the time motored for want of another way counted as
+    /// the search counts it.
     fn arrival(&mut self, route: &[LatLon]) -> Result<Option<i64>, Stop> {
-        arrival_watched(self.motion, route, self.depart_ms, self.go_on)
+        let end = self.times(route)?.pop().flatten();
+        Ok(end.map(|(t, s)| t.saturating_add((OVER_COST * s * 1000.0) as i64)))
     }
 
-    /// A new leg, if it can be held, is open, and is there by `by_ms`.
+    /// A new leg, if it can be held, is open, is there by `by_ms` and is
+    /// motored no longer than `most_s` for want of another way.
     fn join(
         &mut self,
         a: LatLon,
         b: LatLon,
         t: i64,
         helm: Helm,
-        by_ms: i64,
+        (by_ms, most_s): (i64, f64),
     ) -> Result<Option<Leg>, Stop> {
         (self.go_on)()?;
         let Ok(leg) = sail(self.motion, a, b, t, helm) else {
             return Ok(None);
         };
-        Ok((leg.time_ms <= by_ms && (self.open)(self.chart, a, b)).then_some(leg))
+        let sooner = leg.time_ms <= by_ms && leg.motor_needed_s() <= most_s + 1.0;
+        Ok((sooner && (self.open)(self.chart, a, b)).then_some(leg))
     }
 
     /// From each point kept, jump to the farthest that can be joined to it.
@@ -77,7 +87,10 @@ impl Cut<'_, '_, '_, '_> {
         let last = route.len() - 1;
         while i < last {
             let to = |cut: &mut Self, j: usize| match orig[j] {
-                Some(by) => cut.join(route[i], route[j], t, helm, by),
+                Some((by, s)) => {
+                    let most_s = s - orig[i].map_or(0.0, |o| o.1);
+                    cut.join(route[i], route[j], t, helm, (by, most_s))
+                }
                 None => Ok(None),
             };
             let mut best = None;
@@ -107,7 +120,7 @@ impl Cut<'_, '_, '_, '_> {
             match best {
                 Some(leg) => (t, helm) = (leg.time_ms, leg.helm),
                 // not to be held at this time: the caller's mend will see
-                None => t = orig[low].unwrap_or(t),
+                None => t = orig[low].map_or(t, |o| o.0),
             }
             out.push(route[low]);
             i = low;

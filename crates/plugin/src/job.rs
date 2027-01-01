@@ -284,6 +284,14 @@ pub struct RunSpec {
     /// The boat's time for a gybe, seconds; as `tack_s`.
     #[serde(default)]
     pub gybe_s: Option<f64>,
+    /// A sailing boat is steered no farther off the wind than this, degrees.
+    /// None: 160.
+    #[serde(default)]
+    pub downwind_deg: Option<f64>,
+    /// Its speed under motor where no way stays inside its angles to the
+    /// wind, knots. None: 5.
+    #[serde(default)]
+    pub needed_motor_kn: Option<f64>,
     /// A sailing boat's motor for light wind. None: it only sails (and so
     /// did every plan from before there was one).
     #[serde(default)]
@@ -341,10 +349,10 @@ pub struct RoutePt {
     /// The leg into this point was under motor, or part of it.
     #[serde(default)]
     pub motor: bool,
-    /// The leg into this point is sailed dead downwind, or nearly, for there
-    /// is no other way through.
+    /// The leg into this point is motored, all or part, for it lies outside
+    /// the boat's angles to the wind and there is no other way.
     #[serde(default)]
-    pub dead_run: bool,
+    pub motor_needed: bool,
     /// The boat waited at anchor here: the point before is when it arrived,
     /// this one when it leaves, and between them is no leg (see [`legs`]).
     #[serde(default)]
@@ -394,9 +402,9 @@ pub fn waits(route: &[RoutePt]) -> Vec<Wait> {
         .collect()
 }
 
-/// Where and when each stretch sailed dead downwind starts.
-pub fn dead_runs(route: &[RoutePt]) -> Vec<(Pos, i64)> {
-    let first = |i: usize| route[i].dead_run && !route[i - 1].dead_run;
+/// Where and when each stretch that needs the motor starts.
+pub fn motor_needed(route: &[RoutePt]) -> Vec<(Pos, i64)> {
+    let first = |i: usize| route[i].motor_needed && !route[i - 1].motor_needed;
     (1..route.len())
         .filter(|&i| first(i))
         .map(|i| &route[i - 1])
@@ -844,7 +852,7 @@ pub fn route_points(legs: &[trip::LegResult]) -> Vec<RoutePt> {
             depth_unchecked: sailed && p.depth_unchecked,
             over: sailed && over,
             motor: sailed && DataMask(p.data_mask).contains(DataMask::MOTOR_USED),
-            dead_run: sailed && DataMask(p.data_mask).contains(DataMask::DEAD_RUN),
+            motor_needed: sailed && DataMask(p.data_mask).contains(DataMask::MOTOR_NEEDED),
             anchored: p.anchored,
             tws_kn: p.leg.map(|l| l.tws_kn),
             twd_deg: p.leg.map(|l| l.twd_deg),

@@ -286,6 +286,8 @@ fn run_trip(args: &Args, world: &Arc<World>, name: &str) -> Result<Timed, String
             max_waves_m: Some(HIGHEST_WAVES_M),
             tack_s: None,
             gybe_s: None,
+            downwind_deg: None,
+            needed_motor_kn: None,
             anchor: args.anchor.filter(|_| !args.motor),
         })
         .collect();

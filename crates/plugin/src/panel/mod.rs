@@ -570,6 +570,8 @@ fn spec_of(plan: &Plan, env: &Env) -> Option<RunSpec> {
         max_waves_m: None,
         tack_s: None,
         gybe_s: None,
+        downwind_deg: None,
+        needed_motor_kn: None,
         motor: None,
         anchor: None,
     };
