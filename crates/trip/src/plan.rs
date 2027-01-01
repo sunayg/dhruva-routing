@@ -640,6 +640,7 @@ pub fn plan_with(
             fuel_l: leg_fuel_l,
             over: limited.over,
             waves_unchecked: limited.waves_unchecked,
+            top_wind: limited.top_wind,
         });
 
         if let Some(why) = gate_failure {

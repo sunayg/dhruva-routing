@@ -2,7 +2,7 @@
 //! One route: when it arrives, whether the way was checked, and the rest.
 
 use super::*;
-use crate::job::{WarningOut, pos_text};
+use crate::job::{Over, WarningOut};
 use crate::routes::Found;
 use crate::way::Way;
 
@@ -31,11 +31,14 @@ pub(super) fn newer_wind<'a>(f: &Found, env: &'a Env) -> Option<&'a ForecastInfo
 
 /// The most wind along the route, and when.
 pub(super) fn top_wind(s: &Summary) -> Option<(f64, i64)> {
-    s.route
-        .iter()
-        .filter_map(|p| Some((p.tws_kn?, p.time_ms)))
-        .max_by(|a, b| a.0.total_cmp(&b.0))
-        .filter(|_| s.wind_looked_at)
+    // (a route kept from before has only what it met at its points)
+    let at_points = || {
+        s.route
+            .iter()
+            .filter_map(|p| Some((p.tws_kn?, p.time_ms)))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    s.top_wind.or_else(at_points).filter(|_| s.wind_looked_at)
 }
 
 /// How far short of the end a route stops, if it does.
@@ -120,6 +123,16 @@ fn figures(f: &Found, leave: bool) -> Node {
         let min = words(&text::duration(trip_min(0, motored)));
         list.push(figure("motor", text::UNDER_MOTOR, min));
     }
+    // in the figures too: a low panel shows nothing else
+    if s.over.is_some() {
+        list.insert(
+            0,
+            UiRow {
+                value: Some(words(text::OVER_SHORT)),
+                ..pick_row("over", "", Vec::new(), true)
+            },
+        );
+    }
     if leave {
         list.insert(0, figure("leave", text::LEAVE, Cell::Time(s.departure_ms)));
     }
@@ -158,6 +171,32 @@ fn stops_at(s: &Summary) -> Option<Node> {
         })
         .collect();
     (!list.is_empty()).then(|| facts("stopsat", "", list))
+}
+
+/// Where and when each stretch over the limits starts.
+fn over_rows(s: &Summary, over: &Over) -> Vec<UiRow> {
+    let mut starts = vec![(over.at, over.at_ms)];
+    let mut was = true;
+    // the first is known to the slice; the others to their leg's start
+    for w in s.route.windows(2).filter(|w| w[1].time_ms > over.at_ms) {
+        if w[1].over && !was {
+            let (lat_deg, lon_deg) = (w[0].lat_deg, w[0].lon_deg);
+            starts.push((Pos { lat_deg, lon_deg }, w[0].time_ms));
+        }
+        was = w[1].over;
+    }
+    let row = |(i, (at, ms)): (usize, (Pos, i64))| {
+        let at = Cell::Position(LatLon {
+            lat_deg: at.lat_deg,
+            lon_deg: at.lon_deg,
+        });
+        UiRow {
+            value: Some(Cell::Time(ms)),
+            ..pick_row(&format!("o{i}"), text::OVER_FROM, vec![at], false)
+        }
+    };
+    let most = MAX_STOP_ROWS;
+    starts.into_iter().take(most).enumerate().map(row).collect()
 }
 
 /// Strongest wind, and the wind the route was found with.
@@ -279,15 +318,7 @@ impl Model {
         }
         c.push(figures(f, of_many));
         if let Some(over) = &s.over {
-            let at = GeoLatLon {
-                lat_deg: over.at.lat_deg,
-                lon_deg: over.at.lon_deg,
-            };
-            let first = UiRow {
-                value: Some(Cell::Time(over.at_ms)),
-                ..pick_row("first", text::OVER_FROM, vec![words(&pos_text(at))], false)
-            };
-            c.push(facts("overat", "", vec![first]));
+            c.push(facts("overat", "", over_rows(s, over)));
         }
         // a way checked and clear is not a warning: small print, with no
         // sign or bold, which a status has

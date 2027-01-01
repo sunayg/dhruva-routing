@@ -10,6 +10,8 @@
   restart, when one route had many things to say.
 - Fixed: after a restart the plan could say **Forecast gone** for a forecast
   that is still on the device.
+- A route over your limits says so on a low panel too, and lists every stretch
+  over them. **Strongest wind** counts the wind between the route's points.
 - A single route found with other limits than your boat's now says so.
 - Set how long a tack and a gybe take, for each boat.
 - From, To and the stops are kept when the app is closed.

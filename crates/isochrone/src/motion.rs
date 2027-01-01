@@ -107,6 +107,8 @@ pub struct Sailed {
     /// Time over a wind or wave limit ([`Limits::Counted`]).
     pub over_s: f64,
     pub max_tws_kn: f64,
+    /// When that was.
+    pub max_tws_ms: i64,
     pub max_hs_m: Option<f64>,
     /// Some of it was sailed with no wave height known.
     pub waves_missing: bool,
@@ -531,6 +533,7 @@ impl<'a> Motion<'a> {
             turns: 0,
             over_s: 0.0,
             max_tws_kn: 0.0,
+            max_tws_ms: depart_ms,
             max_hs_m: None,
             waves_missing: false,
             over_at: None,
@@ -602,7 +605,9 @@ impl<'a> Motion<'a> {
             }
             let spent_s = lost_s + run_s;
 
-            sailed.max_tws_kn = sailed.max_tws_kn.max(sea.tws_kn);
+            if sea.tws_kn > sailed.max_tws_kn {
+                (sailed.max_tws_kn, sailed.max_tws_ms) = (sea.tws_kn, time_ms);
+            }
             if let Some(h) = sea.hs_m {
                 sailed.max_hs_m = Some(sailed.max_hs_m.map_or(h, |m| m.max(h)));
             } else {

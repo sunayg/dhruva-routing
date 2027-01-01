@@ -115,6 +115,9 @@ pub struct Limited {
     /// Some of the route has no wave height: the wave limit was not checked
     /// there.
     pub waves_unchecked: bool,
+    /// The most wind of the whole route, kn, and when: between its points
+    /// too. `None`: no route.
+    pub top_wind: Option<(f64, i64)>,
 }
 
 /// [`route_with`], and what the route says of the limits. With `allow_over`,
@@ -1623,11 +1626,13 @@ fn run(
 /// What the proved legs say of the limits.
 fn limits_of(proved: &Proved) -> Limited {
     let mut limited = Limited::default();
-    let (mut max_tws_kn, mut max_hs_m) = (0.0f64, None::<f64>);
+    let mut max_hs_m = None::<f64>;
     for (i, leg) in proved.legs().iter().enumerate() {
         let s = &leg.sailed;
         limited.waves_unchecked |= s.waves_missing;
-        max_tws_kn = max_tws_kn.max(s.max_tws_kn);
+        if limited.top_wind.is_none_or(|(kn, _)| s.max_tws_kn > kn) {
+            limited.top_wind = Some((s.max_tws_kn, s.max_tws_ms));
+        }
         if let Some(h) = s.max_hs_m {
             max_hs_m = Some(max_hs_m.map_or(h, |m| m.max(h)));
         }
@@ -1646,7 +1651,7 @@ fn limits_of(proved: &Proved) -> Limited {
         over.legs.push(i as u32);
     }
     if let Some(over) = &mut limited.over {
-        over.max_tws_kn = max_tws_kn;
+        over.max_tws_kn = limited.top_wind.map_or(0.0, |(kn, _)| kn);
         over.max_hs_m = max_hs_m;
     }
     limited

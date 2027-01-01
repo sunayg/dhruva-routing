@@ -1700,10 +1700,51 @@ fn over_details_open_with_the_line_and_where() {
     let t = page(&env);
     assert_eq!(ids(&t)[0], "over");
     assert_eq!(status_text(&t, "over"), OVER_LINE);
-    let r = row_of(&t, "overat", "first");
+    let r = row_of(&t, "overat", "o0");
     assert_eq!(r.title, "Over from");
     assert!(matches!(r.value, Some(Cell::Time(t)) if t == T0 + H));
-    assert_eq!(detail(&t, "overat", "first"), "50.00°N 5.00°W");
+    // the app writes a position its own way
+    assert!(matches!(&r.detail[0], Cell::Position(p) if p.lat_deg == 50.0));
+    // a low panel shows the big figures and nothing else
+    let first = &list(&t, "figures").rows[0];
+    assert!(matches!(&first.value, Some(Cell::Text(t)) if t == "Over your limits"));
+    assert!(matches!(first.level, Level::Warning));
+}
+
+#[test]
+fn every_stretch_over_the_limits_is_listed() {
+    let env = env_one(|f| {
+        make_over(f);
+        let start = f.summary.route[0].clone();
+        f.summary.route = (0..8)
+            .map(|k| {
+                let mut p = start.clone();
+                p.time_ms = T0 + k * H;
+                p.over = [2, 3, 6].contains(&k);
+                p
+            })
+            .collect();
+    });
+    let t = page(&env);
+    let from: Vec<i64> = list(&t, "overat")
+        .rows
+        .iter()
+        .map(|r| match r.value {
+            Some(Cell::Time(ms)) => (ms - T0) / H,
+            _ => panic!("no time"),
+        })
+        .collect();
+    assert_eq!(from, [1, 5]);
+}
+
+/// The wind between two points of the route may be more than at either.
+#[test]
+fn the_strongest_wind_is_that_of_the_whole_way() {
+    let env = env_one(|f| f.summary.top_wind = Some((38.0, T0 + H)));
+    let t = page(&env);
+    let r = row_of(&t, "wind", "strongest");
+    assert!(matches!(r.value, Some(Cell::Number((kn, _))) if kn == 38.0));
+    assert!(matches!(r.detail[0], Cell::Time(t) if t == T0 + H));
 }
 
 #[test]

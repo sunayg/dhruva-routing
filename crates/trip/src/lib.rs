@@ -239,6 +239,8 @@ pub struct LegResult {
     pub over: Option<OverLimits>,
     /// Some of it has no wave height: the wave limit was not checked there.
     pub waves_unchecked: bool,
+    /// The most wind on it, kn, and when: between the route's points too.
+    pub top_wind: Option<(f64, i64)>,
 }
 
 /// What a named point of the trip is.

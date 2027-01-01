@@ -634,6 +634,10 @@ pub struct Summary {
     /// checked there.
     #[serde(default)]
     pub waves_unchecked: bool,
+    /// The most wind on the way, kn, and when: between the points too.
+    /// `None` for a route from before this was kept.
+    #[serde(default)]
+    pub top_wind: Option<(f64, i64)>,
     /// The chart's safety depth the run used, metres.
     pub safety_depth_m: f64,
     /// Fingerprint of everything the run made (for tests and bug reports).
@@ -983,6 +987,7 @@ fn no_route(
         way: Way::NotChecked,
         over: None,
         waves_unchecked: false,
+        top_wind: None,
         safety_depth_m,
         digest: Digest::new().hex(),
         wind: wind.into(),
@@ -1585,6 +1590,11 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done,
         way,
         over,
         waves_unchecked,
+        top_wind: out
+            .legs
+            .iter()
+            .filter_map(|l| l.top_wind)
+            .max_by(|a, b| a.0.total_cmp(&b.0)),
         safety_depth_m: hazards.safety_depth_m().unwrap_or(0.0),
         digest: d.hex(),
         wind: (&weather.wind).into(),

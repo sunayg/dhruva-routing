@@ -76,7 +76,9 @@ fn go(sea: &Sea, allow_over: bool, ctl: &mut Ctl) -> Result<(Outcome, Limited), 
 fn within_the_limits_nothing_is_said() {
     let (out, limited) = go(&Sea::new(14.0, Some(1.0)), true, &mut Ctl::default()).unwrap();
     assert_eq!(out.finish, Finish::Reached);
-    assert_eq!(limited, Limited::default());
+    assert!(limited.over.is_none() && !limited.waves_unchecked);
+    let (kn, at_ms) = limited.top_wind.expect("the most wind");
+    assert!((kn - 14.0).abs() < 0.5 && at_ms >= T0, "{kn} {at_ms}");
 }
 
 #[test]
