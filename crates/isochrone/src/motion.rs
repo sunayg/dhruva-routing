@@ -563,6 +563,14 @@ impl<'a> Motion<'a> {
         self.weather.covers(t_ms, self.cfg.currents)
     }
 
+    /// A power boat, or a sailing boat set to use its motor: it never tacks.
+    pub fn motors(&self) -> bool {
+        match &self.cfg.boat {
+            BoatModel::Sail(_) => self.cfg.use_motor,
+            _ => true,
+        }
+    }
+
     /// Time lost in a tack or a gybe.
     pub fn turn_s(&self) -> f64 {
         if self.cfg.tacking_time_s > 0.0 {

@@ -354,3 +354,14 @@ fn blocks_are_shared_and_the_same_again() {
     assert_eq!(first.route, second.route);
     reached_clear(&first, b, &charts);
 }
+
+#[test]
+fn two_rocks_far_at_sea_need_one_extra_round() {
+    let mut charts = TestCharts::open();
+    charts.rocks.push((ll(15.0, 65.2), 0.2));
+    charts.rocks.push((ll(15.0, 65.55), 0.2));
+    let (out, tally) = go(A, B, &charts);
+    println!("{tally:?}");
+    reached_clear(&out, B, &charts);
+    assert_eq!((tally.chart_failures, tally.fine), (1, 2), "{tally:?}");
+}

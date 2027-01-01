@@ -6,8 +6,9 @@ mod common;
 
 use common::charts::{Box4, Rng, TestCharts, ll, near_nm};
 use common::sky::{Ctl, Sky, T0, boat};
-use isochrone::geo::{LatLon, gc_destination, gc_distance_nm};
-use isochrone::result::Finish;
+use isochrone::geo::{LatLon, gc_destination, gc_distance_nm, gc_inverse};
+use isochrone::motion::{Helm, LegEnd, Limits, Motion};
+use isochrone::result::{Finish, RoutePoint};
 use isochrone::run::Request;
 use passage::{BlockCache, KeptBlocks, Land, Res, route_counted};
 
@@ -62,11 +63,31 @@ fn trip(seed: u64) -> (LatLon, LatLon, TestCharts, Sky) {
     (a, b, charts, sky)
 }
 
-#[test]
-fn thirty_random_trips_touch_nothing() {
+/// Every leg of it can be sailed as drawn, in 5-minute slices.
+fn sailable(sky: &Sky, route: &[RoutePoint]) {
+    let cfg = boat();
+    let motion = Motion::new(&cfg, sky, Limits::Walls);
+    let mut helm = Helm {
+        twa_deg: None,
+        polar: None,
+    };
+    for w in route.windows(2) {
+        match motion.leg(w[0].at, w[1].at, w[0].time_ms, 300.0, helm) {
+            LegEnd::Done(s) => helm = s.end,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// The trips of these seeds, and those that found no route. `ahead`: a
+/// steady wind from where the boat is going.
+fn run(seeds: std::ops::RangeInclusive<u64>, ahead: bool) -> Vec<u64> {
     let mut lost = Vec::new();
-    for seed in 1..=30 {
-        let (a, b, charts, sky) = trip(seed);
+    for seed in seeds {
+        let (a, b, charts, mut sky) = trip(seed);
+        if ahead {
+            sky = Sky::steady(gc_inverse(a, b).0, sky.kn);
+        }
         let kept = BlockCache::new();
         let under = KeptBlocks {
             inner: &charts,
@@ -77,10 +98,14 @@ fn thirty_random_trips_touch_nothing() {
         let (out, tally) = route_counted(&req, &sky, &under, &kept, &mut Ctl::default());
         let out = out.expect("an outcome");
         println!(
-            "{seed:2} {:4.0} nm {:?} {} points, {:?} {:.1} s, peak {} MiB",
+            "{seed:2} {:4.0} nm {:?} {} points {:.1} h {} turns, {} masks {} exact, {:?} {:.1} s, peak {} MiB",
             gc_distance_nm(a, b),
             matches!(out.finish, Finish::Reached),
             out.route.len(),
+            out.arrival_ms.map_or(0.0, |t| (t - T0) as f64 / 3.6e6),
+            out.route.iter().filter(|p| p.tacked || p.jibed).count(),
+            charts.masks.borrow().len(),
+            charts.checks.borrow().len(),
             tally,
             started.elapsed().as_secs_f64(),
             out.work.peak_bytes >> 20,
@@ -88,6 +113,7 @@ fn thirty_random_trips_touch_nothing() {
         if out.finish == Finish::Reached {
             let path: Vec<LatLon> = out.route.iter().map(|p| p.at).collect();
             assert_eq!(charts.touches(&path), None, "seed {seed}");
+            sailable(&sky, &out.route);
             assert_eq!((path[0], path[path.len() - 1]), (a, b), "seed {seed}");
         } else {
             assert!(out.route.is_empty(), "seed {seed}");
@@ -95,5 +121,15 @@ fn thirty_random_trips_touch_nothing() {
         }
     }
     println!("no route: {lost:?}");
-    assert!(lost.len() <= 3, "{lost:?}");
+    lost
+}
+
+#[test]
+fn thirty_random_trips_touch_nothing() {
+    assert_eq!(run(1..=30, false), []);
+}
+
+#[test]
+fn thirty_beats_touch_nothing_and_every_leg_sails() {
+    assert_eq!(run(31..=60, true), []);
 }
