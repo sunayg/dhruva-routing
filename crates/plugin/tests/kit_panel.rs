@@ -1160,6 +1160,8 @@ fn a_forecast_gone_from_the_store_is_gone_here_too() {
     // what an older version copied
     std::fs::create_dir_all(d.0.join("wind")).unwrap();
     std::fs::write(d.0.join("wind/0.bin"), b"old").unwrap();
+    // one a cut write never listed
+    std::fs::write(d.0.join("wind/1.bin"), b"old").unwrap();
     let list = br#"{"seq":1,"next":1,"files":["wind/0.bin"]}"#;
     std::fs::write(d.0.join("wind.json"), list).unwrap();
 
@@ -1169,6 +1171,7 @@ fn a_forecast_gone_from_the_store_is_gone_here_too() {
     assert_eq!(line(&kit, "wind"), None);
     assert!(!d.0.join("wind.json").exists());
     assert!(!d.0.join("wind/0.bin").exists());
+    assert!(!d.0.join("wind/1.bin").exists());
 }
 
 #[test]

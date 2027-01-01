@@ -138,22 +138,16 @@ fn list_winds() -> Result<Vec<fields::FieldInfo>, HostError> {
     LiveFields.list_fields()
 }
 
-/// Older versions kept copies of the wind in the folder: they go.
+/// Older versions kept copies of the wind in the folder: they go, also one
+/// that a cut write left out of its list.
 fn drop_wind_copies() {
-    #[derive(serde::Deserialize)]
-    struct Copies {
-        files: Vec<String>,
-    }
-    for list in ["wind.json", "wind.2.json"] {
-        let Ok(bytes) = StorageFiles.read(list) else {
-            continue;
-        };
-        if let Ok(copies) = serde_json::from_slice::<Copies>(&bytes) {
-            for name in copies.files {
-                let _ = StorageFiles.remove(&name);
-            }
+    let Ok(kept) = storage::list() else {
+        return;
+    };
+    for f in kept {
+        if f.name.starts_with("wind/") || f.name == "wind.json" || f.name == "wind.2.json" {
+            let _ = StorageFiles.remove(&f.name);
         }
-        let _ = StorageFiles.remove(list);
     }
 }
 
