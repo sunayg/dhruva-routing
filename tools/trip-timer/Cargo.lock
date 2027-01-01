@@ -348,7 +348,7 @@ dependencies = [
 [[package]]
 name = "dhruva-charts"
 version = "1.0.0-dev"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=96e56c2be8280379cf630b1635e75b7644a08bce#96e56c2be8280379cf630b1635e75b7644a08bce"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
 dependencies = [
  "dhruva-cm93",
  "dhruva-core",
@@ -367,7 +367,7 @@ dependencies = [
 [[package]]
 name = "dhruva-cm93"
 version = "1.0.0-dev"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=96e56c2be8280379cf630b1635e75b7644a08bce#96e56c2be8280379cf630b1635e75b7644a08bce"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
 dependencies = [
  "dhruva-core",
  "dhruva-s57",
@@ -379,7 +379,7 @@ dependencies = [
 [[package]]
 name = "dhruva-core"
 version = "1.0.0-dev"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=96e56c2be8280379cf630b1635e75b7644a08bce#96e56c2be8280379cf630b1635e75b7644a08bce"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
 dependencies = [
  "chrono",
  "serde",
@@ -389,7 +389,7 @@ dependencies = [
 [[package]]
 name = "dhruva-download"
 version = "1.0.0-dev"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=96e56c2be8280379cf630b1635e75b7644a08bce#96e56c2be8280379cf630b1635e75b7644a08bce"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
 dependencies = [
  "dhruva-core",
  "rusqlite",
@@ -405,7 +405,7 @@ dependencies = [
 [[package]]
 name = "dhruva-engine"
 version = "1.0.0-dev"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=96e56c2be8280379cf630b1635e75b7644a08bce#96e56c2be8280379cf630b1635e75b7644a08bce"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -444,7 +444,7 @@ dependencies = [
 [[package]]
 name = "dhruva-gpx"
 version = "1.0.0-dev"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=96e56c2be8280379cf630b1635e75b7644a08bce#96e56c2be8280379cf630b1635e75b7644a08bce"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
 dependencies = [
  "chrono",
  "dhruva-core",
@@ -456,7 +456,7 @@ dependencies = [
 [[package]]
 name = "dhruva-plugin-protocol"
 version = "0.1.0"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=96e56c2be8280379cf630b1635e75b7644a08bce#96e56c2be8280379cf630b1635e75b7644a08bce"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
 dependencies = [
  "postcard",
  "rustix",
@@ -466,7 +466,7 @@ dependencies = [
 [[package]]
 name = "dhruva-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=96e56c2be8280379cf630b1635e75b7644a08bce#96e56c2be8280379cf630b1635e75b7644a08bce"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
 dependencies = [
  "wit-bindgen",
 ]
@@ -474,7 +474,7 @@ dependencies = [
 [[package]]
 name = "dhruva-s52"
 version = "1.0.0-dev"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=96e56c2be8280379cf630b1635e75b7644a08bce#96e56c2be8280379cf630b1635e75b7644a08bce"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
 dependencies = [
  "dhruva-core",
  "dhruva-s57",
@@ -491,7 +491,7 @@ dependencies = [
 [[package]]
 name = "dhruva-s57"
 version = "1.0.0-dev"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=96e56c2be8280379cf630b1635e75b7644a08bce#96e56c2be8280379cf630b1635e75b7644a08bce"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
 dependencies = [
  "dhruva-core",
  "log",
@@ -503,7 +503,7 @@ dependencies = [
 [[package]]
 name = "dhruva-tides"
 version = "1.0.0-dev"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=96e56c2be8280379cf630b1635e75b7644a08bce#96e56c2be8280379cf630b1635e75b7644a08bce"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
 dependencies = [
  "chrono",
  "chrono-tz",

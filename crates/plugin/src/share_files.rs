@@ -19,8 +19,13 @@ use dhruva_plugin_sdk::dhruva::plugin::types::HostError;
 use grib::grids::{PubField, Quantity};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The plugin's id (`plugin.toml`): the publisher of its own fields.
-pub const ME: &str = "org.dhruva.routing";
+/// The plugin's id (`plugin.toml`): the publisher of its own fields. The host
+/// does not tell a plugin its id, so a build under another one (a test build
+/// beside the real one) names it: `ROUTING_ID`, read by `scripts/`.
+pub const ME: &str = match option_env!("ROUTING_ID") {
+    Some(id) => id,
+    None => "org.dhruva.routing",
+};
 
 /// The calls of `fields` publishing needs.
 pub trait Publish {

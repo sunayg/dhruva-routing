@@ -426,7 +426,7 @@ dependencies = [
 [[package]]
 name = "dhruva-grib"
 version = "0.2.0"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=96e56c2be8280379cf630b1635e75b7644a08bce#96e56c2be8280379cf630b1635e75b7644a08bce"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
 dependencies = [
  "bzip2",
  "fieldglass-aec",
@@ -438,7 +438,7 @@ dependencies = [
 [[package]]
 name = "dhruva-plugin-host"
 version = "0.1.0"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=96e56c2be8280379cf630b1635e75b7644a08bce#96e56c2be8280379cf630b1635e75b7644a08bce"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
 dependencies = [
  "dhruva-plugin-protocol",
  "libc",
@@ -451,7 +451,7 @@ dependencies = [
 [[package]]
 name = "dhruva-plugin-protocol"
 version = "0.1.0"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=96e56c2be8280379cf630b1635e75b7644a08bce#96e56c2be8280379cf630b1635e75b7644a08bce"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
 dependencies = [
  "postcard",
  "rustix",
@@ -461,7 +461,7 @@ dependencies = [
 [[package]]
 name = "dhruva-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=96e56c2be8280379cf630b1635e75b7644a08bce#96e56c2be8280379cf630b1635e75b7644a08bce"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
 dependencies = [
  "wit-bindgen",
 ]
@@ -469,7 +469,7 @@ dependencies = [
 [[package]]
 name = "dhruva-plugin-testkit"
 version = "0.1.0"
-source = "git+https://github.com/sunayg/dhruva-nav?rev=96e56c2be8280379cf630b1635e75b7644a08bce#96e56c2be8280379cf630b1635e75b7644a08bce"
+source = "git+https://github.com/sunayg/dhruva-nav?rev=9086d692b6d02afc796560e08c6cde72667e65b9#9086d692b6d02afc796560e08c6cde72667e65b9"
 dependencies = [
  "dhruva-plugin-host",
  "dhruva-plugin-protocol",

@@ -1821,6 +1821,145 @@ fn a_forecast_listed_after_the_start_is_the_plans_again() {
     assert!(wind(&kit).starts_with("GFS test"), "{}", wind(&kit));
 }
 
+// ------------------------------------------------------ the route's wind
+
+/// A forecast like `seed`'s: another dataset, run or model.
+fn seed_as(
+    kit: &mut Kit,
+    dataset: &str,
+    model: &str,
+    run_ms: i64,
+    replace: Option<&str>,
+) -> String {
+    let mut args = vec![
+        ("wgrid", Value::Text("uniform-w.wgrid".into())),
+        ("dataset", Value::Text(dataset.into())),
+        ("source", Value::Text(model.into())),
+        ("run_time_ms", Value::Text(run_ms.to_string())),
+    ];
+    if let Some(id) = replace {
+        args.push(("replace", Value::Text(id.into())));
+    }
+    text(kit.command("test-seed", &args).unwrap())
+}
+
+fn drawn(kit: &Kit) -> Vec<(String, String)> {
+    let shown = kit.shown_fields().into_iter();
+    shown.map(|(id, look)| (id, format!("{look:?}"))).collect()
+}
+
+fn shading(id: &str) -> Vec<(String, String)> {
+    vec![(id.to_string(), "Shading".to_string())]
+}
+
+fn mine(kit: &Kit) -> bool {
+    let hints = &panel(kit).hints;
+    hints.iter().any(|(k, v)| k == "fields" && v == "mine")
+}
+
+const GONE_LINE: &str = "Forecast gone: no wind on the chart";
+
+fn says_gone(kit: &Kit) -> bool {
+    texts(kit).contains(&GONE_LINE.to_string())
+}
+
+/// Picks a route of the list.
+fn pick_route(kit: &mut Kit, letter: &str) {
+    let list = ids(kit).into_iter().find(|i| i.starts_with("routes#"));
+    pick(kit, &list.expect("the list"), letter);
+}
+
+/// A route found with `wind`.
+fn run_with(kit: &mut Kit, job: u64, wind: &str) {
+    let polar = kit_polar(kit);
+    let spec = format!(
+        r#"{{"start":{{"lat_deg":50.0,"lon_deg":-5.0}},
+            "end":{{"lat_deg":49.989615385,"lon_deg":-3.445548393}},
+            "departure_ms":{T0},"boat":{{"file":"{polar}"}},
+            "wind":{{"field":"{wind}"}}}}"#
+    );
+    kit.job(job, "compute", &[("spec", Value::Text(batch_of(&spec)))])
+        .unwrap();
+    assert_eq!(summary(kit).status, "reached");
+}
+
+#[test]
+fn the_chart_draws_the_wind_the_picked_route_was_found_with() {
+    let d = dir("kp-own-wind");
+    let mut kit = ready(&d);
+    kit.fields_changed().unwrap();
+    let gfs = kit.shown_fields()[0].0.clone();
+    assert!(mine(&kit), "the plan draws its own forecast");
+    let ecmwf = seed_as(&mut kit, "ec-00", "ECMWF test", RUN_MS - 3_600_000, None);
+    run_with(&mut kit, 30, &gfs);
+    assert_eq!(drawn(&kit), shading(&gfs));
+    assert!(mine(&kit));
+    run_with(&mut kit, 31, &ecmwf);
+    // a second route of the trip: pick each in turn
+    for (letter, id) in [("B", &ecmwf), ("A", &gfs), ("B", &ecmwf), ("A", &gfs)] {
+        pick_route(&mut kit, letter);
+        assert_eq!(drawn(&kit), shading(id), "route {letter}");
+    }
+
+    // a newer run of route A's model: still the old one
+    seed_as(&mut kit, "gfs-06", "GFS test", RUN_MS + 3_600_000, None);
+    kit.fields_changed().unwrap();
+    assert_eq!(drawn(&kit), shading(&gfs));
+    assert!(!says_gone(&kit), "{:?}", texts(&kit));
+
+    // its publisher takes it away: no wind, and that is said
+    text(
+        kit.command("test-remove", &[("field", Value::Text(gfs.clone()))])
+            .unwrap(),
+    );
+    kit.field_dropped(&gfs).unwrap();
+    kit.fields_changed().unwrap();
+    assert_eq!(drawn(&kit), []);
+    assert!(mine(&kit));
+    assert!(says_gone(&kit), "{:?}", texts(&kit));
+
+    // route B's is still there
+    pick_route(&mut kit, "B");
+    assert_eq!(drawn(&kit), shading(&ecmwf));
+    assert!(!says_gone(&kit), "{:?}", texts(&kit));
+
+    // and a newer run put under the same id is not route B's
+    seed_as(&mut kit, "ec-00", "ECMWF test", RUN_MS, Some(&ecmwf));
+    kit.field_replaced(&ecmwf).unwrap();
+    assert_eq!(drawn(&kit), []);
+    assert!(says_gone(&kit), "{:?}", texts(&kit));
+
+    // Clear: the plan's own again; Undo: the route's
+    press(&mut kit, "clear");
+    assert_eq!(kit.shown_fields().len(), 1);
+    assert!(!says_gone(&kit));
+    press(&mut kit, "undo");
+    assert_eq!(drawn(&kit), []);
+
+    assert_eq!(warnings(&kit), Vec::<String>::new());
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+    assert!(kit.faults().is_empty());
+}
+
+#[test]
+fn after_a_restart_the_routes_wind_is_found_once_it_is_published_again() {
+    let d = dir("kp-own-restart");
+    let mut kit = ready(&d);
+    run_job(&mut kit, 32);
+    drop(kit);
+    // the store is empty when the app starts
+    let mut kit = builder(&d.0).start().unwrap();
+    assert!(mine(&kit));
+    assert_eq!(drawn(&kit), []);
+    // published later, under whatever id it gets now
+    seed_as(&mut kit, "ec-00", "ECMWF test", RUN_MS, None);
+    let gfs = seed(&mut kit);
+    kit.fields_changed().unwrap();
+    assert_eq!(drawn(&kit), shading(&gfs));
+    assert!(!says_gone(&kit), "{:?}", texts(&kit));
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
 // ------------------------------------------------------- a missing forecast
 
 use dhruva_plugin_testkit::protocol::{Event, SupplyEvent, SupplyOffered};
