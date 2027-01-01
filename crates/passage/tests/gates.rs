@@ -91,3 +91,40 @@ fn a_thin_band_on_a_long_trip_is_gone_round() {
         ll(15.0, 70.0),
     );
 }
+
+/// A leg to a long gate line with no circle, beating: the search is not later
+/// than the classic one to the same line.
+#[test]
+fn a_gate_line_is_reached_as_soon_as_the_classic_search_does() {
+    let charts = TestCharts::open();
+    let sky = Sky::steady(150.0, 7.2 * 3.6 / 1.852);
+    let start = ll(50.0, -25.0);
+    let mark = isochrone::geo::gc_destination(start, 0.0, 30.0);
+    let mut out_h = Vec::new();
+    for clear_nm in [0.5, 0.0] {
+        let a = isochrone::geo::gc_destination(mark, 90.0, clear_nm);
+        let b = isochrone::geo::gc_destination(mark, 90.0, 20.0);
+        let mut req = Request::new(start, a, T0, boat());
+        req.end = End::Line {
+            a,
+            b,
+            forward_deg: 0.0,
+        };
+        let classic = isochrone::run::route(&req, &sky, &charts, &mut common::sky::Ctl::default())
+            .expect("classic");
+        let (out, tally, s) = go(&req, &sky, &charts);
+        sound(&req, &sky, &charts, &out);
+        let (was, is) = (hours(&classic, T0), hours(&out, T0));
+        println!(
+            "classic {was:.3} h new {is:.3} h {} points {s:.1} s {tally:?} {:?}",
+            out.work.candidates,
+            out.route
+                .iter()
+                .map(|p| (p.at.lat_deg, p.at.lon_deg))
+                .collect::<Vec<_>>()
+        );
+        println!("classic ends {:?}", classic.route.last().map(|p| p.at));
+        out_h.push(is / was);
+    }
+    assert!(out_h.iter().all(|&r| r <= 1.01), "{out_h:?}");
+}

@@ -86,7 +86,8 @@ pub(crate) const STRONG_KN: f64 = 1.0;
 impl Steps {
     /// The sketch of a trip of `trip_nm` on a grid of `cell_nm` cells.
     pub fn sketch(trip_nm: f64, cell_nm: f64, current_kn: f64) -> Steps {
-        let longest_nm = trip_nm / 40.0;
+        // never much finer than the map it is drawn on
+        let longest_nm = (trip_nm / 40.0).max(cell_nm * 0.5);
         let shortest_nm = longest_nm.min(cell_nm * 0.5).max(0.05);
         Steps {
             longest_nm,
@@ -95,6 +96,23 @@ impl Steps {
             heading_step_deg: 10.0,
             current_kn,
             look_nm: LOOK_NM,
+        }
+    }
+
+    /// Steps twice as long for each `times`, for a search that took too
+    /// many points: about a quarter as many each time.
+    pub(crate) fn coarser(&self, times: u32) -> Steps {
+        let by = f64::from(1u32 << times.min(8));
+        Steps {
+            longest_nm: self.longest_nm * by,
+            shortest_nm: self.shortest_nm,
+            near_land_nm: self.near_land_nm * by,
+            heading_step_deg: if times > 0 {
+                self.heading_step_deg.max(10.0)
+            } else {
+                self.heading_step_deg
+            },
+            ..*self
         }
     }
 
@@ -134,6 +152,58 @@ pub struct HintClear<'a> {
 }
 
 impl HintClear<'_> {
+    /// A point the sketch may be at.
+    fn open_at(&self, p: LatLon) -> bool {
+        let radius_nm = 1.5 * self.hint.cell_nm();
+        self.hint.cell(p).is_some_and(|c| {
+            self.hint.hint(c) == Hint::Water
+                || gc_distance_nm(p, self.start) < radius_nm
+                || gc_distance_nm(p, self.end) < radius_nm
+        })
+    }
+
+    /// Is an end walled in close by, so that no search can join the two? A
+    /// search would find that out only by trying all the water there is.
+    pub(crate) fn shut_in(&self) -> bool {
+        self.walled(self.start, self.end) || self.walled(self.end, self.start)
+    }
+
+    /// No way leads from `at` to `other` or out of three cells round `at`:
+    /// looked at every quarter cell, with jumps of up to half a cell, as a
+    /// leg's samples may make them.
+    fn walled(&self, at: LatLon, other: LatLon) -> bool {
+        const R: i32 = 12;
+        const W: usize = 2 * R as usize + 1;
+        let cell_nm = self.hint.cell_nm();
+        let north = cell_nm / 4.0 / 60.0;
+        let east = north / libm::cos(at.lat_deg.to_radians()).max(0.05);
+        let mut seen = [false; W * W];
+        seen[W * W / 2] = true;
+        let mut todo = vec![(0i32, 0i32)];
+        while let Some((y, x)) = todo.pop() {
+            for (dy, dx) in (-2..=2).flat_map(|dy| (-2..=2).map(move |dx| (dy, dx))) {
+                let (y, x) = (y + dy, x + dx);
+                let i = (y + R) as usize * W + (x + R) as usize;
+                if y.abs() > R || x.abs() > R || seen[i] {
+                    continue;
+                }
+                seen[i] = true;
+                let p = LatLon {
+                    lat_deg: at.lat_deg + north * f64::from(y),
+                    lon_deg: wrap_180(at.lon_deg + east * f64::from(x)),
+                };
+                if !self.open_at(p) {
+                    continue;
+                }
+                if y.abs() == R || x.abs() == R || gc_distance_nm(p, other) < 1.5 * cell_nm {
+                    return false;
+                }
+                todo.push((y, x));
+            }
+        }
+        true
+    }
+
     fn clear(&self, from: LatLon, to: LatLon) -> bool {
         let cell_nm = self.hint.cell_nm();
         let n = (gc_distance_nm(from, to) / (cell_nm * 0.5)).ceil();
@@ -148,11 +218,7 @@ impl HintClear<'_> {
                 lat_deg: from.lat_deg + (to.lat_deg - from.lat_deg) * f,
                 lon_deg: wrap_180(from.lon_deg + dlon * f),
             };
-            self.hint.cell(p).is_some_and(|c| {
-                self.hint.hint(c) == Hint::Water
-                    || gc_distance_nm(p, self.start) < 1.5 * cell_nm
-                    || gc_distance_nm(p, self.end) < 1.5 * cell_nm
-            })
+            self.open_at(p)
         })
     }
 }
@@ -209,6 +275,8 @@ struct Point {
     /// The sail plan, [`NO_POLAR`] if none.
     polar: u8,
     at_goal: bool,
+    /// The current here is [`STRONG_KN`] or more.
+    strong: bool,
 }
 
 const NO_POLAR: u8 = u8::MAX;
@@ -405,6 +473,7 @@ struct Reached {
     t_s: f64,
     length_nm: f64,
     pen_s: f64,
+    current_kn: f64,
 }
 
 enum Step {
@@ -540,6 +609,7 @@ impl Sailor<'_, '_> {
             t_s,
             length_nm: length,
             pen_s: OVER_COST * (t_s - leave_s) * over as f64 / 3.0,
+            current_kn: end.current_kn,
         })
     }
 }
@@ -605,8 +675,9 @@ impl Search<'_> {
         let middle_deg = (row + 0.5) * side_nm / 60.0;
         let wide = libm::cos(middle_deg.to_radians());
         let col = (f64::from(p.lon) * 60.0 * wide / side_nm).floor();
-        let hour = if self.steps.current_kn >= STRONG_KN {
-            (p.t_s / BUCKET_S) as u64
+        // where the water hardly moves, sooner is better there too
+        let hour = if p.strong {
+            1 + (p.t_s / BUCKET_S) as u64
         } else {
             0
         };
@@ -783,6 +854,7 @@ fn run(
             .and_then(|p| u8::try_from(p).ok())
             .unwrap_or(NO_POLAR),
         at_goal: false,
+        strong: false,
     };
     store.claim(cx.key(&first), 0.0, watch)?;
     store.push(first, 0.0, watch)?;
@@ -874,6 +946,7 @@ fn run(
                     lon: wrap_180(guess.lon_deg) as f32,
                     t_s: guess_s as f32,
                     step_nm: cx.step_nm(guess) as f32,
+                    strong: here.current_kn >= STRONG_KN,
                     ..point
                 };
                 if cx.crosses(p, guess).is_none()
@@ -963,6 +1036,7 @@ fn run(
                     .and_then(|p| u8::try_from(p).ok())
                     .unwrap_or(point.polar),
                 at_goal,
+                strong: r.current_kn >= STRONG_KN,
             };
             if !at_goal {
                 let key = cx.key(&next);

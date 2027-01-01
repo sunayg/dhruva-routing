@@ -33,6 +33,12 @@ use libm::{cos, hypot};
 use std::cell::{Cell, RefCell};
 
 const MOST_ROUNDS: u32 = 8;
+/// The most points one search takes before it starts again with steps twice
+/// as long, and how often. A small budget takes fewer (each point taken
+/// holds about 350 bytes of search).
+const MOST_TAKEN: u64 = 200_000;
+const BYTES_A_TAKEN_POINT: u64 = 700;
+const MOST_COARSER: u32 = 3;
 const MOST_SKETCHES: u32 = 6;
 /// The margin of the hint grid, and the one tried if that holds no way.
 const GROW: [f64; 2] = [1.0, 3.0];
@@ -344,6 +350,9 @@ struct Seen<'a, 'c, 'd> {
     lines: Vec<Isochrone>,
     /// Why the watch stopped a search.
     stopped: Option<Stop>,
+    /// This search may still take so many points; `over` once it wants more.
+    left: u64,
+    over: bool,
 }
 
 impl Seen<'_, '_, '_> {
@@ -439,6 +448,11 @@ impl Seen<'_, '_, '_> {
 
 impl Watch for Seen<'_, '_, '_> {
     fn taken(&mut self, _at: LatLon, time_ms: i64, to_go_nm: f64) -> bool {
+        if self.left == 0 {
+            self.over = true;
+            return true;
+        }
+        self.left -= 1;
         self.taken += 1;
         self.water_nm.get_or_insert(to_go_nm.max(self.trip_nm));
         let first = *self.first_nm.get_or_insert(to_go_nm);
@@ -526,30 +540,55 @@ const NO_HELM: Helm = Helm {
 };
 
 impl Job<'_, '_> {
+    /// [`search`], again with coarser steps if it takes too many points. With
+    /// `last`, the coarsest runs as long as memory lasts; without, too many
+    /// points is no way.
     fn search(
         &self,
         hint: &HintGrid,
         steps: &Steps,
         strict: bool,
+        last: bool,
         judge: &mut dyn Judge,
         seen: &mut Seen,
     ) -> Result<Found, Stop> {
-        seen.cancelled()?;
-        match search(
-            self.motion,
-            hint,
-            &self.goal,
-            self.start,
-            self.departure_ms,
-            NO_HELM,
-            steps,
-            strict,
-            judge,
-            seen,
-        ) {
-            // the watch says only "stop": it kept why
-            Found::Stopped(stop) => Err(seen.stopped.take().unwrap_or(stop)),
-            found => Ok(found),
+        let most = MOST_TAKEN.min(seen.limit / BYTES_A_TAKEN_POINT);
+        let mut coarser = 0;
+        loop {
+            seen.cancelled()?;
+            seen.left = if last && coarser == MOST_COARSER {
+                u64::MAX
+            } else {
+                most
+            };
+            seen.over = false;
+            let found = search(
+                self.motion,
+                hint,
+                &self.goal,
+                self.start,
+                self.departure_ms,
+                NO_HELM,
+                &steps.coarser(coarser),
+                strict,
+                judge,
+                seen,
+            );
+            seen.left = u64::MAX;
+            match found {
+                Found::Stopped(_) if seen.over => {}
+                // the watch says only "stop": it kept why
+                Found::Stopped(stop) => return Err(seen.stopped.take().unwrap_or(stop)),
+                found => return Ok(found),
+            }
+            if coarser == MOST_COARSER {
+                return Ok(Found::None {
+                    nearest_nm: self.trip_nm,
+                    reached: Vec::new(),
+                    forecast_ended: false,
+                });
+            }
+            coarser += 1;
         }
     }
 
@@ -585,7 +624,15 @@ impl Job<'_, '_> {
                     start: self.start,
                     end: self.target,
                 };
-                self.search(hint, &steps, false, &mut judge, seen)?
+                if judge.shut_in() {
+                    Found::None {
+                        nearest_nm: self.trip_nm,
+                        reached: Vec::new(),
+                        forecast_ended: false,
+                    }
+                } else {
+                    self.search(hint, &steps, false, false, &mut judge, seen)?
+                }
             };
             seen.painting = false;
             match found {
@@ -755,7 +802,7 @@ impl Job<'_, '_> {
                     shut: &shut,
                     held,
                 };
-                self.search(&hint, &steps, strict, &mut judge, seen)?
+                self.search(&hint, &steps, strict, true, &mut judge, seen)?
             };
             let track = match found {
                 Found::Track(track) => track,
@@ -1081,6 +1128,8 @@ fn run(
         painting: false,
         lines: Vec::new(),
         stopped: None,
+        left: u64::MAX,
+        over: false,
     };
     let coverage = motion.covers(req.departure_ms);
     let counted = Motion::new(&cfg, weather, Limits::Counted);
