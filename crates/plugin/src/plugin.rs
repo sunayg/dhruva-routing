@@ -463,7 +463,8 @@ fn env_with(opened: Vec<Kept>) -> Env {
         // the same, as the person chose it.
         if start.is_none() {
             for c in all_winds(list).iter().map(ForecastInfo::from) {
-                if c.publisher != share_files::ME {
+                let kept = opened.iter().any(|k| k.id == c.dataset);
+                if c.publisher != share_files::ME || !kept {
                     continue;
                 }
                 let on_time = list.iter().any(|f| {
