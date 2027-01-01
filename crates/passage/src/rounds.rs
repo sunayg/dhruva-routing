@@ -8,7 +8,7 @@ use crate::search::{GRID_TRUE, LOOK_CLOSE_NM, LOOK_NM, STRONG_KN, last_covered_m
 use crate::{
     Arrivals, BlockCache, Chart, Found, Hint, HintClear, HintGrid, Judge, KeptBlocks, LegSays,
     Steps, Stop, Strip, Track, Unproved, Verdict, Watch, fronts,
-    proof::{Proved, arrival, sail, wrapped},
+    proof::{Proved, arrival_watched, sail, wrapped},
     prove, search,
     straighten::straighten_watched,
     tacks::{Mended, mend_watched},
@@ -52,6 +52,8 @@ const CUT_MS: i64 = 120_000;
 const CUT_SHAPE_MS: i64 = 1_200_000;
 /// The narrowest strip: a short trip may have a long way round, nm.
 const LEAST_WIDTH_NM: f64 = 5.0;
+/// A route that ends this near a goal line has arrived, nm.
+const ON_GOAL_NM: f64 = 0.005;
 /// A place the proof refused is kept this clear of, nm.
 const SHUT_NM: f64 = 0.05;
 /// The most first shut in the middle of a stretch, nm.
@@ -391,6 +393,8 @@ struct Seen<'a, 'c, 'd> {
     /// and land (as the world map has it) walls an end in.
     boat_refused: bool,
     walled_in: bool,
+    /// A wind or wave limit refused the boat in a search that found no way.
+    limit_refused: bool,
 }
 
 impl Seen<'_, '_, '_> {
@@ -524,6 +528,10 @@ impl Watch for Seen<'_, '_, '_> {
         self.boat_refused |= by_the_boat;
     }
 
+    fn limit_refused(&mut self, by_a_limit: bool) {
+        self.limit_refused |= by_a_limit;
+    }
+
     fn leg(&mut self, from: LatLon, from_ms: i64, to: LatLon, to_ms: i64) {
         if self.painting
             && let Some(arrivals) = &mut self.arrivals
@@ -557,6 +565,31 @@ enum End_ {
         forecast_ended: bool,
         no_answer: bool,
     },
+}
+
+impl End_ {
+    /// Stopped by the forecast's end.
+    fn unfinished(&self) -> bool {
+        matches!(
+            self,
+            End_::Part(..)
+                | End_::No {
+                    forecast_ended: true,
+                    no_answer: false,
+                    ..
+                }
+        )
+    }
+
+    /// Is this answer better than an [`End_::unfinished`] one?
+    fn beats(&self, first: &End_) -> bool {
+        match (self, first) {
+            (End_::Proved(_), _) => true,
+            (End_::Part(_, short), End_::Part(_, was)) => short < was,
+            (End_::Part(..), _) => true,
+            (End_::No { .. }, _) => false,
+        }
+    }
 }
 
 const NONE: End_ = End_::No {
@@ -752,6 +785,24 @@ impl Job<'_, '_> {
         }
     }
 
+    /// How far short of the goal a route that ends at `end` stops.
+    fn short_by_nm(&self, hint: &HintGrid, end: LatLon) -> f64 {
+        match self.goal {
+            End::Line { a, b, forward_deg } => {
+                LineGeom::new(a, b, forward_deg).map_or(0.0, |l| l.distance_nm(end))
+            }
+            End::Point(p) => {
+                let straight = gc_distance_nm(end, p);
+                let water = GRID_TRUE * hint.to_end_nm(end);
+                if water.is_finite() {
+                    water.max(straight)
+                } else {
+                    straight
+                }
+            }
+        }
+    }
+
     /// `points` as far as they can be sailed by `margin_ms` before the
     /// forecast ends, the last leg cut there.
     fn trimmed(&self, points: &[LatLon], margin_ms: i64) -> Vec<LatLon> {
@@ -803,6 +854,8 @@ impl Job<'_, '_> {
         shut: &[Shut],
         chart: &mut Chart,
         seen: &mut Seen,
+        // the forecast ends on the way: no goal line need be crossed
+        cut_short: bool,
     ) -> Result<Mended, Stop> {
         let (motion, leave) = (self.motion, self.departure_ms);
         let mut go_on = || seen.cancelled();
@@ -811,11 +864,15 @@ impl Job<'_, '_> {
             End::Point(_) => None,
         };
         let line = line.as_ref();
-        let plain = ended(line, mend_watched(track, leave, motion, chart, &mut go_on)?);
+        let plain = ended(
+            line,
+            cut_short,
+            mend_watched(track, leave, motion, chart, &mut go_on)?,
+        );
         let last = track.last().copied();
         let mut open = |chart: &mut Chart, a: LatLon, b: LatLon| {
             // a line is crossed by the last leg and by no other, the right way
-            line.is_none_or(|l| l.crossing(a, b).is_some() == (Some(b) == last))
+            line.is_none_or(|l| l.crossing(a, b).is_some() == (!cut_short && Some(b) == last))
                 && shut.iter().all(|s| off_nm(s.at, a, b) > s.nm)
                 && {
                     let ask = chart.wants(hint, a, b);
@@ -826,20 +883,20 @@ impl Job<'_, '_> {
         if cut == track {
             return Ok(plain);
         }
-        Ok(
-            match (
-                ended(line, mend_watched(&cut, leave, motion, chart, &mut go_on)?),
-                plain,
-            ) {
-                (Mended::Route(cut), Mended::Route(plain))
-                    if arrival(motion, &plain, leave) < arrival(motion, &cut, leave) =>
-                {
-                    Mended::Route(plain)
-                }
-                (Mended::Route(cut), _) => Mended::Route(cut),
-                (_, plain) => plain,
-            },
-        )
+        let cut = ended(
+            line,
+            cut_short,
+            mend_watched(&cut, leave, motion, chart, &mut go_on)?,
+        );
+        Ok(match (cut, plain) {
+            (Mended::Route(cut), Mended::Route(plain)) => {
+                let sooner = arrival_watched(motion, &plain, leave, &mut go_on)?
+                    < arrival_watched(motion, &cut, leave, &mut go_on)?;
+                Mended::Route(if sooner { plain } else { cut })
+            }
+            (Mended::Route(cut), _) => Mended::Route(cut),
+            (_, plain) => plain,
+        })
     }
 
     fn rounds(&self, chart: &mut Chart, seen: &mut Seen, tally: &mut Tally) -> Result<End_, Stop> {
@@ -1017,7 +1074,16 @@ impl Job<'_, '_> {
             } else {
                 track.points
             };
-            let shaped = self.shape(&points, &hint, &shut, chart, seen)?;
+            // the forecast ends before the boat has got anywhere
+            let nowhere = End_::No {
+                nearest_nm: self.trip_nm,
+                forecast_ended: true,
+                no_answer: false,
+            };
+            if cut && points.len() < 2 {
+                return Ok(nowhere);
+            }
+            let shaped = self.shape(&points, &hint, &shut, chart, seen, cut)?;
             held.set(chart.bytes());
             let points = match shaped {
                 Mended::Route(points) => points,
@@ -1046,20 +1112,22 @@ impl Job<'_, '_> {
             } else {
                 points
             };
+            if cut && points.len() < 2 {
+                return Ok(nowhere);
+            }
             match prove(&points, self.departure_ms, self.motion, chart) {
                 Ok(proved) if cut => {
                     let end = proved.points().last().copied().unwrap_or(self.start);
-                    let water = GRID_TRUE * hint.to_end_nm(end);
-                    let straight = match self.goal {
-                        End::Line { a, b, forward_deg } => {
-                            LineGeom::new(a, b, forward_deg).map_or(0.0, |l| l.distance_nm(end))
-                        }
-                        End::Point(p) => gc_distance_nm(end, p),
-                    };
-                    let short_by_nm = match self.goal {
-                        End::Point(_) if water.is_finite() => water.max(straight),
-                        _ => straight,
-                    };
+                    let short_by_nm = self.short_by_nm(&hint, end);
+                    // it got to the goal line after all
+                    if matches!(self.goal, End::Line { .. }) && short_by_nm < ON_GOAL_NM {
+                        return Ok(End_::Proved(Box::new(proved)));
+                    }
+                    // a way that only waits for the forecast to end, or
+                    // leads off, is not handed out
+                    if short_by_nm >= self.short_by_nm(&hint, self.start) {
+                        return Ok(nowhere);
+                    }
                     return Ok(End_::Part(Box::new(proved), short_by_nm));
                 }
                 Ok(proved) => return Ok(End_::Proved(Box::new(proved))),
@@ -1093,7 +1161,7 @@ impl Job<'_, '_> {
 /// For a goal line: the route as far as its first crossing the right way,
 /// which is where it ends. One that never crosses so (tacks that came at
 /// the line from beyond it) is shut on its last leg.
-fn ended(line: Option<&LineGeom>, mended: Mended) -> Mended {
+fn ended(line: Option<&LineGeom>, cut_short: bool, mended: Mended) -> Mended {
     let (Some(line), Mended::Route(points)) = (line, &mended) else {
         return mended;
     };
@@ -1111,6 +1179,7 @@ fn ended(line: Option<&LineGeom>, mended: Mended) -> Mended {
             points.truncate(i + 2);
             Mended::Route(points)
         }
+        None if cut_short => mended,
         None => match points[..] {
             [.., from, to] => Mended::Shut { from, to },
             _ => mended,
@@ -1308,6 +1377,7 @@ fn run(
         over: false,
         boat_refused: false,
         walled_in: false,
+        limit_refused: false,
     };
     let coverage = motion.covers(req.departure_ms);
     let counted = Motion::new(&cfg, weather, Limits::Counted);
@@ -1350,6 +1420,13 @@ fn run(
                 // limits no longer stop it: what does is said afresh
                 seen.boat_refused = false;
                 job.rounds(&mut chart, &mut seen, tally)
+            }
+            // the forecast ended first, but a limit was in the way: a
+            // short forecast must not hide what going over it would do
+            Ok(first) if allow_over && !shut_in && seen.limit_refused && first.unfinished() => {
+                job.motion = &counted;
+                job.rounds(&mut chart, &mut seen, tally)
+                    .map(|again| if again.beats(&first) { again } else { first })
             }
             walls => walls,
         }

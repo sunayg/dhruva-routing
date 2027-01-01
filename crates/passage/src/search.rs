@@ -160,6 +160,8 @@ pub trait Watch {
     /// The search found no way: did the wind or a limit stop the boat
     /// anywhere on it?
     fn refused(&mut self, _by_the_boat: bool) {}
+    /// Then too: did a wind or wave limit, in particular?
+    fn limit_refused(&mut self, _by_a_limit: bool) {}
 }
 
 /// The sketch's [`Judge`]: a leg is open if it crosses no land and no closed
@@ -536,6 +538,8 @@ struct Sailor<'a, 'm> {
     until_s: f64,
     /// No wind, or over a limit, somewhere.
     refused: bool,
+    /// Over a wind or wave limit, somewhere.
+    over_limit: bool,
 }
 
 /// Is this the wind, the sea or the boat's limits, not how it is steered?
@@ -547,6 +551,11 @@ fn of_the_boat(why: Refusal) -> bool {
 }
 
 impl Sailor<'_, '_> {
+    fn refuse(&mut self, why: Refusal) {
+        self.refused |= of_the_boat(why);
+        self.over_limit |= why == Refusal::OverLimit;
+    }
+
     fn time_ms(&self, t_s: f64) -> i64 {
         // (`as` holds a huge or NaN time to a number)
         self.depart_ms.saturating_add((t_s * 1000.0).round() as i64)
@@ -566,7 +575,7 @@ impl Sailor<'_, '_> {
             Err(e) => {
                 // no wind where it leaves from
                 self.forecast_ended |= e == Refusal::NoWind && t_s == 0.0;
-                self.refused |= of_the_boat(e);
+                self.refuse(e);
                 None
             }
         }
@@ -628,7 +637,7 @@ impl Sailor<'_, '_> {
             // the wind moved a little: keep the speed of the start
             Err(Refusal::OutsideRange) => first,
             Err(e) => {
-                self.refused |= of_the_boat(e);
+                self.refuse(e);
                 return Step::No;
             }
         };
@@ -669,7 +678,7 @@ impl Sailor<'_, '_> {
                 LegEnd::Turned { .. } => return Step::Turned,
                 LegEnd::Refused(Refusal::OutsideRange | Refusal::NoSpeed) => return Step::Turned,
                 LegEnd::Refused(e) => {
-                    self.refused |= of_the_boat(e);
+                    self.refuse(e);
                     return Step::No;
                 }
             }
@@ -913,6 +922,7 @@ fn run(
         forecast_ended: false,
         until_s: (last_covered_ms(motion, depart_ms) - depart_ms) as f64 / 1000.0,
         refused: false,
+        over_limit: false,
     };
     // the nearest point near the forecast's end, and the nearest of all
     let (mut late, mut near) = (None::<(f64, u32)>, None::<(f64, u32)>);
@@ -1036,7 +1046,7 @@ fn run(
             let first = match sailor.make(&here, order, helm) {
                 Ok(first) => first,
                 Err(e) => {
-                    sailor.refused |= of_the_boat(e);
+                    sailor.refuse(e);
                     return Ok(());
                 }
             };
@@ -1256,6 +1266,7 @@ fn run(
         .filter(|_| sailor.forecast_ended)
         .map(|(nm, n)| (trace(cx, &store, n, depart_ms), nm));
     watch.refused(sailor.refused);
+    watch.limit_refused(sailor.over_limit);
     Ok(Found::None {
         nearest_nm,
         reached,

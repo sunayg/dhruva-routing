@@ -140,3 +140,32 @@ fn goes_round_the_storm_under_30() {
     assert!(s.route.iter().any(|p| (p.lat_deg - 50.0).abs() > 0.08));
     assert!(s.route.iter().all(|p| p.tws_kn.is_none_or(|kn| kn <= 30.0)));
 }
+
+/// A gale over the end of the trip and a forecast that ends while the boat
+/// could still be waiting for it to go: over the limits, and said.
+#[test]
+fn a_short_forecast_does_not_hide_the_limits() {
+    for hours in [14, 18, 24, 36] {
+        let mut h = FakeHost::uniform_w();
+        let end = T0 + hours * 3_600_000;
+        h.fields[0].meta.valid_times_ms = vec![T0, end];
+        h.sets[0].1.valid_times_ms = vec![T0, end];
+        for g in &mut h.sets[0].1.grids {
+            let (cols, rows) = (g.columns as usize, g.rows as usize);
+            let a = g.area;
+            for r in 0..rows {
+                for c in 0..cols {
+                    let lon = a.west_deg + c as f64 * (a.east_deg - a.west_deg) / (cols - 1) as f64;
+                    if lon > -4.4 {
+                        g.values[r * cols + c] = 19.5; // 38 kn, from the west
+                        g.values[cols * rows + r * cols + c] = 0.0;
+                    }
+                }
+            }
+        }
+        let s = run(&h, r#","max_wind_kn":30.0"#);
+        assert_eq!(s.status, "reached", "{hours} h: {}", s.message);
+        assert!(s.over.is_some(), "{hours} h: {}", s.message);
+        assert!(s.message.starts_with(WARN_OVER), "{}", s.message);
+    }
+}

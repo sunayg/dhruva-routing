@@ -173,11 +173,7 @@ pub(crate) fn sail(
 }
 
 /// When `route` arrives, sailed as the proof sails it; `None` if it can't.
-pub(crate) fn arrival(motion: &Motion, route: &[LatLon], depart_ms: i64) -> Option<i64> {
-    arrival_watched(motion, route, depart_ms, &mut || Ok(())).unwrap_or(None)
-}
-
-/// [`arrival`], asking `go_on` before each leg.
+/// Asks `go_on` before each leg.
 pub(crate) fn arrival_watched(
     motion: &Motion,
     route: &[LatLon],

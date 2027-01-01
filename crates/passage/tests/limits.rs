@@ -142,3 +142,71 @@ fn a_calm_is_no_way_either_way() {
     assert!(matches!(out.finish, Finish::Blocked { .. }) && out.route.is_empty());
     assert_eq!(limited, Limited::default());
 }
+
+/// 38 kn east of `from_deg`, 14 kn west of it, for `sky.hours`.
+struct Gale {
+    sky: Sky,
+    from_deg: f64,
+}
+
+impl Weather for Gale {
+    fn wind(&self, at: LatLon, t_ms: i64) -> Option<(f64, f64)> {
+        let kn = if at.lon_deg > self.from_deg {
+            38.0
+        } else {
+            14.0
+        };
+        Sky { kn, ..self.sky }.wind(at, t_ms)
+    }
+    fn current(&self, _: LatLon, _: i64) -> Option<(f64, f64)> {
+        None
+    }
+    fn waves(&self, _: LatLon, _: i64) -> Option<Waves> {
+        None
+    }
+    fn covers(&self, t_ms: i64, c: bool) -> Coverage {
+        self.sky.covers(t_ms, c)
+    }
+}
+
+/// 58 nm east with a gale over the last of it.
+fn into_a_gale(hours: f64, allow_over: bool) -> (Outcome, Limited) {
+    let charts = TestCharts::open();
+    let kept = BlockCache::new();
+    let under = KeptBlocks {
+        inner: &charts,
+        kept: &kept,
+    };
+    let mut cfg = boat();
+    cfg.max_true_wind_kn = 30.0;
+    let sea = Gale {
+        sky: Sky {
+            hours,
+            ..Sky::steady(0.0, 14.0)
+        },
+        from_deg: 65.7,
+    };
+    let to = LatLon { lon_deg: 66.0, ..A };
+    let req = Request::new(A, to, T0, cfg);
+    route_limited(&req, &sea, &under, &kept, allow_over, &mut Ctl::default()).unwrap()
+}
+
+#[test]
+fn a_short_forecast_does_not_hide_the_limits() {
+    for hours in [14.0, 24.0, 48.0] {
+        let (out, limited) = into_a_gale(hours, true);
+        assert_eq!(out.finish, Finish::Reached, "{hours} h");
+        let over = limited
+            .over
+            .unwrap_or_else(|| panic!("{hours} h: not said"));
+        assert!((over.max_tws_kn - 38.0).abs() < 0.5);
+
+        let (out, limited) = into_a_gale(hours, false);
+        assert_ne!(out.finish, Finish::Reached, "{hours} h");
+        assert!(limited.over.is_none());
+        // and no route that sails away to wait for the forecast's end
+        if let Some(last) = out.route.last() {
+            assert!(last.at.lon_deg > 65.1, "{hours} h: ends {:?}", last.at);
+        }
+    }
+}
