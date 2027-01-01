@@ -25,6 +25,7 @@ pub mod probe;
 pub mod progress;
 pub mod rate;
 pub mod routes;
+pub mod share_files;
 pub mod state;
 pub mod text;
 pub mod typical;

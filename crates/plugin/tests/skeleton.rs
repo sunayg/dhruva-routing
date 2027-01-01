@@ -38,7 +38,7 @@ fn manifest() -> toml::Table {
 }
 
 #[test]
-fn manifest_names_the_six_permissions_and_no_network() {
+fn manifest_names_the_seven_permissions_and_no_network() {
     let m = manifest();
     assert_eq!(m["id"].as_str(), Some("org.dhruva.routing"));
     assert_eq!(m["name"].as_str(), Some("Routing"));
@@ -46,7 +46,7 @@ fn manifest_names_the_six_permissions_and_no_network() {
     assert_eq!(m["licence"].as_str(), Some("GPL-3.0-or-later"));
     assert_eq!(m["icon"].as_str(), Some("fork"));
     assert_eq!(m["memory_mib"].as_integer(), Some(256));
-    assert_eq!(m["storage_mib"].as_integer(), Some(64));
+    assert_eq!(m["storage_mib"].as_integer(), Some(256));
     let perms = m["permissions"].as_table().expect("a [permissions] table");
     let mut names: Vec<_> = perms.keys().map(String::as_str).collect();
     names.sort();
@@ -54,6 +54,7 @@ fn manifest_names_the_six_permissions_and_no_network() {
         names,
         [
             "chart_query",
+            "fields_publish",
             "fields_read",
             "files",
             "position",
@@ -86,7 +87,8 @@ fn each_reason_says_what_for() {
     let m = manifest();
     for (name, why) in [
         ("chart_query", "Keeps routes off land and shallows"),
-        ("files", "Your boat's polar file"),
+        ("fields_publish", "Draws the files you open"),
+        ("files", "Your boat's polar file and GRIB files"),
         ("position", "To start a route at the boat"),
         ("propose", "The route it finds"),
         ("routes_read", "For the start and end"),

@@ -39,6 +39,7 @@ use crate::keep::Boats;
 use crate::layers::{LIMITS, Mark, Place};
 use crate::limits::Limits;
 use crate::routes::{Found, MAX_ROUTES, Routes};
+use crate::share_files::ME;
 use crate::text;
 use crate::verdict::Verdict;
 use dhruva_plugin_sdk::dhruva::plugin::fields::Bbox;
@@ -342,6 +343,10 @@ struct WindId {
     publisher: String,
     model: String,
     run_time_ms: i64,
+    /// For an opened file, its id: the same after a restart, when the store
+    /// gives new field ids. Two files may share a model and a run.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    dataset: String,
 }
 
 impl WindId {
@@ -350,11 +355,23 @@ impl WindId {
             publisher: f.publisher.clone(),
             model: f.model.clone(),
             run_time_ms: f.run_time_ms,
+            dataset: if f.publisher == ME {
+                f.dataset.clone()
+            } else {
+                String::new()
+            },
         }
     }
 
     fn is(&self, f: &ForecastInfo) -> bool {
-        self.publisher == f.publisher && self.model == f.model && self.run_time_ms == f.run_time_ms
+        if self.publisher != f.publisher {
+            false
+        } else if self.dataset.is_empty() {
+            self.model == f.model && self.run_time_ms == f.run_time_ms
+        } else {
+            // the model is the file's name when it names none: may change
+            self.dataset == f.dataset
+        }
     }
 }
 
@@ -745,6 +762,8 @@ enum View {
 pub enum Effect {
     /// Open the file picker for a polar.
     PickBoat,
+    /// Take an opened GRIB file out, by its id.
+    RemoveFile(String),
     ChooseBoat(BoatSpec),
     /// Keep these limits.
     SaveLimits(Limits),
@@ -1041,6 +1060,20 @@ impl Model {
     /// Back to the plan (Clear).
     pub fn forget_result(&mut self) {
         self.view = View::Plan;
+    }
+
+    /// The opened file the plan's wind is from, if it is from one: it goes
+    /// into the field store first.
+    pub fn wanted_file(&self) -> Option<String> {
+        let away = matches!(self.plan.wind, WindPick::Field(_));
+        let w = self.sought.as_ref().filter(|_| away)?;
+        (!w.dataset.is_empty()).then(|| w.dataset.clone())
+    }
+
+    /// The plan's wind is this forecast.
+    pub fn use_wind(&mut self, f: &ForecastInfo) {
+        self.plan.wind = WindPick::Field(f.field_id.clone());
+        self.sought = Some(WindId::of(f));
     }
 
     /// The routes kept are what to look at.
@@ -1434,6 +1467,7 @@ impl Model {
                     publisher: f.summary.wind.publisher.clone(),
                     model: f.summary.wind.model.clone(),
                     run_time_ms: f.wind_run_ms?,
+                    dataset: String::new(),
                 })
             });
         }
