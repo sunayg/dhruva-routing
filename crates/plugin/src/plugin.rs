@@ -22,7 +22,6 @@ use crate::routes::{Found, Routes};
 use crate::state::ResultState;
 use crate::text;
 use crate::verdict::{Checker, Verdict};
-use crate::wind_store::{WindStore, Winds};
 use dhruva_plugin_sdk::dhruva::plugin::chart_query as wit;
 use dhruva_plugin_sdk::prelude::*;
 use isochrone::geo::LatLon as GeoLatLon;
@@ -42,8 +41,6 @@ thread_local! {
     static STATE: RefCell<ResultState> = RefCell::new(ResultState::new());
     /// What the panel shows.
     static MODEL: RefCell<Model> = RefCell::new(Model::new());
-    /// The plugin's own copy of the wind.
-    static WIND: RefCell<WindStore<'static>> = RefCell::new(WindStore::load(&StorageFiles));
     /// The boats kept in the folder.
     static BOATS: RefCell<Boats> = RefCell::new(Boats::default());
     /// The routes of the trip.
@@ -136,33 +133,23 @@ impl FieldSource for LiveFields {
     }
 }
 
-/// Time a call spends copying: what is left waits for the next call.
-const COPY_MS: u128 = 500;
-
-/// Copies the forecasts that wait into the folder, one after the other while
-/// the call has time; a full disk only means they are not kept.
-fn keep_wind() {
-    let now = now_ms();
-    WIND.with(|w| {
-        let mut w = w.borrow_mut();
-        w.prune(now);
-        let started = Instant::now();
-        loop {
-            match w.keep_next(&LiveFields, now) {
-                Ok(true) if started.elapsed().as_millis() < COPY_MS => {}
-                Ok(_) => break,
-                Err(e) => {
-                    warn(format!("Cannot keep the wind: {e}"));
-                    break;
-                }
-            }
-        }
-    });
+/// The forecasts on this device: the field store's, and no others. One its
+/// publisher deleted is gone here too.
+fn list_winds() -> Result<Vec<fields::FieldInfo>, HostError> {
+    LiveFields.list_fields()
 }
 
-/// The forecasts on this device: the store's and the copies.
-fn list_winds() -> Result<Vec<fields::FieldInfo>, HostError> {
-    WIND.with(|w| Winds::new(&LiveFields, w, now_ms()).list_fields())
+/// Older versions kept copies of the wind in the folder: they go, also one
+/// that a cut write left out of its list.
+fn drop_wind_copies() {
+    let Ok(kept) = storage::list() else {
+        return;
+    };
+    for f in kept {
+        if f.name.starts_with("wind/") || f.name == "wind.json" || f.name == "wind.2.json" {
+            let _ = StorageFiles.remove(&f.name);
+        }
+    }
 }
 
 /// What the panel needs now: the boat, the boats kept and the forecasts
@@ -747,9 +734,7 @@ impl FieldSource for WasmHost {
         from_ms: i64,
         to_ms: i64,
     ) -> Result<fields::GridSet, HostError> {
-        WIND.with(|w| {
-            Winds::new(&LiveFields, w, now_ms()).read_grid(field_id, area, from_ms, to_ms)
-        })
+        LiveFields.read_grid(field_id, area, from_ms, to_ms)
     }
 }
 
@@ -857,8 +842,6 @@ fn route_here(command: &str, action: UiAction, late: bool) {
 /// A press on a panel. `late`: a job took it, and it is done at the job's
 /// end.
 fn press(panel: &str, node: &str, action: UiAction, late: bool) {
-    // what came before the plugin started, or did not fit a call
-    keep_wind();
     if panel == offers::PLACE_PANEL {
         route_here(node, action, late);
         return;
@@ -945,6 +928,7 @@ impl Guest for Routing {
         });
         // what an older version kept
         let _ = files.remove("last.json");
+        drop_wind_copies();
         let picked = ROUTES.with(|r| r.borrow().picked().is_some());
         if picked {
             MODEL.with(|m| m.borrow_mut().show_routes());
@@ -962,7 +946,6 @@ impl Guest for Routing {
             keep::clear_running(&files);
             MODEL.with(|m| m.borrow_mut().background_stop());
         }
-        keep_wind();
         // The panel first: it says when the chart shows the rest.
         show_all();
         if picked {
@@ -1144,7 +1127,6 @@ impl TimeGuest for Routing {
             TimeEvent::FieldReplaced(id) => STATE.with(|s| s.borrow_mut().field_replaced(&id)),
             TimeEvent::FieldDropped(id) => STATE.with(|s| s.borrow_mut().field_dropped(&id)),
             TimeEvent::FieldsChanged => {
-                keep_wind();
                 MODEL.with(|m| m.borrow_mut().forecast().fields_changed());
                 true
             }
@@ -1182,7 +1164,6 @@ impl SupplyGuest for Routing {
                 MODEL.with(|m| m.borrow_mut().forecast().progress(fraction, &text));
             }
             SupplyEvent::Done => {
-                keep_wind();
                 MODEL.with(|m| m.borrow_mut().forecast_done());
             }
             SupplyEvent::Stopped => MODEL.with(|m| m.borrow_mut().forecast().stopped()),
