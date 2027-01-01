@@ -32,8 +32,9 @@
 - Fastest route from the forecast or a wind you set, for a typical boat, your
   own polar or a motor boat.
 - Leave now or at any later time. Compare up to six routes in one trip.
-- Keeps its own copy of the forecast, so it works with the weather plugin
-  switched off.
+- Uses only the forecasts on this device now: one you delete is gone from
+  Routing too. It no longer keeps copies, so with the weather plugin switched
+  off there is no forecast; you can still set the wind by hand.
 - Stops, and marks passed to port or starboard.
 - From, To and each stop are marked on the chart as soon as they are picked.
 - A picked place that is on land, in too shallow water or too close to them
