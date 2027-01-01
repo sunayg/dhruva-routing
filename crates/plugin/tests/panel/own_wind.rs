@@ -6,6 +6,7 @@ use super::*;
 use dhruva_plugin_sdk::dhruva::plugin::fields::{
     Bbox, FieldInfo, FieldLevel, FieldMeta, FieldQuantity,
 };
+use routing_plugin::job::BoatSpec;
 use routing_plugin::panel::{Miss, OwnWind, WindPick};
 use routing_plugin::text;
 
