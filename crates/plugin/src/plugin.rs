@@ -1067,7 +1067,11 @@ impl TimeGuest for Routing {
     }
 }
 
-dhruva_plugin_sdk::export_plugin_with_time!(Routing);
+impl ForecastGuest for Routing {
+    fn on_forecast_event(_e: ForecastEvent) {}
+}
+
+dhruva_plugin_sdk::export_plugin_with_time_and_forecasts!(Routing);
 
 /// Runs the golden scenario in the params and answers with its fingerprint.
 #[cfg(feature = "test-probe")]
