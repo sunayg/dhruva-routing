@@ -789,7 +789,7 @@ pub fn catalogue() -> Vec<(&'static str, String)> {
         c("CANCEL", CANCEL),
         ("downloading", downloading("GFS")),
         c("FORECAST_PAGE", FORECAST_PAGE),
-        ("from_plugin", from_plugin("Weather")),
+        ("from_plugin", from_plugin("Example")),
         c("GET_FORECAST", GET_FORECAST),
         c("WIND_BY_HAND", WIND_BY_HAND),
         ("hand_wind", hand_wind(12.0, 225.0)),
