@@ -5,25 +5,27 @@
 //! round starts.
 
 use crate::{
-    BlockCache, Chart, Found, HintClear, HintGrid, Judge, KeptBlocks, LegSays, Steps, Stop, Strip,
-    Track, Unproved, Verdict, Watch, follow, proof::Proved, prove, search,
+    Arrivals, BlockCache, Chart, Found, Hint, HintClear, HintGrid, Judge, KeptBlocks, LegSays,
+    Steps, Stop, Strip, Track, Unproved, Verdict, Watch, follow, fronts, proof::Proved, prove,
+    search,
 };
 use isochrone::budget::Budget;
 use isochrone::config::{BoatModel, Config};
 use isochrone::end_line::{End, LineGeom};
 use isochrone::geo::{LatLon, gc_distance_nm, gc_inverse};
-use isochrone::hazards::{CheckOptions, Hazards};
+use isochrone::hazards::{CheckOptions, Hazards, MaskRequest, Segment, SegmentCheck};
+use isochrone::mask::Mask;
 use isochrone::motion::{Helm, Limits, Motion};
 use isochrone::position::DataMask;
 use isochrone::propagate::Counts;
 use isochrone::result::{
-    BlockReason, Control, Error, Finish, Outcome, Partial, Progress, RouteCheck, RoutePoint,
-    Warning, Work,
+    BlockReason, Control, Error, Finish, Isochrone, Outcome, Partial, Progress, RouteCheck,
+    RoutePoint, Warning, Work,
 };
 use isochrone::run::{Request, fuel_input_warnings, fuel_warning, leg_data, leg_fuel};
 use isochrone::weather::{Coverage, Weather};
 use libm::{cos, hypot};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 const MOST_ROUNDS: u32 = 8;
 const MOST_SKETCHES: u32 = 6;
@@ -175,32 +177,107 @@ impl Judge for Blocks<'_, '_> {
 
 // ------------------------------------------------- what the caller sees ----
 
-struct Seen<'a> {
-    ctl: &'a mut dyn Control,
+/// The caller's [`Control`], which the charts are asked through too.
+type Caller<'a, 'c> = RefCell<&'a mut (dyn Control + 'c)>;
+
+/// The charts, not asked again once the caller says stop: the reader and the
+/// checks go on for many calls without looking up.
+struct Stoppable<'a, 'c, 'd> {
+    inner: &'a dyn Hazards,
+    ctl: &'a Caller<'c, 'd>,
+    stopped: &'a Cell<bool>,
+}
+
+impl Stoppable<'_, '_, '_> {
+    fn stop(&self) -> bool {
+        if !self.stopped.get() && self.ctl.borrow_mut().cancelled() {
+            self.stopped.set(true);
+        }
+        self.stopped.get()
+    }
+}
+
+impl Hazards for Stoppable<'_, '_, '_> {
+    fn active(&self) -> bool {
+        self.inner.active()
+    }
+
+    fn check_segments(&self, segments: &[Segment], options: &CheckOptions) -> Vec<SegmentCheck> {
+        if self.stop() {
+            return Vec::new();
+        }
+        self.inner.check_segments(segments, options)
+    }
+
+    fn mask(&self, request: &MaskRequest) -> Option<Mask> {
+        if self.stop() {
+            return None;
+        }
+        self.inner.mask(request)
+    }
+
+    fn safety_depth_m(&self) -> Option<f64> {
+        self.inner.safety_depth_m()
+    }
+}
+
+/// How far the bar may get while sketching, and while searching finely.
+const SKETCH_SHARE: (f64, f64) = (0.3, 0.7);
+const FINE_SHARE: (f64, f64) = (0.95, 0.85);
+/// The way so far is told at most once in this many points taken.
+const WAY_EVERY: u64 = 4096;
+
+struct Seen<'a, 'c, 'd> {
+    ctl: &'a Caller<'c, 'd>,
+    /// The caller said stop during a chart call.
+    charts_stopped: &'a Cell<bool>,
     kept: &'a BlockCache,
     /// Bytes of the hint grid and the strip.
     fixed: u64,
     chart: &'a Cell<u64>,
     limit: u64,
-    trip_nm: f64,
     departure_ms: i64,
+    start: LatLon,
+    trip_nm: f64,
     taken: u64,
     peak: u64,
     fraction: f64,
     nm_to_go: f64,
+    /// The way over water at the first point taken, nm.
+    water_nm: Option<f64>,
+    /// The share of the bar this search may fill.
+    base: f64,
+    span: f64,
+    /// This search's first and nearest distance to go, nm.
+    first_nm: Option<f64>,
+    near_nm: f64,
+    /// The point just taken is the nearest of this search.
+    nearer: bool,
+    /// The nearest point, not yet told, and when a way was last told.
+    best: Option<u32>,
+    told_at: u64,
+    /// The arrivals of the sketch running, until lines have been drawn.
+    arrivals: Option<Arrivals>,
+    painting: bool,
+    /// The lines the caller has been given.
+    lines: Vec<Isochrone>,
     /// Why the watch stopped a search.
     stopped: Option<Stop>,
 }
 
-impl Seen<'_> {
+impl Seen<'_, '_, '_> {
     fn total(&mut self, search: u64) -> u64 {
-        let total = search + self.fixed + self.chart.get() + self.kept.bytes();
+        let total = search
+            + self.fixed
+            + self.chart.get()
+            + self.kept.bytes()
+            + self.arrivals.as_ref().map_or(0, Arrivals::bytes);
         self.peak = self.peak.max(total);
         total
     }
 
     fn cancelled(&mut self) -> Result<(), Stop> {
-        if self.ctl.cancelled() {
+        if self.charts_stopped.get() || self.ctl.borrow_mut().cancelled() {
             Err(Stop::Cancelled)
         } else {
             Ok(())
@@ -218,12 +295,74 @@ impl Seen<'_> {
             Ok(())
         }
     }
+
+    /// A search starts, which may fill `share` of what is left of the bar up
+    /// to its cap.
+    fn begin(&mut self, share: (f64, f64)) {
+        self.base = self.fraction;
+        self.span = (share.0 - self.base).max(0.0) * share.1;
+        self.first_nm = None;
+        self.near_nm = f64::INFINITY;
+        self.best = None;
+        self.told_at = self.taken;
+    }
+
+    fn say(&mut self, time_ms: i64) {
+        let water = self.water_nm.unwrap_or(self.trip_nm);
+        self.nm_to_go = self.nm_to_go.min(water * (1.0 - self.fraction));
+        let progress = Progress {
+            step: 0,
+            time_ms: time_ms.max(self.departure_ms),
+            fraction: self.fraction,
+            nm_to_go: self.nm_to_go,
+            candidates: self.taken,
+        };
+        self.ctl.borrow_mut().progress(&progress);
+    }
+
+    /// The next sketch's arrivals are kept, unless lines are out already: the
+    /// caller keeps what it was given, so it gets one set.
+    fn paint(&mut self) {
+        if self.lines.is_empty() {
+            let cell_nm = (self.trip_nm / 60.0).max(0.1);
+            self.arrivals = Some(Arrivals::new(self.start, self.departure_ms, cell_nm));
+            self.painting = true;
+        }
+    }
+
+    /// Give the caller the lines of the last sketch, once; `track` is what it
+    /// found.
+    fn draw(&mut self, hint: &HintGrid, track: Option<&Track>) {
+        let Some(arrivals) = self.arrivals.take() else {
+            return;
+        };
+        // a sketch that found a way: lines up to a little past its arrival
+        let span_s = track.map_or_else(
+            || arrivals.latest_s(),
+            |t| ((t.arrival_ms - self.departure_ms) / 1000).clamp(0, 1 << 31) as u32,
+        );
+        let most_s = span_s.saturating_add(span_s / 10);
+        let water = |p: LatLon| hint.cell(p).is_some_and(|c| hint.hint(c) == Hint::Water);
+        self.lines = fronts::lines(&arrivals, fronts::every_s(span_s), most_s, &water);
+        let mut ctl = self.ctl.borrow_mut();
+        for line in &self.lines {
+            ctl.isochrone(line);
+        }
+        if let Some(track) = track {
+            ctl.best_so_far(&track.points);
+        }
+        drop(ctl);
+        self.say(self.departure_ms);
+    }
 }
 
-impl Watch for Seen<'_> {
+impl Watch for Seen<'_, '_, '_> {
     fn taken(&mut self, _at: LatLon, time_ms: i64, to_go_nm: f64) -> bool {
         self.taken += 1;
-        self.nm_to_go = self.nm_to_go.min(to_go_nm);
+        self.water_nm.get_or_insert(to_go_nm.max(self.trip_nm));
+        let first = *self.first_nm.get_or_insert(to_go_nm);
+        self.nearer = to_go_nm < self.near_nm;
+        self.near_nm = self.near_nm.min(to_go_nm);
         if !self.taken.is_multiple_of(256) {
             return false;
         }
@@ -231,22 +370,41 @@ impl Watch for Seen<'_> {
             self.stopped = Some(stop);
             return true;
         }
-        if self.trip_nm > 0.0 {
-            let done = (1.0 - self.nm_to_go / self.trip_nm).clamp(0.0, 1.0);
-            self.fraction = self.fraction.max(done);
+        if first > 0.0 {
+            let done = (1.0 - self.near_nm / first).clamp(0.0, 1.0);
+            self.fraction = self.fraction.max(self.base + self.span * done);
         }
-        self.ctl.progress(&Progress {
-            step: 0,
-            time_ms: time_ms.max(self.departure_ms),
-            fraction: self.fraction,
-            nm_to_go: self.nm_to_go,
-            candidates: self.taken,
-        });
+        self.say(time_ms);
         false
     }
 
     fn bytes(&mut self, held: u64) -> Option<u64> {
-        (self.total(held) > self.limit).then_some(self.limit)
+        // the refusal says all that would be held, not the search's part
+        let refused = self.room(held).err();
+        if refused.is_some() {
+            self.stopped = refused;
+        }
+        refused.map(|_| self.limit)
+    }
+
+    fn leg(&mut self, from: LatLon, from_ms: i64, to: LatLon, to_ms: i64) {
+        if self.painting
+            && let Some(arrivals) = &mut self.arrivals
+        {
+            arrivals.leg(from, from_ms, to, to_ms);
+        }
+    }
+
+    fn way(&mut self, n: u32, way: &dyn Fn(u32) -> Vec<LatLon>) {
+        if self.nearer {
+            self.best = Some(n);
+        }
+        if self.taken - self.told_at >= WAY_EVERY
+            && let Some(best) = self.best.take()
+        {
+            self.told_at = self.taken;
+            self.ctl.borrow_mut().best_so_far(&way(best));
+        }
     }
 }
 
@@ -295,7 +453,6 @@ impl Job<'_, '_> {
         seen: &mut Seen,
     ) -> Result<Found, Stop> {
         seen.cancelled()?;
-        seen.nm_to_go = f64::INFINITY;
         match search(
             self.motion,
             hint,
@@ -330,10 +487,13 @@ impl Job<'_, '_> {
         let mut harbours = HARBOUR_NM.iter();
         let mut sketches = 0;
         loop {
+            seen.cancelled()?;
             hint.measure(self.start, self.target);
             let steps = Steps::sketch(self.trip_nm, hint.cell_nm(), self.strong_current);
             tally.sketches += 1;
             sketches += 1;
+            seen.begin(SKETCH_SHARE);
+            seen.paint();
             let found = {
                 let mut judge = HintClear {
                     hint,
@@ -342,6 +502,7 @@ impl Job<'_, '_> {
                 };
                 self.search(hint, &steps, false, &mut judge, seen)?
             };
+            seen.painting = false;
             match found {
                 Found::Track(track) => {
                     if !follows || sketches >= MOST_SKETCHES {
@@ -388,6 +549,7 @@ impl Job<'_, '_> {
         let held = seen.chart;
         let mut grows = GROW.iter();
         let mut grow = *grows.next().unwrap_or(&1.0);
+        seen.cancelled()?;
         let mut hint = HintGrid::over(self.start, self.target, grow);
         let mut sketch: Option<Track> = None;
         let mut shut: Vec<Shut> = Vec::new();
@@ -403,7 +565,10 @@ impl Job<'_, '_> {
             let line = match &sketch {
                 Some(line) => line,
                 None => match self.sketch(&mut hint, chart, seen, follows, tally)? {
-                    Ok(track) => sketch.insert(track),
+                    Ok(track) => {
+                        seen.draw(&hint, Some(&track));
+                        sketch.insert(track)
+                    }
                     Err(end) => match grows.next() {
                         // no way on this grid: look wider
                         Some(&g)
@@ -416,13 +581,18 @@ impl Job<'_, '_> {
                             ) =>
                         {
                             grow = g;
+                            seen.cancelled()?;
                             hint = HintGrid::over(self.start, self.target, grow);
                             continue;
                         }
-                        _ => return Ok(end),
+                        _ => {
+                            seen.draw(&hint, None);
+                            return Ok(end);
+                        }
                     },
                 },
             };
+            seen.cancelled()?;
             let strip = hint.within(
                 &line.points,
                 width * (self.trip_nm / 20.0).max(LEAST_WIDTH_NM),
@@ -432,6 +602,7 @@ impl Job<'_, '_> {
             let mut steps = Steps::fine(self.trip_nm, self.strong_current);
             steps.longest_nm = steps.longest_nm.max(0.2);
             tally.fine += 1;
+            seen.begin(FINE_SHARE);
             let found = {
                 let mut judge = Blocks {
                     chart: &mut *chart,
@@ -624,21 +795,41 @@ fn run(
     let motion = Motion::new(&cfg, weather, Limits::Walls);
     let trip_nm = gc_distance_nm(start, target);
 
-    let mut chart = Chart::new(hazards, options, cfg.hazard.avoid_unknown);
+    let caller: Caller = RefCell::new(ctl);
+    let charts_stopped = Cell::new(false);
+    let hazards = Stoppable {
+        inner: hazards,
+        ctl: &caller,
+        stopped: &charts_stopped,
+    };
+    let mut chart = Chart::new(&hazards, options, cfg.hazard.avoid_unknown);
     chart.ends(start, target);
     let held = Cell::new(0);
     let mut seen = Seen {
-        ctl,
+        ctl: &caller,
+        charts_stopped: &charts_stopped,
         kept,
         fixed: 0,
         chart: &held,
         limit: Budget::new(req.budget_bytes).limit(),
-        trip_nm,
         departure_ms: req.departure_ms,
+        start,
+        trip_nm,
         taken: 0,
         peak: 0,
         fraction: 0.0,
-        nm_to_go: trip_nm,
+        nm_to_go: f64::INFINITY,
+        water_nm: None,
+        base: 0.0,
+        span: 0.0,
+        first_nm: None,
+        near_nm: f64::INFINITY,
+        nearer: false,
+        best: None,
+        told_at: 0,
+        arrivals: None,
+        painting: false,
+        lines: Vec::new(),
         stopped: None,
     };
     let coverage = motion.covers(req.departure_ms);
@@ -661,6 +852,14 @@ fn run(
         peak_bytes: seen.peak,
         ..Work::default()
     };
+    // whatever came of it, a stop is a stop
+    let end = if charts_stopped.get() {
+        Err(Stop::Cancelled)
+    } else {
+        end
+    };
+    let lines = std::mem::take(&mut seen.lines);
+    work.isochrones = lines.len() as u32;
     let end = match end {
         Ok(end) => end,
         // the charts did not answer: no route, and say so
@@ -671,7 +870,7 @@ fn run(
         },
         Err(Stop::Cancelled) => {
             return Err(Error::Cancelled(Box::new(Partial {
-                isochrones: Vec::new(),
+                isochrones: lines,
                 work,
             })));
         }
@@ -684,7 +883,7 @@ fn run(
                 needed_bytes,
                 limit_bytes,
                 partial: Box::new(Partial {
-                    isochrones: Vec::new(),
+                    isochrones: lines,
                     work,
                 }),
             });
@@ -693,7 +892,7 @@ fn run(
 
     let mut out = Outcome {
         finish: Finish::Reached,
-        isochrones: Vec::new(),
+        isochrones: lines,
         route: Vec::new(),
         arrival_ms: None,
         warnings: Vec::new(),
@@ -715,6 +914,8 @@ fn run(
                 complete: true,
             });
             written(&cfg, weather, &motion, &proved, &mut out);
+            seen.fraction = 1.0;
+            seen.say(proved.arrival_ms());
         }
         End_::No {
             nearest_nm,

@@ -104,6 +104,11 @@ pub trait Watch {
     /// The search is about to hold `held` bytes. `Some(limit)` if that is
     /// too many: the search stops before it takes them.
     fn bytes(&mut self, held: u64) -> Option<u64>;
+    /// The leg sailed to the point just taken.
+    fn leg(&mut self, _from: LatLon, _from_ms: i64, _to: LatLon, _to_ms: i64) {}
+    /// After [`Watch::taken`]: `way(m)` is the way to the point numbered
+    /// `m`, this one (`n`) or one given before in the same search.
+    fn way(&mut self, _n: u32, _way: &dyn Fn(u32) -> Vec<LatLon>) {}
 }
 
 /// The sketch's [`Judge`]: a leg is open if it crosses no land and no closed
@@ -792,9 +797,15 @@ fn run(
         if let Some(c) = cx.hint.cell(p) {
             taken_cells[c as usize / 64] |= 1 << (c % 64);
         }
+        if point.parent != NO_PARENT {
+            let from = cx.place(&store.points, point.parent);
+            let left_ms = sailor.time_ms(f64::from(store.points[point.parent as usize].t_s));
+            watch.leg(from, left_ms, p, time_ms);
+        }
         if watch.taken(p, time_ms, to_go) {
             return Err(Stop::Cancelled);
         }
+        watch.way(n, &|m| trace(cx, &store, m, depart_ms).points);
         let Some(here) = sailor.look(p, t_s) else {
             continue;
         };
