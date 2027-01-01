@@ -4,7 +4,9 @@
 
 use isochrone::config::{BoatModel, Config};
 use isochrone::geo::{LatLon, gc_distance_nm};
-use isochrone::hazards::{CheckOptions, Hazards, Segment, SegmentCheck, SegmentClass};
+use isochrone::hazards::{
+    Cell, CheckOptions, Hazards, Mask, MaskRequest, Segment, SegmentCheck, SegmentClass,
+};
 use isochrone::weather::GridWeather;
 use isochrone::wgrid::{Grid, Quantity};
 use polar::{Boat, Polar};
@@ -90,7 +92,32 @@ fn clip(p: LatLon, q: LatLon, b: &[f64; 4]) -> Option<f64> {
     Some(t0)
 }
 
+/// A mask with land in the cells any of the boxes touches: the search asks
+/// for one, and takes water without one for closed.
+pub fn box_mask(boxes: &[[f64; 4]], r: &MaskRequest) -> Option<Mask> {
+    let cell = r.cell_deg;
+    let cells = |span: f64| (span / cell - 1e-6).ceil().max(1.0) as u32;
+    let columns = cells((r.east_deg - r.west_deg).rem_euclid(360.0));
+    let rows = cells(r.north_deg - r.south_deg);
+    let mut m = Mask::new(r.south_deg, r.west_deg, cell, columns, rows).ok()?;
+    for row in 0..rows {
+        for col in 0..columns {
+            let s = r.south_deg + f64::from(row) * cell;
+            let w = r.west_deg + f64::from(col) * cell;
+            let land = boxes
+                .iter()
+                .any(|b| s + cell >= b[0] && s <= b[2] && w + cell >= b[1] && w <= b[3]);
+            m.set(col, row, if land { Cell::Check } else { Cell::Open });
+        }
+    }
+    Some(m)
+}
+
 impl Hazards for BoxLand {
+    fn mask(&self, r: &MaskRequest) -> Option<Mask> {
+        box_mask(&self.0, r)
+    }
+
     fn check_segments(&self, segments: &[Segment], _o: &CheckOptions) -> Vec<SegmentCheck> {
         segments
             .iter()

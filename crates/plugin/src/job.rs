@@ -14,6 +14,7 @@
 //!
 //! Chart calls are made here, in the job, and nowhere else.
 
+use crate::boat_limits;
 use crate::chart::{ChartCalls, ChartHazards, Policy};
 use crate::digest::{self, Digest};
 use crate::fields::{Choice, FieldSource, FieldWeather, Limits, Want, WeatherProblem};
@@ -40,7 +41,9 @@ use isochrone::weather::Weather;
 use polar::{Boat, Polar, PowerProfile};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
-use trip::{CALM_MPS, Leave, PointKind, Settings, Side, Trip, TripStatus, TripWarning, Waypoint};
+use trip::{
+    BlockCache, CALM_MPS, Leave, PointKind, Settings, Side, Trip, TripStatus, TripWarning, Waypoint,
+};
 
 /// What a running job can do: say how it is going, ask whether to stop,
 /// tell the time, wait.
@@ -308,6 +311,9 @@ pub struct RoutePt {
     /// checked (drawn dashed).
     #[serde(default)]
     pub depth_unchecked: bool,
+    /// The leg into this point is over the boat's wind or wave limit.
+    #[serde(default)]
+    pub over: bool,
     /// The leg that leaves this point: true wind and the boat's speed.
     /// `None` at the last point.
     #[serde(default)]
@@ -319,6 +325,33 @@ pub struct RoutePt {
     pub twa_deg: Option<f64>,
     #[serde(default)]
     pub sog_kn: Option<f64>,
+}
+
+/// How far a route goes over the boat's limits.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Over {
+    pub hours: f64,
+    pub max_wind_kn: f64,
+    pub max_waves_m: Option<f64>,
+    /// Where and when a limit is first passed.
+    pub at: Pos,
+    pub at_ms: i64,
+}
+
+/// The legs' shares over the limits, added up.
+fn over_of(legs: &[trip::LegResult]) -> Option<Over> {
+    let overs = || legs.iter().filter_map(|l| l.over.as_ref());
+    let first = overs().next()?;
+    Some(Over {
+        hours: overs().map(|o| o.hours).sum(),
+        max_wind_kn: overs().map(|o| o.max_tws_kn).fold(0.0, f64::max),
+        max_waves_m: overs().filter_map(|o| o.max_hs_m).reduce(f64::max),
+        at: Pos {
+            lat_deg: first.at.lat_deg,
+            lon_deg: first.at.lon_deg,
+        },
+        at_ms: first.at_ms,
+    })
 }
 
 /// A line to be crossed (a leave-to-port mark's gate, or the line between
@@ -568,6 +601,14 @@ pub struct Summary {
     /// What the last look at the charts can say about the route.
     #[serde(default)]
     pub way: Way,
+    /// Where the route is over the boat's limits; the legs are marked in
+    /// [`RoutePt::over`]. None: within them.
+    #[serde(default)]
+    pub over: Option<Over>,
+    /// Some of the route has no wave height: the wave limit was not
+    /// checked there.
+    #[serde(default)]
+    pub waves_unchecked: bool,
     /// The chart's safety depth the run used, metres.
     pub safety_depth_m: f64,
     /// Fingerprint of everything the run made (for tests and bug reports).
@@ -677,7 +718,7 @@ fn boat_from(host: &dyn Host, boat: &BoatSpec) -> Result<BoatModel, String> {
 }
 
 /// The shortest and longest step when the step follows the water (design
-/// §3.3), seconds: the second run of a leg no point could leave.
+/// §3.3), seconds.
 const MIN_STEP_S: f64 = 300.0;
 const MAX_STEP_S: f64 = 3.0 * 3600.0;
 
@@ -699,8 +740,8 @@ pub fn config_for(spec: &RunSpec, boat: BoatModel) -> Config {
     cfg
 }
 
-/// The step of the second run of a leg no point could leave: it follows
-/// the water, unless a step was asked for.
+/// The longest step the wind is read ahead for: long in open water, unless
+/// a step was asked for.
 pub fn retry_step_for(spec: &RunSpec) -> Option<Step> {
     spec.delta_time_s.is_none().then_some(Step::FollowWater {
         min_s: MIN_STEP_S,
@@ -710,12 +751,20 @@ pub fn retry_step_for(spec: &RunSpec) -> Option<Step> {
 
 fn route_points(legs: &[trip::LegResult]) -> Vec<RoutePt> {
     let mut out: Vec<RoutePt> = Vec::new();
-    for p in legs.iter().flat_map(|l| l.route.iter()) {
+    for (leg, i, p) in legs
+        .iter()
+        .flat_map(|l| l.route.iter().enumerate().map(move |(i, p)| (l, i, p)))
+    {
+        let over = leg.over.as_ref().is_some_and(|o| {
+            i.checked_sub(1)
+                .is_some_and(|into| o.legs.contains(&(into as u32)))
+        });
         let pt = RoutePt {
             lat_deg: p.at.lat_deg,
             lon_deg: p.at.lon_deg,
             time_ms: p.time_ms,
             depth_unchecked: p.depth_unchecked,
+            over,
             tws_kn: p.leg.map(|l| l.tws_kn),
             twd_deg: p.leg.map(|l| l.twd_deg),
             twa_deg: p.leg.map(|l| l.twa_deg),
@@ -921,6 +970,8 @@ fn no_route(
         points_merged: 0,
         unchecked_legs: 0,
         way: Way::NotChecked,
+        over: None,
+        waves_unchecked: false,
         safety_depth_m,
         digest: Digest::new().hex(),
         wind: wind.into(),
@@ -1113,6 +1164,8 @@ pub fn run_batch<H: Host>(
         ))));
     }
     let mut out = BatchDone::default();
+    // the leaving times read each block of the charts once
+    let kept = BlockCache::new();
     for (index, spec) in batch.runs.iter().enumerate() {
         if index > 0 && host.cancelled() {
             out.cancelled = true;
@@ -1126,7 +1179,7 @@ pub fn run_batch<H: Host>(
             searched: RefCell::new(None),
             drawn: Cell::new(false),
         };
-        let ran = run_one(&part, spec);
+        let ran = run_one(&part, spec, &kept);
         // The search is over, however it ended: its lines go now, before
         // the route is shown beside them or the next run's first lines,
         // which can be long in coming. Not after the last run: the job's
@@ -1160,10 +1213,10 @@ pub fn run_batch<H: Host>(
 pub fn run_compute<H: Host>(host: &H, spec_json: &str) -> Result<Done, Failure> {
     let spec: RunSpec = serde_json::from_str(spec_json)
         .map_err(|e| Failure::internal(text::bad_request(&e.to_string())))?;
-    run_one(host, &spec)
+    run_one(host, &spec, &BlockCache::new())
 }
 
-fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, Failure> {
+fn run_one<H: Host>(host: &H, spec: &RunSpec, kept: &BlockCache) -> Result<Done, Failure> {
     let (start, end) = (spec.start.ll(), spec.end.ll());
     let via: Vec<LatLon> = spec.via.iter().map(|p| p.ll()).collect();
     let aims: Vec<LatLon> = via
@@ -1189,20 +1242,22 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, Failure> {
     if spec.wind == WindSpec::None && matches!(boat, BoatModel::Sail(_)) {
         return Err(text::NEEDS_WIND.to_string().into());
     }
-    // The boat's limits are not walls yet: the search that takes them calls
-    // `boat_limits::set_walls(spec, &mut cfg)` here.
-    let cfg = config_for(spec, boat);
+    let mut cfg = config_for(spec, boat);
+    boat_limits::set_walls(spec, &mut cfg);
     let mut settings = Settings::new(cfg);
-    settings.retry_step = retry_step_for(spec);
+    // a plan from before there were limits keeps the walls it had
+    settings.allow_over = spec.max_wind_kn.is_some() || spec.max_waves_m.is_some();
     let passage_ms = read_ahead_ms(
         &settings.config.step,
-        settings.retry_step.as_ref(),
+        retry_step_for(spec).as_ref(),
         settings.max_steps,
         leg_nm.len(),
     );
     let want = Want {
         currents: spec.currents,
-        waves: spec.waves,
+        // a wave limit is held whenever the forecast has waves, whether
+        // or not they slow the boat
+        waves: spec.waves || spec.max_waves_m.is_some(),
     };
     let limits = Limits {
         until_ms: spec.departure_ms.saturating_add(passage_ms),
@@ -1308,7 +1363,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, Failure> {
         .chain(spec.waypoints.iter().map(|w| w.name()))
         .collect();
     settings.budget_bytes = engine_budget_bytes(weather.bytes);
-    let out = trip::plan(&trip, &settings, &weather, &hazards, &mut reporter);
+    let out = trip::plan_with(&trip, &settings, &weather, &hazards, kept, &mut reporter);
 
     if let TripStatus::Invalid(t) | TripStatus::Unsupported(t) = &out.status {
         return Err(text::cannot_run(t).into());
@@ -1340,6 +1395,7 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, Failure> {
         );
     }
     let mut route = route_points(&out.legs);
+    let waves_unchecked = out.legs.iter().any(|l| l.waves_unchecked);
 
     // The last check of the route went straight to the charts, not through
     // the mask. Land or shallow water on it: no route.
@@ -1442,6 +1498,12 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, Failure> {
             out_warning("base-map-only", text::WORLD_MAP_COAST.to_string()),
         );
     }
+    let over = if route.is_empty() {
+        None
+    } else {
+        over_of(&out.legs)
+    };
+    let waves_unchecked = waves_unchecked && !route.is_empty();
     let way = way_of(&route, on_base_map > 0 && on_base_map + 1 == route.len());
 
     let mut d = Digest::new();
@@ -1510,6 +1572,8 @@ fn run_one<H: Host>(host: &H, spec: &RunSpec) -> Result<Done, Failure> {
         points_merged: work.2,
         unchecked_legs: unchecked,
         way,
+        over,
+        waves_unchecked,
         safety_depth_m: hazards.safety_depth_m().unwrap_or(0.0),
         digest: d.hex(),
         wind: (&weather.wind).into(),

@@ -128,5 +128,6 @@ pub fn trip_outcome(d: &mut Digest, t: &TripOutcome) {
         d.f64(leg.max_tws_kn);
         d.f64(leg.max_hs_m.unwrap_or(f64::NAN));
         d.f64(leg.fuel_l.unwrap_or(f64::NAN));
+        let _ = write!(d, "{:?}|{}", leg.over, leg.waves_unchecked);
     }
 }

@@ -68,8 +68,12 @@ impl Circle {
     /// each short piece tested exactly on a flat plane round the centre.
     pub fn first_hit_at(&self, p: LatLon, q: LatLon) -> Option<(f64, LatLon)> {
         let r = self.radius_nm;
+        let f = Frame::new(self.center);
         let d_pc = gc_distance_nm(p, self.center);
-        if d_pc < r {
+        // inside by the same flat measure as the pieces below: a leg that
+        // ends a hair outside must be one the next leg can start from
+        let (px, py) = f.xy(p);
+        if norm(px, py) < r {
             return Some((0.0, p));
         }
         let (brg, len) = gc_inverse(p, q);
@@ -82,7 +86,6 @@ impl Circle {
         }
         let step = (r / 2.0).min(1.0).max(len / MAX_SAMPLES as f64);
         let n = ((len / step).ceil() as usize).clamp(1, MAX_SAMPLES);
-        let f = Frame::new(self.center);
         let at = |i: usize| -> LatLon {
             if i == 0 {
                 p
@@ -176,7 +179,7 @@ impl Hazards for WithCircles<'_> {
     /// `Check`, so a segment through a circle is never waved through as
     /// open water. (`None` stays `None`: then every segment is checked.)
     fn mask(&self, request: &MaskRequest) -> Option<Mask> {
-        let mut m = self.inner.mask(request)?;
+        let mut m = base_mask(self.inner, request)?;
         if self.circles.is_empty() {
             return Some(m);
         }
@@ -220,9 +223,80 @@ impl Hazards for WithCircles<'_> {
     }
 }
 
-/// `Open` becomes `Check`; anything else stays.
+/// A mask over this is asked for a fine cell's worth of water: what it
+/// leaves `Check` is not asked about again in smaller cells, degrees.
+const COARSE_OVER_DEG: f64 = 0.002;
+
+/// The caller's mask. With no checks of its own to make (`inactive`) it has
+/// none, and everything is open until a circle or a gate closes it: with no
+/// mask at all the search would take every cell for closed.
+fn base_mask(inner: &dyn Hazards, request: &MaskRequest) -> Option<Mask> {
+    if inner.active() {
+        return inner.mask(request);
+    }
+    let cell = request.cell_deg;
+    let east = (request.east_deg - request.west_deg).rem_euclid(360.0);
+    let cells = |span: f64| (span / cell - 1e-6).ceil().max(1.0) as u32;
+    let columns = cells(east);
+    let rows = cells(request.north_deg - request.south_deg);
+    let mut m = Mask::new(request.south_deg, request.west_deg, cell, columns, rows).ok()?;
+    for row in 0..rows {
+        for column in 0..columns {
+            m.set(column, row, Cell::Open);
+        }
+    }
+    Some(m)
+}
+
+/// Close a band two cells deep on one side of a gate: ahead of it when
+/// `side` is 1, behind it when it is minus one. A coarse cell that only
+/// touches the line is closed too, to be asked for again in fine cells; a
+/// fine one only if all of it is on that side, so that a leg can end on the
+/// line or start from it.
+fn close_side(m: &mut Mask, g: &Gate, side: f64) {
+    let cell = m.cell_deg();
+    let cell_nm = cell * NM_PER_DEG;
+    let half_nm = 0.71 * cell_nm;
+    let from_nm = if cell > COARSE_OVER_DEG {
+        -half_nm
+    } else {
+        half_nm
+    };
+    let frame = Frame::new(g.a);
+    let (bx, by) = frame.xy(g.b);
+    let len = norm(bx, by);
+    if !(len > 1e-9 && len.is_finite()) {
+        return;
+    }
+    let (ux, uy) = (bx / len, by / len);
+    let (fx, fy) = dir(g.forward_deg);
+    let sign = if uy * -fx + ux * fy < 0.0 {
+        -side
+    } else {
+        side
+    };
+    let (nx, ny) = (-uy * sign, ux * sign);
+    for row in 0..m.rows() {
+        for column in 0..m.columns() {
+            let (x, y) = frame.xy(LatLon {
+                lat_deg: m.south_deg() + (f64::from(row) + 0.5) * cell,
+                lon_deg: m.west_deg() + (f64::from(column) + 0.5) * cell,
+            });
+            let (off, along) = (x * nx + y * ny, x * ux + y * uy);
+            if off > from_nm
+                && off <= from_nm + 2.0 * cell_nm + half_nm
+                && along >= -cell_nm
+                && along <= len + cell_nm
+            {
+                close_cell(m, column, row);
+            }
+        }
+    }
+}
+
+/// `Open` and `OpenUncharted` become `Check`; anything else stays.
 fn close_cell(m: &mut Mask, column: u32, row: u32) {
-    if m.get(column, row) == Some(Cell::Open) {
+    if matches!(m.get(column, row), Some(Cell::Open | Cell::OpenUncharted)) {
         m.set(column, row, Cell::Check);
     }
 }
@@ -295,33 +369,16 @@ impl Hazards for WithBarriers<'_> {
         out
     }
 
-    /// The cells a gate runs through (and their neighbours) are turned from
-    /// `Open` to `Check`.
+    /// The cells on the side of a gate no leg may go to are turned from
+    /// `Open` to `Check`: behind it for [`WithBarriers::gates`], ahead of it
+    /// for the leg's own, which is searched to and must stay reachable.
     fn mask(&self, request: &MaskRequest) -> Option<Mask> {
-        let mut m = self.inner.mask(request)?;
-        if self.gates.is_empty() && self.own.is_empty() {
-            return Some(m);
+        let mut m = base_mask(self.inner, request)?;
+        for g in &self.gates {
+            close_side(&mut m, g, -1.0);
         }
-        let cell_nm = m.cell_deg() * NM_PER_DEG;
-        for g in self.gates.iter().chain(&self.own) {
-            let len = g.length_nm();
-            let n = ((len / (cell_nm / 2.0)).ceil() as usize).clamp(1, 20_000);
-            for i in 0..=n {
-                let p = lerp(g.a, g.b, i as f64 / n as f64);
-                // the cell holding the point, or the nearest one inside the
-                // mask when the point lies just outside it
-                let Some((c, r)) = m.cell_at(p) else { continue };
-                for dr in -1i64..=1 {
-                    for dc in -1i64..=1 {
-                        let (rr, cc) = (i64::from(r) + dr, i64::from(c) + dc);
-                        if rr < 0 || cc < 0 || rr > i64::from(u32::MAX) || cc > i64::from(u32::MAX)
-                        {
-                            continue;
-                        }
-                        close_cell(&mut m, cc as u32, rr as u32);
-                    }
-                }
-            }
+        for g in &self.own {
+            close_side(&mut m, g, 1.0);
         }
         Some(m)
     }

@@ -10,7 +10,6 @@ use routing_plugin::job::JobIo;
 use routing_plugin::progress::{
     CHECKING_CHARTS, LOADING_WEATHER, Reporter, day_name, left_text, progress_line, time_left_s,
 };
-use routing_plugin::text::SEARCHING_CLOSER;
 use std::cell::{Cell, RefCell};
 use trip::TripControl;
 
@@ -96,21 +95,20 @@ fn progress_line_reads_nm_to_go_and_no_time() {
 
 #[test]
 fn no_time_left_before_ten_seconds() {
-    assert_eq!(time_left_s(9.99, 5, 100.0, 50.0), None);
-    assert!(time_left_s(10.0, 5, 100.0, 50.0).is_some());
+    assert_eq!(time_left_s(9.99, 0.5), None);
+    assert!(time_left_s(10.0, 0.5).is_some());
 }
 
 #[test]
 fn no_time_left_when_no_progress_yet() {
-    assert_eq!(time_left_s(30.0, 3, 100.0, 100.0), None);
-    assert_eq!(time_left_s(30.0, 0, 100.0, 90.0), None);
+    assert_eq!(time_left_s(30.0, 0.0), None);
+    assert_eq!(time_left_s(30.0, f64::NAN), None);
 }
 
 #[test]
-fn time_left_is_the_time_per_step_times_the_steps_still_needed() {
-    // 20 s for 4 steps that covered 40 of 100 nm: 10 nm a step, 5 s a
-    // step, 60 nm to go is 6 more steps, 30 s.
-    let left = time_left_s(20.0, 4, 100.0, 60.0).unwrap();
+fn time_left_is_the_time_so_far_scaled_by_what_is_left() {
+    // 20 s for 40 % of the search: 30 s for the other 60 %
+    let left = time_left_s(20.0, 0.4).unwrap();
     assert!((left - 30.0).abs() < 1e-9, "{left}");
 }
 
@@ -177,8 +175,9 @@ fn many_progress_calls_in_one_step_are_thinned() {
     io.elapsed_s.set(1.0);
     r.progress(&step(1, FRI_0000, 90.0));
     assert_eq!(io.said.borrow().len(), 2, "a second later it is said again");
-    r.progress(&step(2, FRI_0000, 85.0));
-    assert_eq!(io.said.borrow().len(), 3, "a new step is always said");
+    r.leg_started(1, 2, FRI_0000);
+    r.progress(&step(0, FRI_0000, 85.0));
+    assert_eq!(io.said.borrow().len(), 3, "a new leg is always said");
 }
 
 #[test]
@@ -198,14 +197,22 @@ fn with_via_points_the_fraction_and_distance_run_over_the_whole_trip() {
     let io = FakeIo::new();
     let mut r = Reporter::with_legs(&io, &[60.0, 40.0]);
     r.leg_started(0, 2, FRI_0000);
-    r.progress(&step(1, FRI_0000, 30.0));
+    // the search's share is of its own leg
+    let half = Progress {
+        fraction: 0.5,
+        ..step(0, FRI_0000, 30.0)
+    };
+    r.progress(&half);
     // halfway along leg 1: 30 + 40 nm to go of 100
     assert_eq!(io.texts()[0], "70 nm to go");
     let f1 = io.said.borrow()[0].0.unwrap();
     assert!((f1 - 0.30).abs() < 1e-6, "{f1}");
     r.leg_started(1, 2, FRI_0000 + 3_600_000);
-    // the engine counts steps and distance again from zero for leg 2
-    r.progress(&step(1, FRI_0000 + 3_600_000, 40.0));
+    // the search counts share and distance again from zero for leg 2
+    r.progress(&Progress {
+        fraction: 0.0,
+        ..step(0, FRI_0000 + 3_600_000, 40.0)
+    });
     let f2 = io.said.borrow()[1].0.unwrap();
     assert!(f2 >= f1, "the fraction never goes back: {f1} then {f2}");
     assert!((f2 - 0.60).abs() < 1e-6, "{f2}");
@@ -213,18 +220,18 @@ fn with_via_points_the_fraction_and_distance_run_over_the_whole_trip() {
 }
 
 #[test]
-fn with_via_points_the_time_left_counts_steps_of_all_legs() {
+fn with_via_points_the_time_left_counts_all_legs() {
     let io = FakeIo::new();
     let mut r = Reporter::with_legs(&io, &[50.0, 50.0]);
-    r.leg_started(0, 2, FRI_0000);
-    r.progress(&step(5, FRI_0000, 0.0));
     r.leg_started(1, 2, FRI_0000);
     io.elapsed_s.set(20.0);
-    // 10 steps in all so far (5 + 5): 20 s for 75 nm covered of 100
-    r.progress(&step(5, FRI_0000, 25.0));
+    // 75 % of the trip in 20 s: about 10 s more
+    r.progress(&Progress {
+        fraction: 0.5,
+        ..step(0, FRI_0000, 25.0)
+    });
     let t = io.texts();
-    // 25 nm left at 7.5 nm a step is 3.33 steps, 2 s a step: about 10 s
-    assert!(t[1].ends_with("10 s left"), "{t:?}");
+    assert!(t[0].ends_with("10 s left"), "{t:?}");
 }
 
 #[test]
@@ -369,11 +376,6 @@ fn the_ways_of_the_legs_finished_lead_to_this_legs() {
     io.elapsed_s.set(3.0);
     made(&mut r, &front(3), &way(52.0, 2));
     assert_eq!(dotted(&io), [50.0, 50.1, 50.2, 51.0, 51.1, 52.0, 52.1]);
-    // run again: this leg's way goes, the others stay
-    r.leg_again(2);
-    io.elapsed_s.set(4.0);
-    r.progress(&step(1, FRI_0000, 50.0));
-    assert_eq!(dotted(&io), [50.0, 50.1, 50.2, 51.0, 51.1]);
 }
 
 #[test]
@@ -386,79 +388,6 @@ fn a_front_shown_twice_in_a_step_is_one_front() {
     assert_eq!(io.layers.borrow()[1].1, 1);
 }
 
-fn front_at(time_ms: i64) -> Isochrone {
-    Isochrone {
-        time_ms,
-        delta_s: 3600.0,
-        rings: vec![Ring {
-            inverted: false,
-            parent: None,
-            points: vec![
-                LatLon {
-                    lat_deg: 50.0,
-                    lon_deg: -5.0,
-                },
-                LatLon {
-                    lat_deg: 50.1,
-                    lon_deg: -5.0,
-                },
-            ],
-            nodes: vec![0, 1],
-        }],
-    }
-}
-
-#[test]
-fn a_leg_run_again_takes_its_first_fronts_off_the_chart() {
-    let h = 3_600_000;
-    let io = FakeIo::new();
-    let mut r = Reporter::with_legs(&io, &[50.0, 50.0]);
-    r.leg_started(0, 2, FRI_0000);
-    made(&mut r, &front_at(FRI_0000), &[]);
-    r.leg_started(1, 2, FRI_0000 + h);
-    made(&mut r, &front_at(FRI_0000 + h), &[]);
-    made(&mut r, &front_at(FRI_0000 + 2 * h), &[]);
-    r.leg_again(1);
-    io.elapsed_s.set(5.0);
-    made(&mut r, &front_at(FRI_0000 + h), &[]);
-    // one front of the first leg and one of the second
-    assert_eq!(io.layers.borrow().last().unwrap().1, 2);
-}
-
-/// The second run takes minutes: the panel says so, in a line with no
-/// fraction (a line with one shows only as a percentage).
-#[test]
-fn a_leg_run_again_says_it_is_searching_closer_to_land() {
-    let io = FakeIo::new();
-    let mut r = Reporter::with_legs(&io, &[50.0, 50.0]);
-    let p = |step| Progress {
-        step,
-        time_ms: FRI_0000,
-        nm_to_go: 20.0,
-        fraction: 0.6,
-        candidates: 0,
-    };
-    r.leg_started(0, 2, FRI_0000);
-    r.progress(&p(1));
-    r.leg_again(0);
-    r.progress(&p(1));
-    io.elapsed_s.set(1.0);
-    r.progress(&p(2));
-    {
-        let said = io.said.borrow();
-        for line in &said[1..] {
-            assert_eq!(line, &(None, SEARCHING_CLOSER.to_string()));
-        }
-        assert!(said.len() > 1);
-    }
-    // the next leg is an ordinary run again
-    r.leg_started(1, 2, FRI_0000);
-    r.progress(&p(1));
-    let said = io.said.borrow();
-    assert!(said.last().unwrap().0.is_some());
-}
-
-/// The first front is the start alone: it must not use up the first second.
 #[test]
 fn a_front_with_nothing_to_draw_does_not_hold_the_next_one_back() {
     let io = FakeIo::new();

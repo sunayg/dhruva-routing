@@ -872,6 +872,7 @@ fn forecast_end(motion: &Motion, from_ms: i64) -> i64 {
     t
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     req: &Request,
     weather: &dyn Weather,

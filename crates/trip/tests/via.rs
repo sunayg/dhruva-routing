@@ -220,10 +220,90 @@ fn cells_a_circle_touches_are_not_waved_through_as_open() {
     assert_eq!(at(50.06, -5.06), Cell::Check);
     // far off (about 15 nm): still open
     assert_eq!(at(50.4, -5.4), Cell::Open);
-    // no mask from the caller: none from us (every segment is checked)
+    // a caller with no checks of its own has no mask, and the circle's
+    // cells are still closed in one made for it: with none at all the search
+    // would take all water for closed
     let h2 = WithCircles {
         inner: &NoHazards,
         circles: vec![Circle::of_mark(mark, 1.0)],
     };
-    assert!(h2.mask(&req).is_none());
+    let m = h2.mask(&req).expect("a mask");
+    assert_eq!(cell_of(&m, 50.05, -5.05), Cell::Check);
+    assert_eq!(cell_of(&m, 50.4, -5.4), Cell::Open);
+}
+
+/// Open water with no depths.
+struct Uncharted;
+impl Hazards for Uncharted {
+    fn check_segments(
+        &self,
+        s: &[Segment],
+        _o: &CheckOptions,
+    ) -> Vec<isochrone::hazards::SegmentCheck> {
+        vec![isochrone::hazards::SegmentCheck::CLEAR; s.len()]
+    }
+    fn mask(&self, r: &MaskRequest) -> Option<Mask> {
+        let mut m = OpenMask.mask(r)?;
+        for row in 0..m.rows() {
+            for col in 0..m.columns() {
+                m.set(col, row, Cell::OpenUncharted);
+            }
+        }
+        Some(m)
+    }
+}
+
+/// A fine block of the mask round 50°N 5°W.
+fn fine_block() -> MaskRequest {
+    MaskRequest {
+        south_deg: 49.975,
+        west_deg: -5.025,
+        north_deg: 50.025,
+        east_deg: -4.975,
+        cell_deg: 0.001,
+        options: OPTS,
+        passage: (ll(49.975, -5.025), ll(50.025, -4.975)),
+    }
+}
+
+#[test]
+fn uncharted_water_under_a_circle_or_a_gate_is_closed_too() {
+    let c = WithCircles {
+        inner: &Uncharted,
+        circles: vec![Circle::of_mark(ll(50.0, -5.0), 0.2)],
+    };
+    let m = c.mask(&fine_block()).expect("a mask");
+    assert_eq!(cell_of(&m, 50.0, -5.0), Cell::Check);
+    assert_eq!(cell_of(&m, 50.02, -5.02), Cell::OpenUncharted);
+    let b = WithBarriers {
+        inner: &Uncharted,
+        gates: vec![Gate::new(
+            ll(49.9, -5.0),
+            ll(50.1, -5.0),
+            90.0,
+            ll(50.0, -5.0),
+        )],
+        own: vec![],
+    };
+    let m = b.mask(&fine_block()).expect("a mask");
+    assert_eq!(cell_of(&m, 50.0, -5.0015), Cell::Check);
+}
+
+#[test]
+fn a_gate_closes_one_side_only() {
+    let line = Gate::new(ll(49.9, -5.0), ll(50.1, -5.0), 90.0, ll(50.0, -5.0));
+    let sides = |gates: Vec<Gate>, own: Vec<Gate>| {
+        let m = WithBarriers {
+            inner: &OpenMask,
+            gates,
+            own,
+        }
+        .mask(&fine_block())
+        .expect("a mask");
+        (cell_of(&m, 50.0, -5.0015), cell_of(&m, 50.0, -4.9985))
+    };
+    // a gate behind: no going back west of it; the leg starts on it
+    assert_eq!(sides(vec![line.clone()], vec![]), (Cell::Check, Cell::Open));
+    // the leg's own: no coming from the east; the leg ends on it
+    assert_eq!(sides(vec![], vec![line]), (Cell::Open, Cell::Check));
 }

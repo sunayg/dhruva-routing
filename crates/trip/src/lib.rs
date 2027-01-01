@@ -5,8 +5,8 @@
 //! Trips: legs, stops, via marks and gates.
 //!
 //! A trip is a start, a list of waypoints and an end. [`plan`] routes the
-//! legs one after another with the isochrone engine; each leg is a normal
-//! run. How a leg ends at a gate today, and what a later engine change
+//! legs one after another with `passage`; each leg is a normal
+//! search. How a leg ends at a gate today, and what a later engine change
 //! would make exact, is in `docs/DECISIONS.md` (task A10).
 
 pub mod gate;
@@ -16,14 +16,15 @@ pub mod thin;
 pub mod via;
 
 use gate::Gate;
-use isochrone::config::{Config, Step};
+use isochrone::config::Config;
 use isochrone::geo::LatLon;
 use isochrone::propagate::Counts;
 use isochrone::result::{
     Control, Finish, Isochrone, NoControl, Progress, RoutePoint, Warning, Work,
 };
 
-pub use plan::{CALM_MPS, plan};
+pub use passage::{BlockCache, OverLimits};
+pub use plan::{CALM_MPS, plan, plan_with};
 
 /// Which side a mark is left on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,16 +103,11 @@ pub struct Settings {
     pub budget_bytes: u64,
     pub max_points: usize,
     pub max_steps: u32,
-    /// The step of the second run of a leg no point could leave. `None`:
-    /// the same step as the first.
-    pub retry_step: Option<Step>,
-    /// The most chart questions that second run may ask. A run that needs
-    /// more is given up, and the first run's result stands.
-    pub retry_max_chart_calls: u32,
+    /// May a leg go over the wind and wave limits of `config` if no way
+    /// stays under them? It says so in [`LegResult::over`]. Each leg by
+    /// itself: the others stay under.
+    pub allow_over: bool,
 }
-
-/// About three minutes of the second run at the host's 100 calls a second.
-pub const RETRY_MAX_CHART_CALLS: u32 = 18_000;
 
 impl Settings {
     /// The engine's usual limits (`Request::new`).
@@ -133,8 +129,7 @@ impl Settings {
             budget_bytes: r.budget_bytes,
             max_points: r.max_points,
             max_steps: r.max_steps,
-            retry_step: None,
-            retry_max_chart_calls: RETRY_MAX_CHART_CALLS,
+            allow_over: false,
         }
     }
 }
@@ -243,6 +238,11 @@ pub struct LegResult {
     pub max_hs_m: Option<f64>,
     /// Fuel burned on this leg, litres (power boats; stays burn none).
     pub fuel_l: Option<f64>,
+    /// Where this leg is over the boat's limits; the leg indices are of
+    /// `route`. `None`: within them, or no route.
+    pub over: Option<OverLimits>,
+    /// Some of it has no wave height: the wave limit was not checked there.
+    pub waves_unchecked: bool,
 }
 
 /// What a named point of the trip is.
@@ -319,9 +319,6 @@ pub trait TripControl: Control {
     /// Leg `leg` of `legs` (both 0-based count: `leg` < `legs`) is about
     /// to be routed from `departure_ms`.
     fn leg_started(&mut self, _leg: usize, _legs: usize, _departure_ms: i64) {}
-    /// Leg `leg` got nowhere and is run again from its start: the steps and
-    /// fronts seen so far of it no longer count.
-    fn leg_again(&mut self, _leg: usize) {}
 }
 
 impl TripControl for NoControl {}

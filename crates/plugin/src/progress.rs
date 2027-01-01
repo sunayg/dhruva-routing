@@ -16,7 +16,7 @@ pub use crate::text::{CHECKING_CHARTS, LOADING_WEATHER};
 
 /// The run has to be this old before it estimates the time left.
 const ESTIMATE_AFTER_S: f64 = 10.0;
-/// A line is not said again within this time unless the step changed.
+/// A line is not said again within this time unless the leg changed.
 const MIN_GAP_S: f64 = 0.5;
 
 const DAY_MS: i64 = 86_400_000;
@@ -46,20 +46,13 @@ pub fn progress_line(nm_to_go: f64, left_s: Option<f64>) -> String {
     s
 }
 
-/// Seconds left, from the time per step so far and the distance still to
-/// go at the speed of the steps so far; `None` before the run has lasted
-/// 10 s, or before it has gone anywhere.
-pub fn time_left_s(elapsed_s: f64, step: u32, total_nm: f64, nm_to_go: f64) -> Option<f64> {
-    if elapsed_s.is_nan() || elapsed_s < ESTIMATE_AFTER_S || step == 0 {
+/// Seconds left, from the time so far and the share of the search done;
+/// `None` before the run has lasted 10 s, or before it has gone anywhere.
+pub fn time_left_s(elapsed_s: f64, fraction: f64) -> Option<f64> {
+    if elapsed_s.is_nan() || elapsed_s < ESTIMATE_AFTER_S || !(fraction > 0.0 && fraction <= 1.0) {
         return None;
     }
-    let covered = total_nm - nm_to_go;
-    if covered.is_nan() || covered <= 0.0 || !nm_to_go.is_finite() {
-        return None;
-    }
-    let nm_per_step = covered / f64::from(step);
-    let steps_left = nm_to_go.max(0.0) / nm_per_step;
-    let left = elapsed_s / f64::from(step) * steps_left;
+    let left = elapsed_s * (1.0 - fraction) / fraction;
     left.is_finite().then_some(left)
 }
 
@@ -93,24 +86,18 @@ pub fn sleep_in_slices(
 }
 
 /// The engine's [`Control`]: progress out, cancel in. A trip with via
-/// points is several legs; the engine counts steps and distance per leg,
-/// so the distance and steps of the legs before and after are added here.
+/// points is several legs; the search counts its share and the distance per
+/// leg, so the legs before and after are added here.
 pub struct Reporter<'a> {
     io: &'a dyn JobIo,
     leg_nm: Vec<f64>,
     total_nm: f64,
     leg: usize,
-    /// This leg is being run again, with short steps: it takes far longer.
-    again: bool,
-    /// Steps of the legs finished, and the last step seen in this one.
-    steps_before: u32,
-    last_leg_step: u32,
-    last_step: Option<u32>,
+    /// The leg last said.
+    said_leg: Option<usize>,
     last_said_s: f64,
     /// The fronts of the run so far, and when the layer may next change.
     iso: IsoLayer,
-    /// How many fronts there were when this leg started.
-    leg_fronts: usize,
     layer_gate: Throttle,
     /// A front came that the layer does not show yet.
     layer_stale: bool,
@@ -131,13 +118,9 @@ impl<'a> Reporter<'a> {
             leg_nm: leg_nm.to_vec(),
             total_nm: leg_nm.iter().sum(),
             leg: 0,
-            again: false,
-            steps_before: 0,
-            last_leg_step: 0,
-            last_step: None,
+            said_leg: None,
             last_said_s: 0.0,
             iso: IsoLayer::new(),
-            leg_fronts: 0,
             layer_gate: Throttle::new(LAYER_GAP_S),
             layer_stale: false,
             layer_shown: false,
@@ -192,30 +175,27 @@ impl Control for Reporter<'_> {
         // in by now.
         self.show_layer();
         let now = self.io.elapsed_s();
-        let step = self.steps_before + p.step;
-        self.last_leg_step = p.step;
-        let new_step = self.last_step != Some(step);
-        if !new_step && now - self.last_said_s < MIN_GAP_S {
+        let new_leg = self.said_leg != Some(self.leg);
+        if !new_leg && now - self.last_said_s < MIN_GAP_S {
             return;
         }
-        self.last_step = Some(step);
+        self.said_leg = Some(self.leg);
         self.last_said_s = now;
-        if self.again {
-            // no fraction: it starts over, and the panel shows the words
-            // only for a line without one
-            self.io.report(None, text::SEARCHING_CLOSER);
-            return;
-        }
         let after_nm: f64 = self.leg_nm.iter().skip(self.leg + 1).sum();
         let to_go = p.nm_to_go + after_nm;
-        let left = time_left_s(now, step, self.total_nm, to_go);
-        let fraction = if self.leg_nm.len() > 1 {
-            (self.total_nm > 0.0).then(|| (1.0 - to_go / self.total_nm).clamp(0.0, 1.0) as f32)
+        let share = p.fraction.is_finite().then(|| p.fraction.clamp(0.0, 1.0));
+        // over several legs, each counts by its length
+        let share = if self.leg_nm.len() > 1 {
+            let done_nm: f64 = self.leg_nm.iter().take(self.leg).sum();
+            let leg_nm = self.leg_nm.get(self.leg).copied().unwrap_or(0.0);
+            share
+                .filter(|_| self.total_nm > 0.0)
+                .map(|f| ((done_nm + f * leg_nm) / self.total_nm).clamp(0.0, 1.0))
         } else {
-            p.fraction
-                .is_finite()
-                .then(|| p.fraction.clamp(0.0, 1.0) as f32)
+            share
         };
+        let left = share.and_then(|f| time_left_s(now, f));
+        let fraction = share.map(|f| f as f32);
         self.io.report(fraction, &progress_line(to_go, left));
     }
 }
@@ -223,23 +203,8 @@ impl Control for Reporter<'_> {
 impl TripControl for Reporter<'_> {
     fn leg_started(&mut self, leg: usize, _legs: usize, _departure_ms: i64) {
         if leg > self.leg {
-            self.steps_before += self.last_leg_step;
             self.iso.end_leg();
         }
         self.leg = leg;
-        self.again = false;
-        self.last_leg_step = 0;
-        self.leg_fronts = self.iso.len();
-    }
-
-    fn leg_again(&mut self, _leg: usize) {
-        self.again = true;
-        // said at once: the first front of the second run can be slow
-        self.io.report(None, text::SEARCHING_CLOSER);
-        self.last_step = None;
-        self.last_leg_step = 0;
-        self.iso.truncate(self.leg_fronts);
-        self.iso.drop_track();
-        self.layer_stale = true;
     }
 }

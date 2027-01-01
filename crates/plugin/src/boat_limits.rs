@@ -96,6 +96,13 @@ impl Kept {
             .held()
     }
 
+    /// Was `spec` asked with limits other than its boat's now?
+    pub fn differ(&self, spec: &RunSpec) -> bool {
+        let l = self.of(&spec.boat);
+        let other = |a: Option<f64>, b: f64| a.is_none_or(|a| (a - b).abs() > 1e-6);
+        other(spec.max_wind_kn, l.most_wind_kn) || other(spec.max_waves_m, l.highest_waves_m)
+    }
+
     /// Puts the limits of the request's boat in it.
     pub fn apply(&self, spec: &mut RunSpec) {
         let l = self.of(&spec.boat);
@@ -117,9 +124,6 @@ pub fn save(files: &dyn Files, boat: &BoatSpec, l: BoatLimits) -> Result<(), Str
 
 /// The request's limits as walls of a search. A request with none (an old
 /// plan) leaves the settings as they are.
-///
-/// Not for the isochrone search: it finds no way past a wall and cannot say
-/// why. The search that can calls this.
 pub fn set_walls(spec: &RunSpec, cfg: &mut Config) {
     let usual = BoatLimits::default();
     if let Some(kn) = spec.max_wind_kn {
