@@ -18,7 +18,7 @@ test-probe = []
 
 [dependencies]
 # The SDK, test kit and host are pinned by git rev (the app's forecasts between plugins, plugin API 0.2.0; re-pin to main once it merges).
-dhruva-plugin-sdk = { git = "https://github.com/sunayg/dhruva-nav", rev = "637da03e830e408a5c41160a6a0dc6322ec20b51" }
+dhruva-plugin-sdk = { git = "https://github.com/sunayg/dhruva-nav", rev = "e140b12cb2096e91ffdbd347c934ff9c8971af0c" }
 isochrone = { path = "../isochrone" }
 passage = { path = "../passage" }
 polar = { path = "../polar" }
@@ -28,8 +28,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]
-dhruva-plugin-testkit = { git = "https://github.com/sunayg/dhruva-nav", rev = "637da03e830e408a5c41160a6a0dc6322ec20b51" }
-dhruva-plugin-host = { git = "https://github.com/sunayg/dhruva-nav", rev = "637da03e830e408a5c41160a6a0dc6322ec20b51", features = ["testkit"] }
+dhruva-plugin-testkit = { git = "https://github.com/sunayg/dhruva-nav", rev = "e140b12cb2096e91ffdbd347c934ff9c8971af0c" }
+dhruva-plugin-host = { git = "https://github.com/sunayg/dhruva-nav", rev = "e140b12cb2096e91ffdbd347c934ff9c8971af0c", features = ["testkit"] }
 golden = { path = "../golden" }
 routing-plugin = { path = ".", features = ["test-probe"] }
 toml = "0.8"

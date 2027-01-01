@@ -61,7 +61,7 @@ fn going(env: &Env, to: Pos) -> Model {
 /// What the glue does after a draw: asks if one is due. The ask's number.
 fn sync(m: &mut Model, env: &Env, wall: i64, n: u64) -> bool {
     m.forecast_sync(env, wall);
-    let due = m.forecast().wait_ms(wall).is_some();
+    let due = m.forecast().pending();
     if due {
         m.forecast().asked(Ok(n), wall);
     }

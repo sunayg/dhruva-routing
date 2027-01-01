@@ -283,16 +283,15 @@ fn set_panel(env: &Env) {
     ask_forecast(env);
 }
 
-/// Asks the app for a forecast if an ask is due. Asks are at least a second
-/// apart: one that comes sooner waits here for the rest of that second.
+/// Asks the app for a forecast if an ask is due. However soon after the last
+/// one: the engine holds it and the newest wins, so nothing waits here.
 fn ask_forecast(env: &Env) {
-    let Some(wait_ms) = MODEL.with(|m| m.borrow_mut().forecast().wait_ms(now_ms())) else {
+    if !MODEL.with(|m| m.borrow_mut().forecast().pending()) {
         return;
-    };
+    }
     let Some(want) = MODEL.with(|m| m.borrow().forecast_want(env)) else {
         return;
     };
-    std::thread::sleep(Duration::from_millis(wait_ms));
     let mut quantities = vec![fields::FieldQuantity::WindMps];
     if want.waves {
         quantities.push(fields::FieldQuantity::WaveHeightM);
@@ -989,7 +988,7 @@ impl Guest for Routing {
             {
                 show_all();
             }
-            // an ask that was refused as too soon goes with the next fix
+            // an ask over the limit on calls goes with the next fix
             Event::Fix(_) if MODEL.with(|m| m.borrow_mut().forecast().pending()) => {
                 set_panel(&env());
             }

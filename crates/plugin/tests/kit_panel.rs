@@ -1823,11 +1823,6 @@ fn offered(id: &str, title: &str) -> ForecastOffered {
     }
 }
 
-/// Lets the engine's limit of one ask a second pass.
-fn later(kit: &Kit) {
-    kit.clock().advance_ms(2_000);
-}
-
 /// A kit with a finish set and no wind anywhere.
 fn no_wind(d: &Dir) -> Kit {
     let mut kit = builder(&d.0).start().unwrap();
@@ -1887,7 +1882,6 @@ fn only_a_press_on_download_gets() {
     pick(&mut kit, "fcbest", "fcoffer");
     pick(&mut kit, "offers0", "o2");
     kit.event(Event::Fix(sim_fix())).unwrap();
-    later(&kit);
     kit.fields_changed().unwrap();
     assert!(kit.forecast_gets().is_empty());
     // the change of fields asked again: its offers first
@@ -1901,19 +1895,18 @@ fn only_a_press_on_download_gets() {
 }
 
 #[test]
-fn asks_are_a_second_apart_and_a_refused_one_is_made_later() {
-    let d = dir("fc-rate");
+fn a_change_is_asked_for_at_once_however_soon() {
+    let d = dir("fc-soon");
     let mut kit = no_wind(&d);
-    // the engine's clock has not moved: rate-limited
+    // the engine holds an ask that comes within a second: no wait here
+    let pressed = std::time::Instant::now();
     to_place(&mut kit, 49.0, -2.0, "to");
-    assert_eq!(kit.forecast_asks().len(), 1);
-    later(&kit);
-    kit.event(Event::Fix(sim_fix())).unwrap();
+    let took = pressed.elapsed();
+    assert!(took < std::time::Duration::from_millis(800), "{took:?}");
     let asks = kit.forecast_asks();
     assert_eq!(asks.len(), 2);
     assert!(asks[1].1.area.east_deg > -1.5, "the last change wins");
     // nothing more to ask
-    later(&kit);
     kit.event(Event::Fix(sim_fix())).unwrap();
     assert_eq!(kit.forecast_asks().len(), 2);
 }
@@ -1924,7 +1917,6 @@ fn a_busy_supplier_is_asked_again_when_the_fields_change() {
     let mut kit = no_wind(&d);
     kit.forecast_offers_unanswered(false, 1, &[]).unwrap();
     assert!(texts(&kit).contains(&"The weather plugin is busy. Try again soon.".to_string()));
-    later(&kit);
     kit.fields_changed().unwrap();
     assert_eq!(kit.forecast_asks().len(), 2);
     kit.forecast_offers(false, &[]).unwrap();
@@ -1983,13 +1975,11 @@ fn done_with_the_wind_there_ends_the_block() {
 fn done_before_the_wind_says_what_is_missing_until_it_comes() {
     let d = dir("fc-done-first");
     let mut kit = downloading(&d);
-    later(&kit);
     kit.forecast_event(ForecastEvent::Done).unwrap();
     assert!(texts(&kit).contains(&NO_FORECAST.to_string()));
     assert!(!has(&kit, "fcbar"));
     assert_eq!(kit.forecast_asks().len(), 2);
     seed(&mut kit);
-    later(&kit);
     kit.fields_changed().unwrap();
     assert!(!has(&kit, "fclack"), "{:?}", texts(&kit));
 }
@@ -2010,7 +2000,6 @@ fn wind_by_hand_and_a_motor_boat_ask_nothing() {
     let mut kit = no_wind(&d);
     press(&mut kit, "byhand");
     assert!(!has(&kit, "fclack"));
-    later(&kit);
     to_place(&mut kit, 49.0, -2.0, "to");
     assert_eq!(kit.forecast_asks().len(), 1);
 
@@ -2029,7 +2018,6 @@ fn the_area_asked_for_goes_across_180() {
     let d = dir("fc-180");
     let mut kit = builder(&d.0).start().unwrap();
     to_place(&mut kit, -17.0, 179.0, "from");
-    later(&kit);
     to_place(&mut kit, -17.0, -179.0, "to");
     let asks = kit.forecast_asks();
     let area = &asks.last().expect("asked").1.area;

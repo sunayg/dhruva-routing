@@ -2,8 +2,8 @@
 //! Getting a missing forecast: the states, and what is asked for. No host.
 
 use routing_plugin::forecast::{
-    ASK_GAP_MS, Forecast, GetError, Key, Offer, Phase, Refused, area_of, arrival_ms, asked_to_ms,
-    cautious_kn, size_text,
+    Forecast, GetError, Key, Offer, Phase, Refused, area_of, arrival_ms, asked_to_ms, cautious_kn,
+    size_text,
 };
 use routing_plugin::job::{BoatSpec, Pos};
 
@@ -42,7 +42,7 @@ fn offer(id: &str, title: &str, ends_ms: i64) -> Offer {
 fn asked() -> Forecast {
     let mut f = Forecast::default();
     f.need(Some(key(-4.0)), T);
-    assert_eq!(f.wait_ms(T), Some(0));
+    assert!(f.pending());
     f.asked(Ok(1), T);
     f
 }
@@ -63,7 +63,7 @@ fn nothing_is_asked_until_it_is_needed() {
     let mut f = Forecast::default();
     assert_eq!(f.phase(), &Phase::None);
     f.need(None, T);
-    assert_eq!(f.wait_ms(T), None);
+    assert!(!f.pending());
     f.need(Some(key(-4.0)), T);
     assert_eq!(f.phase(), &Phase::Asking);
     assert!(f.pending());
@@ -73,11 +73,11 @@ fn nothing_is_asked_until_it_is_needed() {
 fn the_same_need_is_not_asked_twice_and_a_change_is() {
     let mut f = offered();
     f.need(Some(key(-4.0)), T + 60_000);
-    assert_eq!(f.wait_ms(T + 60_000), None);
+    assert!(!f.pending());
     assert!(matches!(f.phase(), Phase::Offers(_)));
     f.need(Some(key(-3.0)), T + 60_000);
     assert_eq!(f.phase(), &Phase::Asking);
-    assert_eq!(f.wait_ms(T + 60_000), Some(0));
+    assert!(f.pending());
 }
 
 #[test]
@@ -88,11 +88,12 @@ fn offers_an_hour_old_are_asked_for_again() {
 }
 
 #[test]
-fn asks_are_a_second_apart_and_the_last_change_wins() {
+fn a_change_is_due_however_soon_and_the_last_one_wins() {
+    // the engine holds it: nothing here waits
     let mut f = asked();
     f.need(Some(key(-3.0)), T + 100);
     f.need(Some(key(-2.0)), T + 300);
-    assert_eq!(f.wait_ms(T + 300), Some((ASK_GAP_MS - 300) as u64));
+    assert!(f.pending());
     assert_eq!(f.key(), Some(&key(-2.0)));
 }
 
@@ -124,7 +125,6 @@ fn rate_limited_is_tried_again_later() {
     f.need(Some(key(-4.0)), T);
     f.asked(Err(Refused::Later), T);
     assert!(f.pending());
-    assert_eq!(f.wait_ms(T), Some(ASK_GAP_MS as u64));
     assert_eq!(f.phase(), &Phase::Asking);
 }
 
@@ -173,7 +173,7 @@ fn downloading_then_done_is_forgotten() {
     );
     // nothing is asked while it runs: a new ask would end the news of it
     f.need(Some(key(-3.0)), T + 5_000);
-    assert_eq!(f.wait_ms(T + 5_000), None);
+    assert!(!f.pending());
     f.fields_changed();
     assert!(matches!(f.phase(), Phase::Downloading { .. }));
     assert!(f.done());

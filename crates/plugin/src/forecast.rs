@@ -7,8 +7,6 @@
 use crate::job::{BoatSpec, Pos};
 use isochrone::geo::{LatLon, gc_distance_nm};
 
-/// Least time between two asks (the engine's limit).
-pub const ASK_GAP_MS: i64 = 1_000;
 /// Offers older than this are asked for again.
 const KEEP_MS: i64 = 3_600_000;
 /// At least this long after leaving is asked for.
@@ -81,7 +79,7 @@ pub enum Phase {
 /// Why an ask was not taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// Too soon: again later.
+    /// The engine's limit on calls: again with the next event.
     Later,
     /// This app or plugin cannot ask: as if nobody supplies.
     Never,
@@ -105,8 +103,7 @@ pub struct Forecast {
     ask: Option<u64>,
     /// An ask waits to be sent.
     pending: bool,
-    /// When the ask was last tried, and when the offers' ask was sent.
-    tried_ms: Option<i64>,
+    /// When the offers' ask was sent.
     asked_ms: i64,
     /// The offer the person picked: its supplier and title.
     chosen: Option<(String, String)>,
@@ -130,6 +127,7 @@ impl Forecast {
         self.key.as_ref()
     }
 
+    /// Is an ask due?
     pub fn pending(&self) -> bool {
         self.pending
     }
@@ -164,18 +162,8 @@ impl Forecast {
         self.phase = Phase::Asking;
     }
 
-    /// How long to wait before the ask that is due; None: none is.
-    pub fn wait_ms(&self, now_ms: i64) -> Option<u64> {
-        if !self.pending {
-            return None;
-        }
-        let since = self.tried_ms.map_or(ASK_GAP_MS, |t| now_ms - t);
-        Some((ASK_GAP_MS - since).clamp(0, ASK_GAP_MS) as u64)
-    }
-
     /// The host's answer to the ask.
     pub fn asked(&mut self, result: Result<u64, Refused>, now_ms: i64) {
-        self.tried_ms = Some(now_ms);
         match result {
             Ok(ask) => {
                 self.ask = Some(ask);
