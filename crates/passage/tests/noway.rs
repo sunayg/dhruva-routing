@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! "No way" is said soon.
+
+mod common;
+
+use common::charts::{Box4, Channel, TestCharts, ll};
+use common::go::{go, sound};
+use common::sky::T0;
+use common::tide::{Tide, tidal_boat};
+use isochrone::result::{Finish, Outcome};
+use isochrone::run::Request;
+
+fn narrows(width_nm: f64) -> TestCharts {
+    let mut c = TestCharts::open();
+    c.channel = Some(Channel {
+        area: Box4(14.9, 65.0, 15.1, 65.03),
+        line: vec![ll(15.0, 64.99), ll(15.0, 65.04)],
+        width_nm,
+    });
+    c
+}
+
+fn run(charts: &TestCharts, from_deg: f64) -> Outcome {
+    let mut cfg = tidal_boat();
+    cfg.hazard.min_depth_m = 10.0;
+    let req = Request::new(ll(15.0, 65.04), ll(15.0, 64.99), T0, cfg);
+    go(&req, &Tide::still(from_deg, 12.0), charts).0
+}
+
+/// The route as one number: places to about 0.1 m, and times in ms.
+fn print_of(out: &Outcome) -> u64 {
+    let places = out.route.iter().flat_map(|p| {
+        let deg = |d: f64| (d * 1e6).round() as i64;
+        [deg(p.at.lat_deg), deg(p.at.lon_deg), p.time_ms]
+    });
+    places.fold(0xcbf2_9ce4_8422_2325, |h, v| {
+        (h ^ v as u64).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Asking many legs in one call saves calls and changes no route: the
+/// first number is that of the route found by asking one leg at a time. (The
+/// second was 76 min later while a refused leg shut the channel itself.)
+#[test]
+fn a_channel_too_narrow_to_beat_up() {
+    for (width_nm, route, calls) in [
+        (0.4, 0xddf1402b96989aa, 40),
+        (0.15, 0x7fd68531fad06f82, 150),
+    ] {
+        let charts = narrows(width_nm);
+        let out = run(&charts, 270.0);
+        assert_eq!(out.finish, Finish::Reached, "{width_nm} nm");
+        println!(
+            "beat {width_nm}: {} calls, {} s, route {:#x}",
+            charts.calls(),
+            (out.route.last().unwrap().time_ms - T0) / 1000,
+            print_of(&out)
+        );
+        assert_eq!(print_of(&out), route, "{width_nm} nm");
+        assert!(charts.calls() <= calls, "{width_nm} nm: {}", charts.calls());
+    }
+}
+
+/// A closed basin is answered in few calls: the app answers 100 a second.
+#[test]
+fn a_basin_with_no_mouth() {
+    let mut c = TestCharts::open();
+    let b = |s, w, n, e| Box4(s, w, n, e);
+    c.walls = vec![
+        b(14.99, 65.03, 14.9905, 65.05),
+        b(15.0095, 65.03, 15.01, 65.05),
+        b(14.99, 65.03, 15.01, 65.0303),
+        b(14.99, 65.0497, 15.01, 65.05),
+    ];
+    let out = run(&c, 270.0);
+    assert_ne!(out.finish, Finish::Reached);
+    println!("basin: {} calls", c.calls());
+    assert!(c.calls() < 400, "{}", c.calls());
+}
+
+/// With the distance off kept on both sides, a bent channel leaves 40 to
+/// 70 m: less than the cells of the harbour steps. There is a way, by sail
+/// too, before the wind and against it.
+#[test]
+fn a_bent_channel_narrower_than_the_harbour_steps() {
+    const OFF_M: f64 = 185.2;
+    let bends = [
+        ll(15.0, 65.0),
+        ll(15.018, 65.0007),
+        ll(15.024, 64.9982),
+        ll(15.0257, 65.0011),
+        ll(15.0295, 65.0058),
+    ];
+    for (room_nm, wind_from_deg) in [(0.04, 225.0), (0.04, 50.0), (0.02, 225.0)] {
+        let mut charts = TestCharts::open();
+        charts.channel = Some(Channel {
+            area: Box4(15.011, 64.9, 15.07, 65.1),
+            line: bends.to_vec(),
+            width_nm: 2.0 * OFF_M / 1852.0 + room_nm,
+        });
+        let mut cfg = tidal_boat();
+        cfg.hazard.min_depth_m = 10.0;
+        cfg.hazard.clearance_m = OFF_M;
+        let req = Request::new(bends[0], bends[4], T0, cfg);
+        let sky = Tide::still(wind_from_deg, 12.0);
+        let (out, tally, s) = go(&req, &sky, &charts);
+        println!(
+            "{room_nm} nm: {s:.1} s, {} calls, {tally:?}",
+            charts.calls()
+        );
+        sound(&req, &sky, &charts, &out);
+        assert!(charts.calls() < 400, "{}", charts.calls());
+    }
+}

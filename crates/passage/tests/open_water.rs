@@ -535,6 +535,7 @@ fn strange_numbers_do_not_panic() {
         current_kn: 2.0,
         look_nm: 10.0,
         harbour_nm: f64::NAN,
+        tight_nm: f64::NAN,
         exact: true,
         anchor_deepest_m: Some(f64::NAN),
         before_s: f64::NAN,

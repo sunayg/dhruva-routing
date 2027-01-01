@@ -53,6 +53,8 @@ const GROW: [f64; 2] = [1.0, 3.0];
 const HARBOUR_NM: [f64; 2] = [3.0, 10.0];
 /// How far round the ends the steps stay short once it matters, nm.
 const HARBOUR_CARE_NM: f64 = 2.0;
+/// The step in a channel too narrow for those, nm: its cells are about 30 m.
+const TIGHT_NM: f64 = 0.025;
 /// A route to the forecast's end stops this long before it, ms.
 const CUT_MS: i64 = 120_000;
 /// A part of a route shorter than this helps nobody, ms.
@@ -316,6 +318,10 @@ impl Judge for Blocks<'_, '_> {
         may
     }
 
+    fn tight(&mut self, at: LatLon) -> bool {
+        self.chart.tight(at)
+    }
+
     fn keeps_out(&mut self, from: LatLon, to: LatLon) -> bool {
         self.chart.keeps_out(from, to)
     }
@@ -324,6 +330,24 @@ impl Judge for Blocks<'_, '_> {
         self.strip.holds(to)
             && self.shut.iter().all(|s| off_nm(s.at, from, to) > s.nm)
             && !matches!(self.chart.leg(from, to, false), LegSays::Shut { .. })
+    }
+
+    fn asks(&mut self, from: LatLon, to: LatLon, read: bool) -> bool {
+        if !self.shut.iter().all(|s| off_nm(s.at, from, to) > s.nm) {
+            return false;
+        }
+        // far from land `sure` does not ask: nor do we
+        if read && !self.chart.wants(self.hint, from, to) {
+            return false;
+        }
+        let asks = self.chart.asks(from, to, read);
+        self.held.set(self.chart.bytes());
+        asks
+    }
+
+    fn ask_all(&mut self, legs: &[Segment]) {
+        self.chart.ask_all(legs);
+        self.held.set(self.chart.bytes());
     }
 
     fn sure(&mut self, from: LatLon, to: LatLon) -> Verdict {
@@ -1252,6 +1276,8 @@ impl Job<'_, '_> {
         let mut follows = true;
         // short steps round the ends, once no way was found without
         let mut harbour_nm = 0.0;
+        // then shorter still, where the charts are in doubt
+        let mut tight_nm = 0.0;
         let mut width = 1.0;
         let mut look_nm = LOOK_NM;
         let mut current_kn = self.current_kn;
@@ -1318,6 +1344,7 @@ impl Job<'_, '_> {
             steps.look_nm = look_nm;
             steps.longest_nm = steps.longest_nm.max(0.2);
             steps.harbour_nm = harbour_nm;
+            steps.tight_nm = tight_nm;
             steps.exact = exact;
             if let Some(a) = anchoring {
                 steps.anchor_deepest_m = Some(a.deepest_m);
@@ -1366,6 +1393,12 @@ impl Job<'_, '_> {
                     // a harbour mouth may be too narrow for the steps taken
                     if harbour_nm == 0.0 {
                         harbour_nm = HARBOUR_CARE_NM;
+                        continue;
+                    }
+                    if tight_nm == 0.0 {
+                        tight_nm = TIGHT_NM;
+                        // a shut place may fill such a channel: try afresh
+                        shut.clear();
                         continue;
                     }
                     // strict steps may find no way where tacks would
@@ -1528,11 +1561,20 @@ impl Job<'_, '_> {
                 Err(Unproved::Stop(stop)) => return Err(stop),
                 Err(Unproved::Chart { at, others, .. }) => {
                     tally.chart_failures += 1;
-                    // every place at once: a round each would soon be all
-                    for at in core::iter::once(at).chain(others) {
+                    // every place at once: a round each would soon be all.
+                    // Where the search did not ask the charts, so far from
+                    // land, now it will, and they tell more than a shut
+                    // place, which could fill a narrow channel.
+                    let places: Vec<(LatLon, bool)> = core::iter::once(at)
+                        .chain(others)
+                        .map(|at| (at, chart.wants(&hint, at, at)))
+                        .collect();
+                    for (at, asked) in places {
                         chart.forget_near(at);
                         kept.forget_near(at);
-                        shut_at(&mut shut, at, SHUT_NM, [self.start, self.target]);
+                        if asked {
+                            shut_at(&mut shut, at, SHUT_NM, [self.start, self.target]);
+                        }
                     }
                     // sketch again: the charts there are read now, and may
                     // say that water does not pass. A strip that more room

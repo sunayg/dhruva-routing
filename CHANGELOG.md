@@ -8,6 +8,8 @@
   A route with a wait says how long it is **At anchor**, and marks where.
 - A sailing boat can use its motor in light wind: **Use motor** on Your boat.
   The route's page says how long it is **Under motor**, and marks those legs.
+- Routes are found through narrower channels near the start and the end, and
+  "No way found" comes much sooner.
 - With **Use currents** on, a trip longer than the currents forecast goes on
   without them, and says from when, where it used to stop short.
 - Fixed: comparing routes could leave the panel stuck, and blank after a
