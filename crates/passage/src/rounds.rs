@@ -597,7 +597,9 @@ impl Job<'_, '_> {
         seen: &mut Seen,
     ) -> Result<Found, Stop> {
         let most = MOST_TAKEN.min(seen.limit / BYTES_A_TAKEN_POINT);
-        let mut coarser = 0;
+        // in strong tide every step is sailed as the proof will sail it: steps
+        // twice as long take a quarter of the time, and arrive within 1 to 2 %
+        let mut coarser = u32::from(strict && last && steps.current_kn >= STRONG_KN);
         loop {
             seen.cancelled()?;
             seen.left = if last && coarser == MOST_COARSER {
@@ -897,14 +899,19 @@ impl Job<'_, '_> {
                 },
             };
             seen.cancelled()?;
+            // a narrow race the first look missed
+            current_kn = current_kn.max(current_along(self.motion, line));
+            // the tide may make a way farther out the sooner one, and looking
+            // there at once costs less than looking twice
+            if current_kn >= STRONG_KN {
+                width = f64::max(width, 2.0);
+            }
             let strip = hint.within(
                 &line.points,
                 width * (self.trip_nm / 20.0).max(LEAST_WIDTH_NM),
             );
             seen.fixed = hint.bytes() + strip.bytes();
             seen.room(0)?;
-            // a narrow race the first look missed
-            current_kn = current_kn.max(current_along(self.motion, line));
             // in strong tide, steps end where the wind turns, from the first:
             // tacks put in afterwards cost hours there (docs/DECISIONS.md)
             strict |= !must && current_kn >= STRONG_KN;
@@ -1323,6 +1330,11 @@ fn run(
         let walls = if charts_stopped.get() {
             Err(Stop::Cancelled)
         } else if shut_in {
+            Ok(NONE)
+        } else if allow_over
+            && motion.look(start, req.departure_ms).err() == Some(Refusal::OverLimit)
+        {
+            // over a limit before it starts: no way stays under them
             Ok(NONE)
         } else {
             job.rounds(&mut chart, &mut seen, tally)

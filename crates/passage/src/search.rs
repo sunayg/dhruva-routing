@@ -653,9 +653,13 @@ impl Sailor<'_, '_> {
         }
         // In strong current, sail it just as the proof will: a few minutes'
         // error there is another tide farther on, and a leg that cannot be
-        // held.
+        // held. Where the trip meets such a current, every step is sailed so.
         let mut t_s = t_s;
-        let strongest = here.current_kn.max(mid.current_kn).max(end.current_kn);
+        let strongest = self
+            .current_kn
+            .max(here.current_kn)
+            .max(mid.current_kn)
+            .max(end.current_kn);
         if order.strict && strongest >= STRONG_KN {
             let leave_ms = self.time_ms(before_s);
             match self.motion.leg(from, to, leave_ms, SLICE_S, helm) {
